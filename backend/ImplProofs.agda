@@ -10,4 +10,4 @@ module ImplProofs
         (_≟ₛᵢ_ : DecidableEquality SessionId)
         where
 
-open import Twitter SessionId PostId new-sid new-pid _≟ₚ_ _≟ₛᵢ_
+open import Twitter SessionId PostId _≟ₚ_ _≟ₛᵢ_

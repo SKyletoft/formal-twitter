@@ -28,9 +28,9 @@ uniq : List a → Set
 uniq []       = ⊤
 uniq (x ∷ xs) = (x ∉ xs) × uniq xs
 
-CreateNew : Set → Set
-CreateNew element =
-  (us : List element) →
-  Σ ((List element) × element) (λ { (us' , sid) → sid ∉ us ∧
-                                                  sid ∈ us' ∧
-                                                  (∀ {s} → s ∈ us → s ∈ us') })
+CreateNew : Set → Set₁
+CreateNew type =
+  (used : type → Set) →
+  Σ ((type → Set) × type) (λ { (used' , sid) → ¬ (used sid)
+                                               ∧ used' sid
+                                               ∧ (∀ {s} → used s → used' s) })

@@ -314,12 +314,6 @@ to-response (tweet username txt like-count replies) =
 
 open import Helpers
 
--- Don't formalise creation of cryptographic tokens. Implementations
--- should use a crypto library + a set to avoid repeats.
-postulate
-  new-pid : CreateNew TweetId
-  new-sid : CreateNew LoginToken
-
 _≟ₜ_ : (l : TweetId) → (r : TweetId) → Dec (l ≡ r)
 (tweet-id l) ≟ₜ (tweet-id r) with l ≟ₙ r
 ... | yes p = yes $ cong tweet-id p
@@ -330,7 +324,7 @@ _≟ₗ_ : (l : LoginToken) → (r : LoginToken) → Dec (l ≡ r)
 ... | yes p = yes $ cong token p
 ... | no ¬p = no  $ ¬p ∘ cong LoginToken.t
 
-open import Twitter LoginToken TweetId new-sid new-pid _≟ₜ_ _≟ₗ_
+open import Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_
 
 to-output : Result → Response
 to-output success                                  = ok

@@ -4,10 +4,10 @@ open import Agda.Builtin.Maybe
 open import Agda.Builtin.Sigma
 open import Agda.Builtin.String
 
-open import Data.Empty                            using (⊥-elim)
+open import Data.Empty                            using (⊥; ⊥-elim)
 open import Data.Product                          using (∃-syntax)
 open import Data.String                           using (_≟_)
-open import Data.Unit                             using (tt)
+open import Data.Unit                             using (⊤; tt)
 open import Function                              using (_∘_; _$_; const)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; cong;
@@ -25,7 +25,7 @@ module Proofs
   (_≟ₚ_ : DecidableEquality PostId)
   (_≟ₛᵢ_ : DecidableEquality SessionId)
   where
-open import Twitter SessionId PostId new-sid new-pid _≟ₚ_ _≟ₛᵢ_
+open import Twitter SessionId PostId _≟ₚ_ _≟ₛᵢ_
 
 open import Add PostId _≟ₚ_ Post
   using    ()
@@ -157,6 +157,139 @@ unused≢active           : ∀ {user} → unused ≢ active user  ; unused≢ac
 revoked≢active          : ∀ {user} → revoked ≢ active user ; revoked≢active ()
 revoked≢unused          : revoked ≢ unused                 ; revoked≢unused ()
 
+add-used :
+  ∀ {A : Set} →
+  DecidableEquality A →
+  (A → Set) →
+  A → A → Set
+add-used _≟_ used k x with k ≟ x
+... | yes _ = ⊤
+... | no _  = used x
+
+add-used-new :
+  ∀ {A : Set} (_≟_ : DecidableEquality A) {used : A → Set} {k : A} →
+  add-used _≟_ used k k
+add-used-new _≟_ {k = k} with k ≟ k
+... | yes _ = tt
+... | no ne = ⊥-elim (ne refl)
+
+add-used-keep :
+  ∀ {A : Set} (_≟_ : DecidableEquality A) {used : A → Set} {k x : A} →
+  used x → add-used _≟_ used k x
+add-used-keep _≟_ {k = k} {x = x} u with k ≟ x
+... | yes _ = tt
+... | no _  = u
+
+add-used-¬ :
+  ∀ {A : Set} (_≟_ : DecidableEquality A) {used : A → Set} {k x : A} →
+  k ≢ x → add-used _≟_ used k x → used x
+add-used-¬ _≟_ {k = k} {x = x} ne u with k ≟ x
+... | yes eq = ⊥-elim (ne eq)
+... | no _   = u
+
+post-used-add :
+  ∀ {f : PostId → Maybe Post} {used : PostId → Set} {pid : PostId} {p : Post} →
+  (∀ {z} → (used z → f z ≢ nothing) ∧ (¬ used z → f z ≡ nothing)) →
+  ∀ {z} →
+  (add-used _≟ₚ_ used pid z → add-post f pid p z ≢ nothing)
+  ∧ (¬ add-used _≟ₚ_ used pid z → add-post f pid p z ≡ nothing)
+post-used-add {f} {used} {pid} {p} old {z} =
+  Dec-elim (pid ≟ₚ z)
+    (λ eq →
+      let at : add-post f pid p z ≡ just p
+          at = add-post-at {f = f} {k = pid} {v = p} {k′ = z} eq
+          new-used : add-used _≟ₚ_ used pid z
+          new-used = subst (λ z′ → add-used _≟ₚ_ used pid z′) eq
+                       (add-used-new _≟ₚ_ {used = used} {k = pid})
+      in (λ _ e → nothing≢just (trans (sym e) at))
+       , (λ nu → ⊥-elim (nu new-used)))
+    (λ ne →
+      let keep : used z → add-used _≟ₚ_ used pid z
+          keep = add-used-keep _≟ₚ_ {k = pid} {x = z}
+          unkeep : add-used _≟ₚ_ used pid z → used z
+          unkeep = add-used-¬ _≟ₚ_ {k = pid} {x = z} ne
+          no-eq : add-post f pid p z ≡ f z
+          no-eq = add-post-no {f = f} {k = pid} {v = p} {k′ = z} ne
+      in (λ u e → fst old (unkeep u) (trans (sym no-eq) e))
+       , (λ nu → trans no-eq (snd old (λ u → nu (keep u)))))
+
+post-used-keep :
+  ∀ {f : PostId → Maybe Post} {used : PostId → Set} {pid : PostId} {p₀ : Post}
+    (p : Post) →
+  f pid ≡ just p₀ →
+  (∀ {z} → (used z → f z ≢ nothing) ∧ (¬ used z → f z ≡ nothing)) →
+  ∀ {z} →
+  (used z → add-post f pid p z ≢ nothing)
+  ∧ (¬ used z → add-post f pid p z ≡ nothing)
+post-used-keep {f} {used} {pid} {p₀} p fp old {z} =
+  Dec-elim (pid ≟ₚ z)
+    (λ eq →
+      let at : add-post f pid p z ≡ just p
+          at = add-post-at {f = f} {k = pid} {v = p} {k′ = z} eq
+          not-used : ¬ used z → ⊥
+          not-used nu = nothing≢just
+            (trans (sym (snd old (λ u → nu (subst (λ z′ → used z′) eq u)))) fp)
+      in (λ _ e → nothing≢just (trans (sym e) at))
+       , (λ nu → ⊥-elim (not-used nu)))
+    (λ ne →
+      let no-eq : add-post f pid p z ≡ f z
+          no-eq = add-post-no {f = f} {k = pid} {v = p} {k′ = z} ne
+      in (λ u e → fst old u (trans (sym no-eq) e))
+       , (λ nu → trans no-eq (snd old nu)))
+
+session-used-add :
+  ∀ {f : SessionId → SessionStatus} {used : SessionId → Set}
+    {sid : SessionId} {status : SessionStatus} →
+  status ≢ unused →
+  (∀ {z} → (used z → f z ≢ unused) ∧ (¬ used z → f z ≡ unused)) →
+  ∀ {z} →
+  (add-used _≟ₛᵢ_ used sid z → add-session-at f sid status z ≢ unused)
+  ∧ (¬ add-used _≟ₛᵢ_ used sid z → add-session-at f sid status z ≡ unused)
+session-used-add {f} {used} {sid} {status} status≢unused old {z} =
+  Dec-elim (sid ≟ₛᵢ z)
+    (λ eq →
+      let at : add-session-at f sid status z ≡ status
+          at = subst (λ z′ → add-session-at f sid status z′ ≡ status) eq
+                 (add-session-same {f = f} {k = sid} {v = status})
+          new-used : add-used _≟ₛᵢ_ used sid z
+          new-used = subst (λ z′ → add-used _≟ₛᵢ_ used sid z′) eq
+                       (add-used-new _≟ₛᵢ_ {used = used} {k = sid})
+      in (λ _ e → status≢unused (trans (sym at) e))
+       , (λ nu → ⊥-elim (nu new-used)))
+    (λ ne →
+      let keep : used z → add-used _≟ₛᵢ_ used sid z
+          keep = add-used-keep _≟ₛᵢ_ {k = sid} {x = z}
+          unkeep : add-used _≟ₛᵢ_ used sid z → used z
+          unkeep = add-used-¬ _≟ₛᵢ_ {k = sid} {x = z} ne
+          no-eq : add-session-at f sid status z ≡ f z
+          no-eq = add-session-no {f = f} {k = sid} {v = status} {k′ = z} ne
+      in (λ u e → fst old (unkeep u) (trans (sym no-eq) e))
+       , (λ nu → trans no-eq (snd old (λ u → nu (keep u)))))
+
+session-used-keep :
+  ∀ {f : SessionId → SessionStatus} {used : SessionId → Set}
+    {sid : SessionId} {status : SessionStatus} →
+  f sid ≢ unused →
+  status ≢ unused →
+  (∀ {z} → (used z → f z ≢ unused) ∧ (¬ used z → f z ≡ unused)) →
+  ∀ {z} →
+  (used z → add-session-at f sid status z ≢ unused)
+  ∧ (¬ used z → add-session-at f sid status z ≡ unused)
+session-used-keep {f} {used} {sid} {status} old-nonunused status≢unused old {z} =
+  Dec-elim (sid ≟ₛᵢ z)
+    (λ eq →
+      let at : add-session-at f sid status z ≡ status
+          at = subst (λ z′ → add-session-at f sid status z′ ≡ status) eq
+                 (add-session-same {f = f} {k = sid} {v = status})
+      in (λ _ e → status≢unused (trans (sym at) e))
+       , (λ nu → ⊥-elim (old-nonunused
+          (snd old (λ u → nu (subst (λ z′ → used z′) eq u))))))
+    (λ ne →
+      let no-eq : add-session-at f sid status z ≡ f z
+          no-eq = add-session-no {f = f} {k = sid} {v = status} {k′ = z} ne
+      in (λ u e → fst old u (trans (sym no-eq) e))
+       , (λ nu → trans no-eq (snd old nu)))
+
 new-reply-private :
   ∀ {username txt user parent-id ppost} →
   Post.visibility ppost ≡ followers-only →
@@ -219,7 +352,7 @@ make-new-post :
   (user : String) →
   (txt : String) →
   (acc : Account) →
-  pid ∉ World.used-post-ids w →
+  ¬ World.used-post-ids w pid →
   ∃[ after ] PostIsNew w after pid (new-post user txt acc)
 make-new-post
   {pid}
@@ -245,9 +378,10 @@ make-new-post
                   (add-post post-at pid p)
                   follows
                   (pid ∷ newest-first)
-                  (pid ∷ used-post-ids)
+                  (add-used _≟ₚ_ used-post-ids pid)
                   used-session-ids
-                  (add-post-used ∉w only-used-pids)
+                  (post-used-add {f = post-at} {used = used-post-ids}
+                    {pid = pid} {p = p} only-used-pids)
                   only-used-sids
                   only-valid-sessions
                   (add-post-posts only-valid-posts (∉-distinct absent only-valid-posts))
@@ -352,7 +486,7 @@ make-new-reply :
   (w : World) → (user : String) → (txt : String) → (acc : Account) →
   (ppost : Post) →
   World.post-at w ppid ≡ just ppost →
-  pid ∉ World.used-post-ids w →
+  ¬ World.used-post-ids w pid →
   ∃[ after ] PostIsNew w after pid (new-reply user txt acc ppid ppost)
 make-new-reply
   {pid} {ppid}
@@ -393,7 +527,8 @@ make-new-reply
                                         {parent-id = ppid} {ppost = ppost})
                      only-valid-replies
 
-    F₁-used = add-post-used ∉w only-used-pids
+    F₁-used = post-used-add {f = post-at} {used = used-post-ids}
+                {pid = pid} {p = p} only-used-pids
 
     pb₁ : F₁ ppid ≡ just ppost
     pb₁ = trans (add-post-no pid≢ppid) pb
@@ -423,9 +558,12 @@ make-new-reply
                   (add-post F₁ ppid (reply-to ppost pid))
                   follows
                   (pid ∷ newest-first)
-                  (pid ∷ used-post-ids)
+                  (add-used _≟ₚ_ used-post-ids pid)
                   used-session-ids
-                  (add-post-used-keep (reply-to ppost pid) pb₁ F₁-used)
+                  (post-used-keep {f = F₁}
+                    {used = add-used _≟ₚ_ used-post-ids pid}
+                    {pid = ppid} {p₀ = ppost}
+                    (reply-to ppost pid) pb₁ F₁-used)
                   only-used-sids
                   only-valid-sessions
                   (add-post-witness p (reply-to ppost pid) F₁-posts)
@@ -563,13 +701,13 @@ revoke-all-active {s = s} {sid = sid} eq with s sid
 ... | unused   = ⊥-elim (unused≢active eq)
 ... | revoked  = ⊥-elim (revoked≢active eq)
 
-revoke-all-used : ∀ {us : List SessionId} {s : SessionId → SessionStatus} →
-  (∀ {z} → (z ∈ us → s z ≢ unused) ∧ (z ∉ us → s z ≡ unused)) →
-  (∀ {z} → (z ∈ us → revoke-all s z ≢ unused) ∧ (z ∉ us → revoke-all s z ≡ unused))
-revoke-all-used {us = us} {s = s} fs {z} = go (fs {z})
+revoke-all-used : ∀ {used : SessionId → Set} {s : SessionId → SessionStatus} →
+  (∀ {z} → (used z → s z ≢ unused) ∧ (¬ used z → s z ≡ unused)) →
+  (∀ {z} → (used z → revoke-all s z ≢ unused) ∧ (¬ used z → revoke-all s z ≡ unused))
+revoke-all-used {used = used} {s = s} fs {z} = go (fs {z})
   where
-    go : ((z ∈ us → s z ≢ unused) ∧ (z ∉ us → s z ≡ unused)) →
-         (z ∈ us → revoke-all s z ≢ unused) ∧ (z ∉ us → revoke-all s z ≡ unused)
+    go : ((used z → s z ≢ unused) ∧ (¬ used z → s z ≡ unused)) →
+         (used z → revoke-all s z ≢ unused) ∧ (¬ used z → revoke-all s z ≡ unused)
     go fz with s z
     ... | active user =
         (λ _ → revoked≢unused) , (⊥-elim ∘ active≢unused ∘ snd fz)
@@ -608,7 +746,8 @@ post-at-step {w@(world account-at session-at post-at follows newest-first
     newest-first
     used-post-ids
     used-session-ids
-    (add-post-used-keep {f = post-at} {k = pid} {v₀ = ppost} p′ pp≡ only-used-pids)
+    (post-used-keep {f = post-at} {used = used-post-ids}
+      {pid = pid} {p₀ = ppost} p′ pp≡ only-used-pids)
     only-used-sids
     only-valid-sessions
     (add-post-present only-valid-posts)
@@ -861,7 +1000,8 @@ publish-exists {sid} {txt} {mparent} w
   with can-have-valid-session w sid
 ... | no ¬vs =
       w , expired , expired-access refl ¬vs
-... | yes (acc , user , vs) with mparent
+... | yes (acc , user , vs)
+  with mparent
 ... | nothing =
       let (_ , pid) , not-used-before , _ , _ = new-pid (World.used-post-ids w)
           after , pin = make-new-post {pid = pid} w user txt acc not-used-before
@@ -994,7 +1134,7 @@ authenticate-exists {username} {passwd}
 ... | just user with Account.password user ≟ passwd
 ... | no p≢passwd = w , login-failed , failed-login-2 acnt p≢passwd
 ... | yes refl =
-    let (used-session-ids′ , sid) , sid∉ , sid∈ , _ = new-sid used-session-ids
+    let (_ , sid) , sid∉ , _ , _ = new-sid used-session-ids
         after : World
         after = world account-at
                       (add-session-at session-at sid (active username))
@@ -1002,10 +1142,11 @@ authenticate-exists {username} {passwd}
                       follows
                       newest-first
                       used-post-ids
-                      (sid ∷ used-session-ids)
+                      (add-used _≟ₛᵢ_ used-session-ids sid)
                       only-used-pids
-                      (add-session-used (active username) active≢unused sid∉
-                        only-used-sids)
+                      (session-used-add {f = session-at}
+                        {used = used-session-ids} {sid = sid}
+                        {status = active username} active≢unused only-used-sids)
                       (add-session-valid-add {username = username}
                         (snd only-used-sids sid∉) acnt
                         only-valid-sessions)
@@ -1045,9 +1186,11 @@ revoke-token-exists {sid}
                       used-post-ids
                       used-session-ids
                       only-used-pids
-                      (add-session-used-keep revoked
-                        (ValidSession.session-unchanged vs) active≢unused revoked≢unused
-                        only-used-sids)
+                      (session-used-keep {f = session-at}
+                        {used = used-session-ids} {sid = sid} {status = revoked}
+                        (λ eq → active≢unused
+                          (trans (sym (ValidSession.session-unchanged vs)) eq))
+                        revoked≢unused only-used-sids)
                       (add-session-valid-revoke only-valid-sessions)
                       only-valid-posts
                       only-valid-replies
@@ -1184,7 +1327,8 @@ time-passes-exists
                   used-post-ids
                   used-session-ids
                   only-used-pids
-                  (revoke-all-used only-used-sids)
+                  (revoke-all-used {used = used-session-ids} {s = session-at}
+                    only-used-sids)
                   (revoke-all-valid {s = session-at} only-valid-sessions)
                   only-valid-posts
                   only-valid-replies
