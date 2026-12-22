@@ -14,7 +14,9 @@
 //!   exist before its insert, so `parent` can never be the post itself.
 //!   `status` stores a `PostStatus` (0 live, 1 deleted): `delete-post` keeps
 //!   the row as a tombstone. `visibility` stores a `Visibility`. Replies are
-//!   derived from `parent`, so `no-duplicate-replies` holds structurally.
+//!   derived from `parent`, newest first; `no-duplicate-replies` is proved as
+//!   `s-replies-desc-uniq` in `ImplProofs.agda` and checked by
+//!   `prop_post_at_lists_its_replies`.
 //! * `sessions` — one row per used session id. A row exists exactly when the
 //!   session id is used (`World.only-used-sids`): `id` is `AUTOINCREMENT`
 //!   (`new-sid`), and `World.logout` keeps the row and sets `revoked` — a
@@ -30,7 +32,8 @@
 //!
 //! Note: `Post.likes` (spec `no-duplicate-likes`) has no table yet; a later
 //! migration will add a `likes` table with primary key `(post_id, username)`.
-//! The migration setup stays extensible for that.
+//! The migration setup stays extensible for that. Until then `post-at`
+//! reports `[]`, whose `no-duplicate-likes` is proved as `s-no-duplicate-likes`.
 
 diesel::table! {
 	accounts (username) {

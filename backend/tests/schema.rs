@@ -515,14 +515,14 @@ fn migrations_create_expected_tables() {
 fn migrations_are_reentrant() {
 	let db = TempDb::new("reentrant");
 	let mut conn = db.establish();
-	assert_eq!(applied_migration_count(&mut conn), 1);
+	assert_eq!(applied_migration_count(&mut conn), 2);
 	// running the migrations again on the same connection is a no-op
 	assert!(conn.run_pending_migrations(MIGRATIONS).unwrap().is_empty());
 	assert!(!conn.has_pending_migration(MIGRATIONS).unwrap());
 	drop(conn);
 	// and a fresh connection to the same file starts from the migrated state
 	let mut conn2 = db.establish();
-	assert_eq!(applied_migration_count(&mut conn2), 1);
+	assert_eq!(applied_migration_count(&mut conn2), 2);
 	assert!(conn2.run_pending_migrations(MIGRATIONS).unwrap().is_empty());
 	for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
 		assert!(table_names(&mut conn2).contains(&expected.to_string()));
@@ -566,7 +566,7 @@ fn restart_preserves_data() {
 	let mut conn2 = db.establish();
 	let after = dump_all(&mut conn2);
 	assert_eq!(before, after);
-	assert_eq!(applied_migration_count(&mut conn2), 1);
+	assert_eq!(applied_migration_count(&mut conn2), 2);
 }
 
 #[test]
@@ -1014,7 +1014,7 @@ quickcheck! {
 		let db = TempDb::new("reentrant-qc");
 		for _ in 0..n {
 			let mut conn = db.establish();
-			assert_eq!(applied_migration_count(&mut conn), 1);
+			assert_eq!(applied_migration_count(&mut conn), 2);
 		}
 		let mut conn = db.establish();
 		let names = table_names(&mut conn);

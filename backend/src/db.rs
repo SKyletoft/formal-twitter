@@ -80,7 +80,6 @@ pub fn connect(path: &Path) -> Result<SqliteConnection, ConnectError> {
 
 #[cfg(test)]
 mod tests {
-	use std::path::{Path, PathBuf};
 	use std::sync::atomic::{AtomicUsize, Ordering};
 
 	use diesel::QueryableByName;
@@ -90,37 +89,7 @@ mod tests {
 	use diesel_migrations::MigrationHarness;
 
 	use super::{EMBEDDED_MIGRATIONS, connect};
-
-	struct TempDb {
-		path: PathBuf,
-	}
-
-	impl TempDb {
-		fn new(tag: &str) -> Self {
-			static COUNTER: AtomicUsize = AtomicUsize::new(0);
-			let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-			let path = std::env::temp_dir().join(format!(
-				"formal-twitter-db-{tag}-{}-{n}.sqlite3",
-				std::process::id()
-			));
-			let _ = std::fs::remove_file(&path);
-			Self { path }
-		}
-	}
-
-	impl Drop for TempDb {
-		fn drop(&mut self) {
-			let _ = std::fs::remove_file(&self.path);
-			let _ = std::fs::remove_file(with_suffix(&self.path, "-wal"));
-			let _ = std::fs::remove_file(with_suffix(&self.path, "-shm"));
-		}
-	}
-
-	fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-		let mut s = path.as_os_str().to_os_string();
-		s.push(suffix);
-		PathBuf::from(s)
-	}
+	use crate::testutil::TempDb;
 
 	#[derive(QueryableByName)]
 	struct CountRow {
@@ -172,7 +141,7 @@ mod tests {
 			);
 		}
 		assert!(names.contains(&"__diesel_schema_migrations".to_string()));
-		assert_eq!(applied_migration_count(&mut conn), 1);
+		assert_eq!(applied_migration_count(&mut conn), 2);
 		assert!(!conn.has_pending_migration(EMBEDDED_MIGRATIONS).unwrap());
 	}
 
@@ -197,7 +166,7 @@ mod tests {
 		}
 		for _ in 0..3 {
 			let mut conn = connect(&db.path).unwrap();
-			assert_eq!(applied_migration_count(&mut conn), 1);
+			assert_eq!(applied_migration_count(&mut conn), 2);
 			assert!(!conn.has_pending_migration(EMBEDDED_MIGRATIONS).unwrap());
 			let names = table_names(&mut conn);
 			for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {

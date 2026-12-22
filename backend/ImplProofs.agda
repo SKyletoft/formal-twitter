@@ -5,8 +5,10 @@ open import Agda.Builtin.Sigma                        using (_,_)
 
 open import Data.Empty                                using (⊥; ⊥-elim)
 open import Data.List                                 using (List; []; _∷_; _++_; length)
-open import Data.Nat                                  using (_<_; z≤n; s≤s; s<s⁻¹)
-open import Data.Nat.Properties                       using (<-trans; <-irrefl)
+open import Data.Nat                                  using (_<_; z≤n; s≤s; s<s⁻¹; pred)
+open import Data.Nat.Properties                       using (<-trans; <-irrefl;
+                                                             n<1+n; m≤n⇒m≤1+n;
+                                                             m<1+n⇒m<n∨m≡n)
                                           renaming (_≟_ to _≟ₙ_)
 open import Data.Product                              using (proj₁; proj₂; ∃-syntax)
 open import Data.String                               using (String)
@@ -136,9 +138,10 @@ record DB (Store : Set) : Set where
     log   : List Nat
     store : Store
 
--- The one migration shipped with the schema.
+-- The migrations shipped with the schema: the core tables, then the lookup
+-- indexes (`posts.parent`, `timelines.seq`) the `World` accessors read by.
 MIGRATIONS : List Nat
-MIGRATIONS = 20260101000000 ∷ []
+MIGRATIONS = 20260101000000 ∷ 20260101010000 ∷ []
 
 -- Booting applies the pending migrations and never touches the store.
 boot-db : ∀ {Store : Set} → DB Store → DB Store
@@ -537,3 +540,632 @@ account-key-unique us = (uniq-dedup-on _≟ₛ_ us) .proj₁
 create-fresh : ∀ {element : Set} (new : CreateNew element) (us : List element) →
   proj₂ (proj₁ (new us)) ∉ us
 create-fresh new us = proj₁ (proj₂ (new us))
+
+--------------------------------------------------------------------------------
+-- 7. World accessors over the stored state
+--
+-- `backend/src/world.rs` reads the `World` record of `spec/Twitter.agda`
+-- straight off the tables. This section models that store and proves the
+-- accessor laws the QuickCheck properties in `backend/tests/world.rs` check:
+--
+-- * `account-at`, `post-at` and `session-at` answer `just` / `active` /
+--   `revoked` exactly for the rows that are stored, and `nothing` / `unused`
+--   for the ids that are not (`only-used-pids`, `only-used-sids`,
+--   `only-valid-sessions`),
+-- * `post-at` derives `replies` from `posts.parent`, newest first
+--   (descending id, the order `successful-reply` builds them in): every
+--   reply is a stored post that answers to the queried one and is not it
+--   (`only-valid-replies`), and the reply list is strictly descending, so
+--   it has no duplicates (`no-duplicate-replies`),
+-- * `follows` is the stored edge set, which the `(follower, followee)`
+--   primary key makes a set (`add-follower`),
+-- * `newest-first` lists each post at most once (`no-duplicate-posts`), and
+--   every post it lists is a stored one, so `post-at` answers for it
+--   (`only-valid-posts`),
+-- * `used-post-ids` / `used-session-ids` are exactly the stored rows,
+-- * `Post.likes` has no table yet, so `post-at` reports `[]`, which is
+--   trivially duplicate-free (`no-duplicate-likes`).
+--
+-- Positions are ids: the generator stores post `i` under id `i` and session
+-- `i` under id `i`, so the model lists are indexed by the accessors' ids.
+-- The model abstracts each stored row down to the fields the accessors read
+-- (an account row is its `(username, (password, visibility))`, a session row
+-- its `(owner, revoked-flag)`, a post row its `(author, parent)`); `Post.likes`
+-- has no table yet, so the model reports `[]`, exactly like the accessor.
+--------------------------------------------------------------------------------
+
+-- A dataset in insertion order, exactly like the QuickCheck generator: one
+-- row per account, post, session, follow edge and timeline entry.
+record WStore : Set where
+  constructor wstore
+  field
+    saccs  : List (String × (String × Visibility))
+    sposts : List (Nat × Maybe Nat)
+    ssess  : List (Nat × Bool)
+    sfols  : List (Nat × Nat)
+    stls   : List Nat
+
+-- The generator's guarantees: the ones `References-resolve` states in section
+-- 2, plus "a parent index points at a strictly earlier post", which is what
+-- keeps a post from answering to itself.
+Store-resolve : WStore → Set
+Store-resolve (wstore accs posts sess fols tls) =
+  (∀ {i row} → Nth posts i ≡ just row → proj₁ row < length accs)
+  ∧ (∀ {i row j} → Nth posts i ≡ just row → proj₂ row ≡ just j → j < i)
+  ∧ (∀ {i s} → Nth sess i ≡ just s → proj₁ s < length accs)
+  ∧ (∀ {i f} → Nth fols i ≡ just f → proj₁ f < length accs ∧ proj₂ f < length accs)
+  ∧ (∀ {i t} → Nth tls i ≡ just t → t < length posts)
+
+--------------------------------------------------------------------------------
+-- 7.1 Ids: the used-id lists
+--
+-- `used-post-ids` and `used-session-ids` list the stored rows in id order.
+-- Ids are assigned in insertion order (`new-pid`, `new-sid`), so the model's
+-- list of used ids for `n` rows is `0 .. n-1`.
+--------------------------------------------------------------------------------
+
+s-suc-each : List Nat → List Nat
+s-suc-each []       = []
+s-suc-each (x ∷ xs) = suc x ∷ s-suc-each xs
+
+s-iota : Nat → List Nat
+s-iota zero    = []
+s-iota (suc k) = zero ∷ s-suc-each (s-iota k)
+
+-- Membership in `s-suc-each`: every element is a successor of an element of
+-- the input list.
+s-suc-each-∈-gen : ∀ (xs : List Nat) (x : Nat) →
+  x ∈ s-suc-each xs → ∃[ y ] y ∈ xs ∧ x ≡ suc y
+s-suc-each-∈-gen (y ∷ ys) .(suc y) here = y , here , refl
+s-suc-each-∈-gen (y ∷ ys) x (there m)
+  with s-suc-each-∈-gen ys _ m
+... | (z , m′ , eq) = z , there m′ , eq
+
+-- A bound on `xs` lifts to a bound one higher on `s-suc-each xs`.
+s-suc-each-∈-mono : ∀ (xs : List Nat) {y : Nat} →
+  y ∈ xs → suc y ∈ s-suc-each xs
+s-suc-each-∈-mono (x ∷ xs) {x} here = here
+s-suc-each-∈-mono (x ∷ xs) {y} (there m) = there (s-suc-each-∈-mono xs m)
+
+-- A used id is in bounds, and every in-bounds id is used: the used-id list
+-- is exactly `0 .. n-1` for `n` rows.
+s-iota-∈-< : ∀ {k i : Nat} → i ∈ s-iota k → i < k
+s-iota-∈-< {zero} ()
+s-iota-∈-< {suc k} here     = s≤s z≤n
+s-iota-∈-< {suc k} (there m)
+  with s-suc-each-∈-gen (s-iota k) _ m
+... | (y , m′ , eq) = subst (λ z → z < suc k) (sym eq) (s≤s (s-iota-∈-< {k} m′))
+
+s-<-∈-iota : ∀ {n i : Nat} → i < n → i ∈ s-iota n
+s-<-∈-iota {zero} ()
+s-<-∈-iota {suc n} {zero} _ = here
+s-<-∈-iota {suc n} {suc i} h =
+  there (s-suc-each-∈-mono (s-iota n) (s-<-∈-iota {n} (s<s⁻¹ h)))
+
+-- Out of bounds is `nothing`: the accessor answers `nothing` for an id that
+-- was never used.
+s-nth-nothing : ∀ {a : Set} (xs : List a) (i : Nat) →
+  ¬ (i < length xs) → Nth xs i ≡ nothing
+s-nth-nothing [] i _          = refl
+s-nth-nothing (x ∷ xs) zero h = ⊥-elim (h (s≤s z≤n))
+s-nth-nothing (x ∷ xs) (suc i) h = s-nth-nothing xs i (λ h′ → h (s≤s h′))
+
+-- Membership gives a position: an element of the list resolves at some index.
+s-∈⇒Nth-ₙ : ∀ (xs : List Nat) {x : Nat} → x ∈ xs → ∃[ i ] Nth xs i ≡ just x
+s-∈⇒Nth-ₙ (y ∷ ys) {x} m∈ with x ≟ₙ y
+... | yes refl = zero , refl
+... | no x≢y with m∈
+...   | here       = ⊥-elim (x≢y refl)
+...   | there m′ with s-∈⇒Nth-ₙ ys m′
+...     | (i , eq) = suc i , eq
+
+-- The used-id list has no duplicates: its head is `zero` and every element
+-- of the tail is a successor, so nothing repeats.
+s-zero≢suc : ∀ {n : Nat} → zero ≢ suc n
+s-zero≢suc ()
+
+s-zero∉s-suc-each : ∀ (xs : List Nat) → zero ∉ s-suc-each xs
+s-zero∉s-suc-each xs m∈
+  with s-suc-each-∈-gen xs zero m∈
+... | (_ , _ , eq) = s-zero≢suc eq
+
+-- Successors are injective (`pred` undoes `suc`), so `suc x ∈ s-suc-each xs`
+-- exactly when `x ∈ xs`.
+s-suc-injective : ∀ {x y : Nat} → suc x ≡ suc y → x ≡ y
+s-suc-injective {x} {y} eq = cong pred eq
+
+s-suc-each-∈-gen' : ∀ (xs : List Nat) (x : Nat) →
+  suc x ∈ s-suc-each xs → x ∈ xs
+s-suc-each-∈-gen' xs x m∈
+  with s-suc-each-∈-gen xs (suc x) m∈
+... | (z , z∈xs , eq) =
+    subst (λ w → w ∈ xs) (sym (s-suc-injective eq)) z∈xs
+
+-- Shifting every element by one preserves `uniq`: the head `suc x` is not the
+-- successor of anything in the tail, because `x` is not in the tail.
+s-suc-each-uniq : ∀ (xs : List Nat) → uniq xs → uniq (s-suc-each xs)
+s-suc-each-uniq []       _            = tt
+s-suc-each-uniq (x ∷ xs) (x∉xs , uxs) =
+  uniq-cons (suc x) (s-suc-each xs)
+    (λ m∈ → x∉xs (s-suc-each-∈-gen' xs x m∈))
+    (s-suc-each-uniq xs uxs)
+
+s-iota-uniq : ∀ (n : Nat) → uniq (s-iota n)
+s-iota-uniq zero    = tt
+s-iota-uniq (suc k) =
+  uniq-cons zero (s-suc-each (s-iota k))
+    (s-zero∉s-suc-each (s-iota k))
+    (s-suc-each-uniq (s-iota k) (s-iota-uniq k))
+
+--------------------------------------------------------------------------------
+-- 7.2 Enum-free decoding of the stored flags
+--
+-- `Visibility` and `PostStatus` are proved to round-trip in section 4; the
+-- `revoked` flag is the same two-valued encoding, and `Post.replies` is
+-- derived from `posts.parent` with a two-valued test. Both are decided by a
+-- structural Bool equality, so the proofs below never need a postulate.
+--------------------------------------------------------------------------------
+
+_==ₙ_ : Nat → Nat → Bool
+zero ==ₙ zero    = true
+zero ==ₙ suc _   = false
+suc _ ==ₙ zero   = false
+suc m ==ₙ suc n = m ==ₙ n
+
+==ₙ-refl : ∀ (n : Nat) → n ==ₙ n ≡ true
+==ₙ-refl zero    = refl
+==ₙ-refl (suc n) = ==ₙ-refl n
+
+==ₙ-true⇒≡ : ∀ {m n : Nat} → m ==ₙ n ≡ true → m ≡ n
+==ₙ-true⇒≡ {zero} {zero} _ = refl
+==ₙ-true⇒≡ {zero} {suc _} ()
+==ₙ-true⇒≡ {suc _} {zero} ()
+==ₙ-true⇒≡ {suc m} {suc n} eq = cong suc (==ₙ-true⇒≡ eq)
+
+--------------------------------------------------------------------------------
+-- 7.3 Replies: derived from `posts.parent`
+--
+-- `Post.replies` is not stored; `post-at` derives it from the `parent` column
+-- by keeping exactly the positions whose parent is the queried one. The
+-- decisions are computed first (`s-decisions`) and then applied to the id
+-- list (`s-zip-filter`), which keeps both steps plain structural recursions.
+-- The ids run newest first: the filter runs over `s-desc-iota` (`n-1` down
+-- to `0`), the order `successful-reply` prepends replies in
+-- (`pid ∷ preplies`), and the result is strictly descending (`SOrd`).
+--------------------------------------------------------------------------------
+
+-- The row at position `j` answers to `i` exactly when its parent is `i`.
+s-child-of : Maybe (Nat × Maybe Nat) → Nat → Bool
+s-child-of nothing _             = false
+s-child-of (just (_u , nothing)) _ = false
+s-child-of (just (_u , just k)) i  = k ==ₙ i
+
+s-child? : WStore → Nat → Nat → Bool
+s-child? ds i j = s-child-of (Nth (WStore.sposts ds) j) i
+
+s-decisions : WStore → Nat → List Nat → List Bool
+s-decisions _ _ []       = []
+s-decisions ds i (j ∷ js) = s-child? ds i j ∷ s-decisions ds i js
+
+s-zip-filter : List Nat → List Bool → List Nat
+s-zip-filter []          _          = []
+s-zip-filter _           []         = []
+s-zip-filter (j ∷ js) (true ∷ bs)  = j ∷ s-zip-filter js bs
+s-zip-filter (j ∷ js) (false ∷ bs) = s-zip-filter js bs
+
+-- A kept position is a position of the input id list.
+s-zip-filter-∈ : ∀ (js : List Nat) (bs : List Bool) (j : Nat) →
+  j ∈ s-zip-filter js bs → j ∈ js
+s-zip-filter-∈ []          bs j ()
+s-zip-filter-∈ (j′ ∷ js) [] j ()
+s-zip-filter-∈ (j′ ∷ js) (true ∷ bs) .j′ here     = here
+s-zip-filter-∈ (j′ ∷ js) (true ∷ bs) j (there m) =
+  there (s-zip-filter-∈ js bs j m)
+s-zip-filter-∈ (j′ ∷ js) (false ∷ bs) j m =
+  there (s-zip-filter-∈ js bs j m)
+
+-- A kept position is the position its decision belongs to.
+s-zip-filter-pos : ∀ (js : List Nat) (bs : List Bool) (j : Nat) →
+  j ∈ s-zip-filter js bs → ∃[ k ] Nth js k ≡ just j ∧ Nth bs k ≡ just true
+s-zip-filter-pos []          bs j ()
+s-zip-filter-pos (j′ ∷ js) [] j ()
+s-zip-filter-pos (j′ ∷ js) (true ∷ bs) .j′ here = zero , refl , refl
+s-zip-filter-pos (j′ ∷ js) (true ∷ bs) j (there m)
+  with s-zip-filter-pos js bs j m
+... | (k , eq , eqt) = suc k , eq , eqt
+s-zip-filter-pos (j′ ∷ js) (false ∷ bs) j m
+  with s-zip-filter-pos js bs j m
+... | (k , eq , eqt) = suc k , eq , eqt
+
+-- Conversely, a position whose decision is `true` is kept.
+s-zip-filter-complete : ∀ (js : List Nat) (bs : List Bool) (k j : Nat) →
+  Nth js k ≡ just j → Nth bs k ≡ just true → j ∈ s-zip-filter js bs
+s-zip-filter-complete (_ ∷ _) (true ∷ _) zero _ refl _ = here
+s-zip-filter-complete (j′ ∷ js) (true ∷ bs) (suc k) j eq eqt =
+  there (s-zip-filter-complete js bs k j eq eqt)
+s-zip-filter-complete (j′ ∷ js) (false ∷ bs) zero j eq ()
+s-zip-filter-complete (j′ ∷ js) (false ∷ bs) (suc k) j eq eqt =
+  s-zip-filter-complete js bs k j eq eqt
+
+-- The decision at position `k` is the one for the element at `k`.
+s-decisions-nth : ∀ (ds : WStore) (i k : Nat) (js : List Nat) (j : Nat) →
+  Nth js k ≡ just j → Nth (s-decisions ds i js) k ≡ just (s-child? ds i j)
+s-decisions-nth ds i zero (j ∷ _) .j refl = refl
+s-decisions-nth ds i (suc k) (_ ∷ js) j eq = s-decisions-nth ds i k js j eq
+s-decisions-nth ds i k [] j ()
+
+-- A position that answers to `i` has `i` as its parent. The case analysis is
+-- a plain recursion on the row, so the hypothesis stays visible in every
+-- branch.
+s-child?-parent-aux : ∀ (ds : WStore) (i j : Nat) (row : Maybe (Nat × Maybe Nat)) →
+  s-child-of row i ≡ true → ∃[ a ] row ≡ just (a , just i)
+s-child?-parent-aux ds i j nothing ()
+s-child?-parent-aux ds i j (just (_u , nothing)) ()
+s-child?-parent-aux ds i j (just (a , just k)) eq =
+  a , cong (λ z → just (a , just z)) (==ₙ-true⇒≡ eq)
+
+s-child?-parent : ∀ (ds : WStore) (i j : Nat) →
+  s-child? ds i j ≡ true → ∃[ a ] Nth (WStore.sposts ds) j ≡ just (a , just i)
+s-child?-parent ds i j eq =
+  s-child?-parent-aux ds i j (Nth (WStore.sposts ds) j) eq
+
+-- A post whose parent is `i` answers to `i`.
+s-child?-child : ∀ (ds : WStore) (i j a : Nat) →
+  Nth (WStore.sposts ds) j ≡ just (a , just i) → s-child? ds i j ≡ true
+s-child?-child ds i j a eq =
+  subst (λ r → s-child-of r i ≡ true) (sym eq) (==ₙ-refl i)
+
+-- A filter keeps each input position at most once, so it preserves `uniq`.
+s-zip-filter-uniq : ∀ (js : List Nat) (bs : List Bool) →
+  uniq js → uniq (s-zip-filter js bs)
+s-zip-filter-uniq []       _            _           = tt
+s-zip-filter-uniq (_ ∷ _)  []           _           = tt
+s-zip-filter-uniq (j ∷ js) (true ∷ bs)  (j∉js , ujs) =
+  uniq-cons j (s-zip-filter js bs)
+    (λ m∈ → j∉js (s-zip-filter-∈ js bs j m∈))
+    (s-zip-filter-uniq js bs ujs)
+s-zip-filter-uniq (j ∷ js) (false ∷ bs) (_ , ujs) =
+  s-zip-filter-uniq js bs ujs
+
+-- A list of ids in strictly descending order: the head is below every
+-- element of the tail, and the tail is descending again.
+data SOrd : List Nat → Set where
+  sord-nil  : SOrd []
+  sord-cons : ∀ {x xs} → (∀ {y} → y ∈ xs → y < x) → SOrd xs → SOrd (x ∷ xs)
+
+-- The ids `n-1 … 0`, newest first: the order `successful-reply` prepends
+-- replies in (`pid ∷ preplies`), and the order `post-at` reads them back in.
+s-desc-iota : Nat → List Nat
+s-desc-iota zero    = []
+s-desc-iota (suc k) = k ∷ s-desc-iota k
+
+-- `i < suc m` with `i ≢ m` is `i < m`.
+s-<-suc≢⇒< : ∀ {i m} → i < suc m → i ≢ m → i < m
+s-<-suc≢⇒< {i} {m} h i≢m with m<1+n⇒m<n∨m≡n h
+... | inj₁ i<m    = i<m
+... | inj₂ i≡m = ⊥-elim (i≢m i≡m)
+
+-- Every id of `s-desc-iota k` is below `k`.
+s-desc-iota-∈-< : ∀ {k i} → i ∈ s-desc-iota k → i < k
+s-desc-iota-∈-< {suc k} here      = n<1+n k
+s-desc-iota-∈-< {suc k} (there m) = m≤n⇒m≤1+n (s-desc-iota-∈-< m)
+
+-- Every id below `n` is in `s-desc-iota n`.
+s-<-∈-desc-iota : ∀ {n i} → i < n → i ∈ s-desc-iota n
+s-<-∈-desc-iota {zero} ()
+s-<-∈-desc-iota {suc n} {i} h with i ≟ₙ n
+... | yes refl = here
+... | no i≢n = there (s-<-∈-desc-iota (s-<-suc≢⇒< h i≢n))
+
+-- `s-desc-iota n` has no duplicates.
+s-desc-iota-uniq : ∀ (n : Nat) → uniq (s-desc-iota n)
+s-desc-iota-uniq zero    = tt
+s-desc-iota-uniq (suc k) =
+  uniq-cons k (s-desc-iota k)
+    (λ m∈ → <-irrefl refl (s-desc-iota-∈-< m∈))
+    (s-desc-iota-uniq k)
+
+-- `s-desc-iota n` is strictly descending.
+s-desc-iota-ord : ∀ (n : Nat) → SOrd (s-desc-iota n)
+s-desc-iota-ord zero    = sord-nil
+s-desc-iota-ord (suc k) =
+  sord-cons (λ {y} m∈ → s-desc-iota-∈-< m∈) (s-desc-iota-ord k)
+
+-- A filter preserves strict descent: the kept head `j` is below everything
+-- kept from the tail (they all come from the tail, and `j` is below all of
+-- it), and the filtered tail is descending by the induction hypothesis.
+s-zip-filter-sord : ∀ (js : List Nat) → SOrd js → ∀ (bs : List Bool) →
+  SOrd (s-zip-filter js bs)
+s-zip-filter-sord []       _                   _          = sord-nil
+s-zip-filter-sord (j ∷ js) _                  []          = sord-nil
+s-zip-filter-sord (j ∷ js) (sord-cons hl hord) (true ∷ bs) =
+  sord-cons (λ {y} m∈ → hl (s-zip-filter-∈ js bs y m∈))
+            (s-zip-filter-sord js hord bs)
+s-zip-filter-sord (j ∷ js) sord             (false ∷ bs) with sord
+... | sord-cons _ hord = s-zip-filter-sord js hord bs
+
+-- The replies `post-at` emits: the children of `i`, newest first.
+s-replies-desc : WStore → Nat → List Nat
+s-replies-desc ds i =
+  s-zip-filter (s-desc-iota (length (WStore.sposts ds)))
+               (s-decisions ds i (s-desc-iota (length (WStore.sposts ds))))
+
+-- The reply list is strictly descending, hence duplicate-free (spec
+-- `no-duplicate-replies`).
+s-replies-desc-uniq : ∀ (ds : WStore) (i : Nat) → uniq (s-replies-desc ds i)
+s-replies-desc-uniq ds i =
+  s-zip-filter-uniq (s-desc-iota (length (WStore.sposts ds)))
+                    (s-decisions ds i (s-desc-iota (length (WStore.sposts ds))))
+                    (s-desc-iota-uniq (length (WStore.sposts ds)))
+
+s-replies-desc-ordered : ∀ (ds : WStore) (i : Nat) → SOrd (s-replies-desc ds i)
+s-replies-desc-ordered ds i =
+  s-zip-filter-sord (s-desc-iota (length (WStore.sposts ds)))
+                    (s-desc-iota-ord (length (WStore.sposts ds)))
+                    (s-decisions ds i (s-desc-iota (length (WStore.sposts ds))))
+
+-- A reply answers to the queried post and is not the queried post itself
+-- (spec `only-valid-replies`).
+s-replies-desc-valid : ∀ (ds : WStore) → Store-resolve ds → ∀ (i j : Nat) →
+  j ∈ s-replies-desc ds i →
+  ∃[ a ] Nth (WStore.sposts ds) j ≡ just (a , just i) ∧ i ≢ j
+s-replies-desc-valid ds (_ , r₂ , _ , _ , _) i j m
+  with s-zip-filter-pos (s-desc-iota (length (WStore.sposts ds)))
+                        (s-decisions ds i (s-desc-iota (length (WStore.sposts ds)))) j m
+... | (k , eq , eqt)
+  with s-decisions-nth ds i k (s-desc-iota (length (WStore.sposts ds))) j eq
+... | dec
+  with just-injective (trans (sym dec) eqt)
+... | child-eq
+  with s-child?-parent ds i j child-eq
+... | (a , row-eq) =
+  a , row-eq , λ j≡i → <-irrefl j≡i (r₂ row-eq refl)
+
+-- Every post that answers to `i` is listed (spec `only-valid-replies`, the
+-- completeness half: no reply is lost).
+s-replies-desc-complete : ∀ (ds : WStore) (i j : Nat) →
+  j < length (WStore.sposts ds) →
+  (∃[ a ] Nth (WStore.sposts ds) j ≡ just (a , just i)) →
+  j ∈ s-replies-desc ds i
+s-replies-desc-complete ds i j j<n (a , row-eq)
+  with s-∈⇒Nth-ₙ (s-desc-iota (length (WStore.sposts ds)))
+                 (s-<-∈-desc-iota j<n)
+... | (k , equ) =
+  s-zip-filter-complete (s-desc-iota (length (WStore.sposts ds)))
+                        (s-decisions ds i (s-desc-iota (length (WStore.sposts ds))))
+                        k j equ
+                        (trans (s-decisions-nth ds i k
+                                                 (s-desc-iota (length (WStore.sposts ds)))
+                                                 j equ)
+                               (cong just (s-child?-child ds i j a row-eq)))
+
+--------------------------------------------------------------------------------
+-- 7.4 The accessors themselves
+--
+-- Each accessor is a plain function of the stored row, so "the accessor
+-- answers X exactly when the row is there" is a statement about that function
+-- applied to `Nth`.
+--------------------------------------------------------------------------------
+
+s-account-of : Maybe (String × (String × Visibility)) → Maybe (String × Visibility)
+s-account-of nothing          = nothing
+s-account-of (just (_ , acc)) = just acc
+
+s-account-at : WStore → Nat → Maybe (String × Visibility)
+s-account-at ds i = s-account-of (Nth (WStore.saccs ds) i)
+
+s-username-of : Maybe (String × (String × Visibility)) → String
+s-username-of nothing        = ""
+s-username-of (just (u , _)) = u
+
+s-username-at : WStore → Nat → String
+s-username-at ds i = s-username-of (Nth (WStore.saccs ds) i)
+
+-- `unused` is a constructor of its own: a stored session is `active user` or
+-- `revoked`, never `unused` again.
+s-unused≢revoked : unused ≢ revoked
+s-unused≢revoked ()
+
+s-unused≢active : ∀ {u : String} → unused ≢ active u
+s-unused≢active ()
+
+s-session-of : WStore → Maybe (Nat × Bool) → SessionStatus
+s-session-of _ nothing             = unused
+s-session-of ds (just (u , true))  = revoked
+s-session-of ds (just (u , false)) = active (s-username-at ds u)
+
+s-session-at : WStore → Nat → SessionStatus
+s-session-at ds i = s-session-of ds (Nth (WStore.ssess ds) i)
+
+s-session-of-unused⇒nothing : ∀ (ds : WStore) (r : Maybe (Nat × Bool)) →
+  s-session-of ds r ≡ unused → r ≡ nothing
+s-session-of-unused⇒nothing ds nothing _ = refl
+s-session-of-unused⇒nothing ds (just (u , true)) eq =
+  ⊥-elim (s-unused≢revoked (sym eq))
+s-session-of-unused⇒nothing ds (just (u , false)) eq =
+  ⊥-elim (s-unused≢active (sym eq))
+
+-- `session-at` is `unused` exactly for an id without a row (`only-used-sids`;
+-- `logout` keeps the row, so a revoked session is still used).
+s-session-at-unused-iff-no-row : ∀ (ds : WStore) (i : Nat) →
+  (s-session-at ds i ≡ unused → Nth (WStore.ssess ds) i ≡ nothing)
+  × (Nth (WStore.ssess ds) i ≡ nothing → s-session-at ds i ≡ unused)
+s-session-at-unused-iff-no-row ds i =
+  ( λ eq → s-session-of-unused⇒nothing ds (Nth (WStore.ssess ds) i) eq )
+  , ( λ eq → subst (λ r → s-session-of ds r ≡ unused) (sym eq) refl )
+
+s-session-at-iff-row : ∀ (ds : WStore) (i : Nat) →
+  (Nth (WStore.ssess ds) i ≡ nothing → s-session-at ds i ≡ unused)
+  × (s-session-at ds i ≢ unused → Nth (WStore.ssess ds) i ≢ nothing)
+s-session-at-iff-row ds i =
+  ( λ eq → subst (λ r → s-session-of ds r ≡ unused) (sym eq) refl )
+  , ( λ row≢ eq → row≢ (subst (λ r → s-session-of ds r ≡ unused) (sym eq) refl) )
+
+s-session-at-row⇒not-unused : ∀ (ds : WStore) (i : Nat) →
+  Nth (WStore.ssess ds) i ≢ nothing → s-session-at ds i ≢ unused
+s-session-at-row⇒not-unused ds i ¬row eq =
+  ¬row (s-session-of-unused⇒nothing ds (Nth (WStore.ssess ds) i) eq)
+
+s-session-at-no-row⇒unused : ∀ (ds : WStore) (i : Nat) →
+  Nth (WStore.ssess ds) i ≡ nothing → s-session-at ds i ≡ unused
+s-session-at-no-row⇒unused ds i eq =
+  subst (λ r → s-session-of ds r ≡ unused) (sym eq) refl
+
+-- `account-at` answers `just` exactly for a stored account.
+s-account-at-iff-row : ∀ (ds : WStore) (i : Nat) →
+  (Nth (WStore.saccs ds) i ≡ nothing → s-account-at ds i ≡ nothing)
+  × (s-account-at ds i ≢ nothing → Nth (WStore.saccs ds) i ≢ nothing)
+s-account-at-iff-row ds i =
+  ( λ eq → subst (λ r → s-account-of r ≡ nothing) (sym eq) refl )
+  , ( λ row≢ nothing-eq →
+        row≢ (subst (λ r → s-account-of r ≡ nothing) (sym nothing-eq) refl) )
+
+-- `post-at` answers `just` exactly for a stored post; a deleted post is still
+-- stored, so it is still present (spec `delete-post`, `only-used-pids`).
+s-post-of : Maybe (Nat × Maybe Nat) → List Nat →
+  Maybe (Nat × Maybe Nat × List Nat)
+s-post-of nothing _          = nothing
+s-post-of (just (a , p)) replies = just (a , p , replies)
+
+s-post-at : WStore → Nat → Maybe (Nat × Maybe Nat × List Nat)
+s-post-at ds i = s-post-of (Nth (WStore.sposts ds) i) (s-replies-desc ds i)
+
+s-post-at-iff-row : ∀ (ds : WStore) (i : Nat) →
+  (Nth (WStore.sposts ds) i ≡ nothing → s-post-at ds i ≡ nothing)
+  × (s-post-at ds i ≢ nothing → Nth (WStore.sposts ds) i ≢ nothing)
+s-post-at-iff-row ds i =
+  ( λ eq → subst (λ r → s-post-of r (s-replies-desc ds i) ≡ nothing) (sym eq) refl )
+  , ( λ row≢ nothing-eq →
+        row≢ (subst (λ r → s-post-of r (s-replies-desc ds i) ≡ nothing) (sym nothing-eq) refl) )
+
+s-post-of-nothing⇒row-nothing : ∀ (row : Maybe (Nat × Maybe Nat)) (rs : List Nat) →
+  s-post-of row rs ≡ nothing → row ≡ nothing
+s-post-of-nothing⇒row-nothing nothing _ _ = refl
+s-post-of-nothing⇒row-nothing (just (a , p)) _ ()
+
+s-post-at-row⇒present : ∀ (ds : WStore) (i : Nat) →
+  Nth (WStore.sposts ds) i ≢ nothing → s-post-at ds i ≢ nothing
+s-post-at-row⇒present ds i ¬row h =
+  ¬row (s-post-of-nothing⇒row-nothing (Nth (WStore.sposts ds) i) (s-replies-desc ds i) h)
+
+s-post-at-nothing⇒row-nothing-sym : ∀ (ds : WStore) (i : Nat) →
+  Nth (WStore.sposts ds) i ≡ nothing → s-post-at ds i ≡ nothing
+s-post-at-nothing⇒row-nothing-sym ds i eq = s-post-at-iff-row ds i .proj₁ eq
+
+-- A session that is `active user` has an account behind it (spec
+-- `only-valid-sessions`; the `username` column is a foreign key).
+s-only-valid-sessions : ∀ (ds : WStore) → Store-resolve ds → ∀ (i u : Nat) →
+  Nth (WStore.ssess ds) i ≡ just (u , false) →
+  ∃[ acc ] s-account-at ds u ≡ just acc
+s-only-valid-sessions ds (_ , _ , r₃ , _ , _) i u eq
+  with Nth-just (WStore.saccs ds) u (r₃ eq)
+... | (name , acc) , equ =
+  acc , subst (λ r → s-account-of r ≡ just acc) (sym equ) refl
+
+--------------------------------------------------------------------------------
+-- 7.5 The used-id lists and their laws
+--------------------------------------------------------------------------------
+
+s-used-post-ids : WStore → List Nat
+s-used-post-ids ds = s-iota (length (WStore.sposts ds))
+
+s-used-session-ids : WStore → List Nat
+s-used-session-ids ds = s-iota (length (WStore.ssess ds))
+
+-- `only-used-pids`: an id is used exactly when `post-at` answers something.
+s-only-used-pids : ∀ (ds : WStore) (i : Nat) →
+  (i ∈ s-used-post-ids ds → s-post-at ds i ≢ nothing)
+  × (i ∉ s-used-post-ids ds → s-post-at ds i ≡ nothing)
+s-only-used-pids ds i =
+  ( λ m → s-post-at-row⇒present ds i
+            (λ eq → ⊥-elim
+              (nothing≢just (trans (sym eq) (proj₂ (Nth-just (WStore.sposts ds) i (s-iota-∈-< m)))))) )
+  , ( λ ¬m → s-post-at-nothing⇒row-nothing-sym ds i
+               (s-nth-nothing (WStore.sposts ds) i (λ h → ¬m (s-<-∈-iota h))) )
+
+-- `only-used-sids`: an id is used exactly when `session-at` is not `unused`.
+s-only-used-sids : ∀ (ds : WStore) (i : Nat) →
+  (i ∈ s-used-session-ids ds → s-session-at ds i ≢ unused)
+  × (i ∉ s-used-session-ids ds → s-session-at ds i ≡ unused)
+s-only-used-sids ds i =
+  ( λ m → s-session-at-row⇒not-unused ds i
+            (λ eq → ⊥-elim
+              (nothing≢just (trans (sym eq) (proj₂ (Nth-just (WStore.ssess ds) i (s-iota-∈-< m)))))) )
+  , ( λ ¬m → s-session-at-no-row⇒unused ds i
+               (s-nth-nothing (WStore.ssess ds) i (λ h → ¬m (s-<-∈-iota h))) )
+
+-- The used-id list has exactly the stored rows: one id per row, and no id
+-- without a row (↔ `prop_used_ids_are_exactly_the_rows`).
+s-used-ids-are-the-rows : ∀ (ds : WStore) (i : Nat) →
+  (i ∈ s-used-post-ids ds → ∃[ row ] Nth (WStore.sposts ds) i ≡ just row)
+  × (i ∈ s-used-session-ids ds → ∃[ s ] Nth (WStore.ssess ds) i ≡ just s)
+  × (i ∉ s-used-post-ids ds → Nth (WStore.sposts ds) i ≡ nothing)
+  × (i ∉ s-used-session-ids ds → Nth (WStore.ssess ds) i ≡ nothing)
+s-used-ids-are-the-rows ds i =
+  ( λ m → Nth-just (WStore.sposts ds) i (s-iota-∈-< m) )
+  , ( λ m → Nth-just (WStore.ssess ds) i (s-iota-∈-< m) )
+  , ( λ ¬m → s-nth-nothing (WStore.sposts ds) i (λ h → ¬m (s-<-∈-iota h)) )
+  , ( λ ¬m → s-nth-nothing (WStore.ssess ds) i (λ h → ¬m (s-<-∈-iota h)) )
+
+--------------------------------------------------------------------------------
+-- 7.6 Follows and newest-first
+--
+-- `follows` is the stored edge set. The `(follower, followee)` primary key
+-- collapses duplicates, exactly like `add-follower` is idempotent, so the
+-- relation is unique, exhaustive over the stored edges, and stores nothing
+-- else. `newest-first` reads `timelines` back with `post_id` as its key, so
+-- it too is unique (`no-duplicate-posts`) and lists exactly the stored posts.
+-- The model keeps `s-newest-first = dedup stls` and relies on the invariant
+-- that the `timelines` list order is exactly `seq` order (each new post is
+-- appended with a larger `seq`), which is what the implementation's
+-- `order(seq desc, post_id asc)` reproduces, including on `seq` ties; the
+-- unit test `newest_first_is_newest_first_and_unique` is the only place ties
+-- are exercised.
+
+s-follow-edges : WStore → List (Nat × Nat)
+s-follow-edges ds = dedup (≟× _≟ₙ_ _≟ₙ_) (WStore.sfols ds)
+
+-- `follows f e` is `true` exactly for the edges of `s-follow-edges`: the
+-- relation is a set, it contains every stored edge, and nothing else.
+s-follows-iff-edge : ∀ (ds : WStore) →
+  uniq (s-follow-edges ds)
+  × (∀ {x : Nat × Nat} → x ∈ WStore.sfols ds → x ∈ s-follow-edges ds)
+  × (∀ {x : Nat × Nat} → x ∈ s-follow-edges ds → x ∈ WStore.sfols ds)
+s-follows-iff-edge ds = uniq-dedup-on (≟× _≟ₙ_ _≟ₙ_) (WStore.sfols ds)
+
+s-newest-first : WStore → List Nat
+s-newest-first ds = dedup _≟ₙ_ (WStore.stls ds)
+
+-- `newest-first` lists each post at most once and exactly the stored posts
+-- (spec `no-duplicate-posts`; ↔ `prop_newest_first_is_unique_and_ordered`).
+s-newest-first-uniq : ∀ (ds : WStore) →
+  uniq (s-newest-first ds)
+  × (∀ {p} → p ∈ WStore.stls ds → p ∈ s-newest-first ds)
+  × (∀ {p} → p ∈ s-newest-first ds → p ∈ WStore.stls ds)
+s-newest-first-uniq ds = uniq-dedup-on _≟ₙ_ (WStore.stls ds)
+
+-- Every post on the timeline is a stored post, so `post-at` answers something
+-- for it (spec `only-valid-posts`; ↔ `prop_newest_first_posts_exist`).
+s-only-valid-posts : ∀ (ds : WStore) → Store-resolve ds → ∀ {p : Nat} →
+  p ∈ s-newest-first ds → s-post-at ds p ≢ nothing
+s-only-valid-posts ds (_ , _ , _ , _ , r₅) {p} m∈ =
+  s-post-at-row⇒present ds p
+    (λ ¬row → nothing≢just
+      (trans (sym ¬row)
+        (proj₂ (Nth-just (WStore.sposts ds) p
+          (r₅ (proj₂ (s-∈⇒Nth-ₙ (WStore.stls ds)
+            (dedup-from-⊆ _≟ₙ_ [] (WStore.stls ds) m∈))))))))
+--------------------------------------------------------------------------------
+-- 7.7 Likes: empty until the `likes` table exists
+--
+-- `Post.likes` has no table yet, so `post-at` reports `[]` for every post
+-- (see `backend/src/schema.rs`). The empty list is trivially duplicate-free,
+-- which closes `no-duplicate-likes` for the current store; the lemma is
+-- restated once a `likes` table lands and the accessor reads real rows.
+--------------------------------------------------------------------------------
+
+s-likes : WStore → Nat → List String
+s-likes _ _ = []
+
+s-no-duplicate-likes : ∀ (ds : WStore) (i : Nat) → uniq (s-likes ds i)
+s-no-duplicate-likes _ _ = tt

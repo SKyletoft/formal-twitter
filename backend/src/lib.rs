@@ -3,3 +3,7 @@
 
 pub mod db;
 pub mod schema;
+pub mod world;
+
+#[cfg(test)]
+pub mod testutil;

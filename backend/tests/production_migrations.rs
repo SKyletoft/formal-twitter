@@ -23,6 +23,14 @@ const PRODUCTION_DOWN: &str =
 	include_str!("../migrations/20260101000000_create_core_tables/down.sql");
 const FIXTURE_DOWN: &str =
 	include_str!("../tests/migrations/20260101000000_create_core_tables/down.sql");
+const PRODUCTION_INDEXES_UP: &str =
+	include_str!("../migrations/20260101010000_add_lookup_indexes/up.sql");
+const FIXTURE_INDEXES_UP: &str =
+	include_str!("../tests/migrations/20260101010000_add_lookup_indexes/up.sql");
+const PRODUCTION_INDEXES_DOWN: &str =
+	include_str!("../migrations/20260101010000_add_lookup_indexes/down.sql");
+const FIXTURE_INDEXES_DOWN: &str =
+	include_str!("../tests/migrations/20260101010000_add_lookup_indexes/down.sql");
 
 /// The production migrations must not drift from the fixture the schema
 /// tests pin down.
@@ -30,6 +38,8 @@ const FIXTURE_DOWN: &str =
 fn production_migrations_are_byte_identical_to_the_fixture() {
 	assert_eq!(PRODUCTION_UP, FIXTURE_UP);
 	assert_eq!(PRODUCTION_DOWN, FIXTURE_DOWN);
+	assert_eq!(PRODUCTION_INDEXES_UP, FIXTURE_INDEXES_UP);
+	assert_eq!(PRODUCTION_INDEXES_DOWN, FIXTURE_INDEXES_DOWN);
 }
 
 struct TempDb {
@@ -114,7 +124,19 @@ fn production_connect_creates_all_tables() {
 			"missing table {expected}"
 		);
 	}
-	assert_eq!(applied_migration_count(&mut conn), 1);
+	assert_eq!(applied_migration_count(&mut conn), 2);
+	let indexes: Vec<String> = sql_query(
+		"SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('posts_parent', 'timelines_seq') ORDER BY name",
+	)
+		.load::<NameRow>(&mut conn)
+		.unwrap()
+		.into_iter()
+		.map(|row| row.name)
+		.collect();
+	assert_eq!(
+		indexes,
+		vec!["posts_parent".to_string(), "timelines_seq".to_string()]
+	);
 }
 
 /// Reconnecting through the production `connect` is a no-op on the schema
@@ -143,7 +165,7 @@ fn production_connect_is_reentrant_and_preserves_data() {
 			.unwrap();
 	}
 	let mut conn = connect(&db.path).unwrap();
-	assert_eq!(applied_migration_count(&mut conn), 1);
+	assert_eq!(applied_migration_count(&mut conn), 2);
 	let names = table_names(&mut conn);
 	for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
 		assert!(names.contains(&expected.to_string()));
