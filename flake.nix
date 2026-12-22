@@ -29,6 +29,8 @@
 					pname = "formal-twitter";
 					version = "0.0.1";
 					src = ./backend;
+					nativeBuildInputs = [ pkgs.pkg-config ];
+					buildInputs = [ pkgs.sqlite ];
 					prePatch = ''
 						cp -r ${./frontend} ../frontend
 					'';
