@@ -32,6 +32,10 @@
 					prePatch = ''
 						cp -r ${./frontend} ../frontend
 					'';
+					# libsqlite3-sys links against the system SQLite; pkg-config
+					# locates it (and its headers) inside the sandbox.
+					nativeBuildInputs = [ pkgs.pkg-config ];
+					buildInputs = [ pkgs.sqlite ];
 					cargoLock.lockFile = "${src}/Cargo.lock";
 					postInstall = ''
 						cp -r ${./frontend} $out/frontend
