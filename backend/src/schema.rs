@@ -40,6 +40,13 @@ diesel::table! {
 	}
 }
 
+diesel::table! {
+	follows (follower, followee) {
+		follower -> Text,
+		followee -> Text,
+	}
+}
+
 diesel::joinable!(sessions -> accounts (username));
 
-diesel::allow_tables_to_appear_in_same_query!(accounts, likes, posts, replies, sessions);
+diesel::allow_tables_to_appear_in_same_query!(accounts, follows, likes, posts, replies, sessions);

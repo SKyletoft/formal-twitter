@@ -766,6 +766,19 @@ like-row-roundtrip :
   × LikeRow.position (like-row pid username position) ≡ position
 like-row-roundtrip pid username position = refl , (refl , refl)
 
+-- `prop_follow_row_roundtrip`, `follow_row_round_trips_fields`.
+record FollowRow : Set where
+  constructor follow-row
+  field
+    follower : String
+    followee : String
+
+follow-row-roundtrip :
+  (follower followee : String) →
+  FollowRow.follower (follow-row follower followee) ≡ follower
+  × FollowRow.followee (follow-row follower followee) ≡ followee
+follow-row-roundtrip follower followee = refl , refl
+
 --------------------------------------------------------------------------------
 --                         DATABASE CONSTRAINT MODEL                          --
 --------------------------------------------------------------------------------
@@ -780,6 +793,7 @@ record Database : Set where
     post-rows    : List (PostId × PostRow)
     reply-rows   : List ReplyRow
     like-rows    : List LikeRow
+    follow-rows  : List FollowRow
 
 mk-db :
   List (String × AccountRow) →
@@ -794,6 +808,24 @@ mk-db accounts sessions posts replies likes = record
   ; post-rows = posts
   ; reply-rows = replies
   ; like-rows = likes
+  ; follow-rows = []
+  }
+
+mk-db-follows :
+  List (String × AccountRow) →
+  List (SessionId × SessionRow) →
+  List (PostId × PostRow) →
+  List ReplyRow →
+  List LikeRow →
+  List FollowRow →
+  Database
+mk-db-follows accounts sessions posts replies likes follows = record
+  { account-rows = accounts
+  ; session-rows = sessions
+  ; post-rows = posts
+  ; reply-rows = replies
+  ; like-rows = likes
+  ; follow-rows = follows
   }
 
 db : List (String × AccountRow) → List (SessionId × SessionRow) → Database
@@ -813,12 +845,13 @@ record Schema : Set where
     posts-table    : Bool
     replies-table  : Bool
     likes-table    : Bool
+    follows-table  : Bool
 
 empty-schema : Schema
-empty-schema = schema false false false false false
+empty-schema = schema false false false false false false
 
 migrated-schema : Schema
-migrated-schema = schema true true true true true
+migrated-schema = schema true true true true true true
 
 schema-up : Schema → Schema
 schema-up _ = migrated-schema
@@ -877,11 +910,12 @@ insert-account username row database
 ... | nothing with visibility-from-text (AccountRow.default-visibility row)
 ...   | nothing = nothing
 ...   | just _  =
-  just (mk-db ((username , row) ∷ Database.account-rows database)
+  just (mk-db-follows ((username , row) ∷ Database.account-rows database)
               (Database.session-rows database)
               (Database.post-rows database)
               (Database.reply-rows database)
-              (Database.like-rows database))
+              (Database.like-rows database)
+              (Database.follow-rows database))
 
 insert-account-valid :
   (username : String) (row : AccountRow) {v : Visibility} →
@@ -988,11 +1022,12 @@ insert-session sid row database
 ... | just _  | _     = nothing
 ... | nothing | false = nothing
 ... | nothing | true  =
-  just (mk-db (Database.account-rows database)
+  just (mk-db-follows (Database.account-rows database)
               ((sid , row) ∷ Database.session-rows database)
               (Database.post-rows database)
               (Database.reply-rows database)
-              (Database.like-rows database))
+              (Database.like-rows database)
+              (Database.follow-rows database))
 
 insert-session-success-insertable :
   (sid : SessionId) (row : SessionRow) (database : Database)
@@ -1111,12 +1146,13 @@ insert-active-session-with-account :
   lookup-account username (Database.account-rows database) ≡ just row →
   lookup-session sid (Database.session-rows database) ≡ nothing →
   insert-session sid (session-row sid (just username)) database
-    ≡ just (mk-db (Database.account-rows database)
+    ≡ just (mk-db-follows (Database.account-rows database)
                   ((sid , session-row sid (just username))
                    ∷ Database.session-rows database)
                   (Database.post-rows database)
                   (Database.reply-rows database)
-                  (Database.like-rows database))
+                  (Database.like-rows database)
+                  (Database.follow-rows database))
 insert-active-session-with-account username row sid database account-eq session-eq
   with lookup-session sid (Database.session-rows database)
      | session-insertable (session-row sid (just username)) database
@@ -1205,11 +1241,12 @@ delete-account username database
   with any-session-references username (Database.session-rows database)
 ... | true  = nothing
 ... | false =
-  just (mk-db (remove-account username (Database.account-rows database))
+  just (mk-db-follows (remove-account username (Database.account-rows database))
               (Database.session-rows database)
               (Database.post-rows database)
               (Database.reply-rows database)
-              (Database.like-rows database))
+              (Database.like-rows database)
+              (Database.follow-rows database))
 
 session-references-here :
   (username : String) (sid : SessionId) →
@@ -1368,11 +1405,12 @@ insert-post pid row database
 ... | just _  | _     = nothing
 ... | nothing | false = nothing
 ... | nothing | true  =
-  just (mk-db (Database.account-rows database)
+  just (mk-db-follows (Database.account-rows database)
               (Database.session-rows database)
               ((pid , row) ∷ Database.post-rows database)
               (Database.reply-rows database)
-              (Database.like-rows database))
+              (Database.like-rows database)
+              (Database.follow-rows database))
 
 insert-post-valid :
   (pid : PostId) (row : PostRow) {v : Visibility} {s : PostStatus} →
@@ -1700,11 +1738,12 @@ insert-reply row database
 ...       | false with any-reply-position row (Database.reply-rows database)
 ...         | true = nothing
 ...         | false =
-  just (mk-db (Database.account-rows database)
+  just (mk-db-follows (Database.account-rows database)
               (Database.session-rows database)
               (Database.post-rows database)
               (row ∷ Database.reply-rows database)
-              (Database.like-rows database))
+              (Database.like-rows database)
+              (Database.follow-rows database))
 
 insert-reply-success-rows :
   (row : ReplyRow) (database : Database) {database' : Database} →
@@ -2064,11 +2103,12 @@ insert-like row database
 ...   | false with any-like-position row (Database.like-rows database)
 ...     | true = nothing
 ...     | false =
-  just (mk-db (Database.account-rows database)
+  just (mk-db-follows (Database.account-rows database)
               (Database.session-rows database)
               (Database.post-rows database)
               (Database.reply-rows database)
-              (row ∷ Database.like-rows database))
+              (row ∷ Database.like-rows database)
+              (Database.follow-rows database))
 
 insert-like-success-rows :
   (row : LikeRow) (database : Database) {database' : Database} →
@@ -2423,11 +2463,12 @@ delete-stored-post pid database
 ... | false with any-like-references-post pid (Database.like-rows database)
 ...   | true  = nothing
 ...   | false =
-  just (mk-db (Database.account-rows database)
+  just (mk-db-follows (Database.account-rows database)
               (Database.session-rows database)
               (remove-post pid (Database.post-rows database))
               (Database.reply-rows database)
-              (Database.like-rows database))
+              (Database.like-rows database)
+              (Database.follow-rows database))
 
 any-reply-references-head :
   (pid : PostId) (row : ReplyRow) (rest : List ReplyRow) →
@@ -2537,3 +2578,388 @@ delete-post-blocked-by-inserted-like row database {database'} eq =
       (any-like-references-head (LikeRow.post-id row) row
         (Database.like-rows database)
         (like-references-post row)))
+
+--------------------------------------------------------------------------------
+--                         FOLLOW DATABASE MODEL                               --
+--------------------------------------------------------------------------------
+
+-- The `follows` table has only the composite PRIMARY KEY `(follower, followee)`.
+-- There is no foreign key to `accounts` and no CHECK forbidding self-follows.
+follow-row-matches : String → String → FollowRow → Bool
+follow-row-matches follower followee row
+  with follower ≟ₛ FollowRow.follower row
+     | followee ≟ₛ FollowRow.followee row
+... | yes _ | yes _ = true
+... | _     | _     = false
+
+follows-member : String → String → List FollowRow → Bool
+follows-member follower followee [] = false
+follows-member follower followee (row ∷ rest)
+  with follow-row-matches follower followee row
+... | true  = true
+... | false = follows-member follower followee rest
+
+follows-member-head :
+  (follower followee : String) (row : FollowRow) (rest : List FollowRow) →
+  follow-row-matches follower followee row ≡ true →
+  follows-member follower followee (row ∷ rest) ≡ true
+follows-member-head follower followee row rest eq
+  with follow-row-matches follower followee row | eq
+... | true  | _ = refl
+... | false | ()
+
+follows-member-tail :
+  (follower followee : String) (row : FollowRow) (rest : List FollowRow) →
+  follows-member follower followee rest ≡ true →
+  follows-member follower followee (row ∷ rest) ≡ true
+follows-member-tail follower followee row rest eq
+  with follow-row-matches follower followee row
+... | true  = refl
+... | false = eq
+
+follow-row-matches-self :
+  (follower followee : String) →
+  follow-row-matches follower followee (follow-row follower followee) ≡ true
+follow-row-matches-self follower followee
+  with follower ≟ₛ follower | followee ≟ₛ followee
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+follow-row-matches-reverse-false :
+  (follower followee : String) →
+  follower ≢ followee →
+  follow-row-matches followee follower (follow-row follower followee)
+    ≡ false
+follow-row-matches-reverse-false follower followee neq
+  with followee ≟ₛ follower | follower ≟ₛ followee
+... | yes p | _     = ⊥-elim (neq (sym p))
+... | no _  | yes q = ⊥-elim (neq q)
+... | no _  | no _  = refl
+
+follows-member-singleton-false :
+  (follower followee : String) (row : FollowRow) →
+  follow-row-matches follower followee row ≡ false →
+  follows-member follower followee (row ∷ []) ≡ false
+follows-member-singleton-false follower followee row eq
+  with follow-row-matches follower followee row | eq
+... | true  | ()
+... | false | _ = refl
+
+follows-member-singleton-true :
+  (row : FollowRow) →
+  follows-member (FollowRow.follower row) (FollowRow.followee row)
+    (row ∷ []) ≡ true
+follows-member-singleton-true row =
+  follows-member-head (FollowRow.follower row) (FollowRow.followee row)
+    row [] (follow-row-matches-self (FollowRow.follower row)
+      (FollowRow.followee row))
+
+insert-follow : FollowRow → Database → Maybe Database
+insert-follow row database
+  with follows-member (FollowRow.follower row) (FollowRow.followee row)
+         (Database.follow-rows database)
+... | true  = nothing
+... | false =
+  just (mk-db-follows (Database.account-rows database)
+                      (Database.session-rows database)
+                      (Database.post-rows database)
+                      (Database.reply-rows database)
+                      (Database.like-rows database)
+                      (row ∷ Database.follow-rows database))
+
+insert-follow-success-rows :
+  (row : FollowRow) (database : Database) {database' : Database} →
+  insert-follow row database ≡ just database' →
+  Database.follow-rows database'
+    ≡ row ∷ Database.follow-rows database
+insert-follow-success-rows row database {database'} eq
+  with follows-member (FollowRow.follower row) (FollowRow.followee row)
+         (Database.follow-rows database)
+... | true  = ⊥-elim (nothing≢just eq)
+... | false = sym (cong Database.follow-rows (just-injective eq))
+
+insert-follow-rejected-by-duplicate :
+  (row : FollowRow) (database : Database) →
+  follows-member (FollowRow.follower row) (FollowRow.followee row)
+    (Database.follow-rows database) ≡ true →
+  insert-follow row database ≡ nothing
+insert-follow-rejected-by-duplicate row database dup
+  with follows-member (FollowRow.follower row) (FollowRow.followee row)
+         (Database.follow-rows database) | dup
+... | true  | _ = refl
+... | false | ()
+
+-- `prop_duplicate_follow_rejected` and `duplicate_follows_are_rejected`.
+insert-follow-twice-rejected :
+  (row : FollowRow) (database : Database) {database' : Database} →
+  insert-follow row database ≡ just database' →
+  insert-follow row database' ≡ nothing
+insert-follow-twice-rejected row database {database'} eq =
+  insert-follow-rejected-by-duplicate row database'
+    (subst (λ rows → follows-member (FollowRow.follower row)
+              (FollowRow.followee row) rows ≡ true)
+      (sym (insert-follow-success-rows row database eq))
+      (follows-member-head (FollowRow.follower row) (FollowRow.followee row)
+        row (Database.follow-rows database)
+        (follow-row-matches-self (FollowRow.follower row)
+          (FollowRow.followee row))))
+
+-- `prop_follow_database_roundtrip` and `follow_database_round_trips_pair`.
+follow-database-roundtrip :
+  (follower followee : String) →
+  Σ Database (λ database →
+    insert-follow (follow-row follower followee) empty-db
+      ≡ just database
+    × Database.follow-rows database ≡ follow-row follower followee ∷ []
+    × FollowRow.follower (follow-row follower followee) ≡ follower
+    × FollowRow.followee (follow-row follower followee) ≡ followee
+    × follows-member follower followee (Database.follow-rows database)
+        ≡ true)
+follow-database-roundtrip follower followee =
+  (database , (inserted , (rows-eq , (follower-eq , (followee-eq , member)))))
+  where
+    row : FollowRow
+    row = follow-row follower followee
+    database : Database
+    database = mk-db-follows [] [] [] [] [] (row ∷ [])
+    inserted : insert-follow row empty-db ≡ just database
+    inserted = refl
+    rows-eq : Database.follow-rows database ≡ row ∷ []
+    rows-eq = refl
+    fields :
+      FollowRow.follower row ≡ follower
+      × FollowRow.followee row ≡ followee
+    fields = follow-row-roundtrip follower followee
+    follower-eq : FollowRow.follower row ≡ follower
+    follower-eq = proj₁ fields
+    followee-eq : FollowRow.followee row ≡ followee
+    followee-eq = proj₂ fields
+    member : follows-member follower followee (Database.follow-rows database)
+               ≡ true
+    member = follows-member-singleton-true row
+
+-- `prop_unknown_follow_allowed`, `follows_allow_unknown_accounts`, and the
+-- spec's `follows_may_reference_unknown_users`.
+insert-follow-unknown-user-allowed :
+  (follower followee : String) →
+  Σ Database (λ database →
+    insert-follow (follow-row follower followee) empty-db
+      ≡ just database
+    × Database.account-rows database ≡ []
+    × follows-member follower followee (Database.follow-rows database)
+        ≡ true)
+insert-follow-unknown-user-allowed follower followee =
+  (database , (refl , (refl , member)))
+  where
+    row : FollowRow
+    row = follow-row follower followee
+    database : Database
+    database = mk-db-follows [] [] [] [] [] (row ∷ [])
+    member : follows-member follower followee (row ∷ []) ≡ true
+    member = follows-member-singleton-true row
+
+-- `prop_self_follow_allowed` and `reversed_and_self_follows_are_allowed`.
+insert-self-follow-allowed :
+  (username : String) →
+  Σ Database (λ database →
+    insert-follow (follow-row username username) empty-db
+      ≡ just database
+    × Database.follow-rows database ≡ follow-row username username ∷ []
+    × follows-member username username (Database.follow-rows database)
+        ≡ true)
+insert-self-follow-allowed username =
+  (database , (refl , (refl , member)))
+  where
+    row : FollowRow
+    row = follow-row username username
+    database : Database
+    database = mk-db-follows [] [] [] [] [] (row ∷ [])
+    member : follows-member username username (row ∷ []) ≡ true
+    member = follows-member-singleton-true row
+
+-- `prop_reversed_follow_allowed` and
+-- `reversed_and_self_follows_are_allowed`.
+insert-reversed-follow-allowed :
+  (follower followee : String) →
+  follower ≢ followee →
+  Σ Database (λ database1 →
+    insert-follow (follow-row follower followee) empty-db
+      ≡ just database1
+    × Σ Database (λ database2 →
+        insert-follow (follow-row followee follower) database1
+          ≡ just database2
+        × follows-member follower followee (Database.follow-rows database2)
+            ≡ true
+        × follows-member followee follower (Database.follow-rows database2)
+            ≡ true))
+insert-reversed-follow-allowed follower followee neq =
+  (database1 , (first , (database2 , (second , (both , reversed)))))
+  where
+    row1 row2 : FollowRow
+    row1 = follow-row follower followee
+    row2 = follow-row followee follower
+    database1 database2 : Database
+    database1 = mk-db-follows [] [] [] [] [] (row1 ∷ [])
+    database2 = mk-db-follows [] [] [] [] [] (row2 ∷ row1 ∷ [])
+    first : insert-follow row1 empty-db ≡ just database1
+    first = refl
+    reverse-not-member :
+      follows-member followee follower (Database.follow-rows database1)
+        ≡ false
+    reverse-not-member =
+      follows-member-singleton-false followee follower row1
+        (follow-row-matches-reverse-false follower followee neq)
+    second : insert-follow row2 database1 ≡ just database2
+    second
+      with follows-member followee follower
+             (Database.follow-rows database1)
+         | reverse-not-member
+    ... | false | _ = refl
+    both : follows-member follower followee (Database.follow-rows database2)
+             ≡ true
+    both =
+      follows-member-tail follower followee row2 (row1 ∷ [])
+        (follows-member-singleton-true row1)
+    reversed : follows-member followee follower
+                 (Database.follow-rows database2) ≡ true
+    reversed =
+      follows-member-head followee follower row2 (row1 ∷ [])
+        (follow-row-matches-self followee follower)
+
+-- Helper for `follows-orthogonal-to-other-tables`: follow insertion keeps
+-- passwords, sessions, posts, replies, and likes untouched.
+insert-follow-preserves-others :
+  (row : FollowRow) (database : Database) {database' : Database} →
+  insert-follow row database ≡ just database' →
+  Database.account-rows database' ≡ Database.account-rows database
+  × Database.session-rows database' ≡ Database.session-rows database
+  × Database.post-rows database' ≡ Database.post-rows database
+  × Database.reply-rows database' ≡ Database.reply-rows database
+  × Database.like-rows database' ≡ Database.like-rows database
+insert-follow-preserves-others row database {database'} eq
+  with follows-member (FollowRow.follower row) (FollowRow.followee row)
+         (Database.follow-rows database)
+... | true  = ⊥-elim (nothing≢just eq)
+... | false =
+  ( sym (cong Database.account-rows (just-injective eq))
+  , ( sym (cong Database.session-rows (just-injective eq))
+  , ( sym (cong Database.post-rows (just-injective eq))
+  , ( sym (cong Database.reply-rows (just-injective eq))
+  , sym (cong Database.like-rows (just-injective eq))))))
+
+insert-follows : List FollowRow → Database → Maybe Database
+insert-follows [] database = just database
+insert-follows (row ∷ rows) database
+  with insert-follow row database
+... | nothing = nothing
+... | just database1 = insert-follows rows database1
+
+insert-follows-rows :
+  (rows : List FollowRow) (database : Database) {database' : Database} →
+  insert-follows rows database ≡ just database' →
+  Database.follow-rows database'
+    ≡ reverse rows ++ Database.follow-rows database
+insert-follows-rows [] database {database'} eq =
+  cong Database.follow-rows (sym (just-injective eq))
+insert-follows-rows (row ∷ rows) database {database'} eq
+  with insert-follow row database in eq-first
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just database1 =
+  trans
+    (trans
+      (insert-follows-rows rows database1 eq)
+      (cong (λ rs → reverse rows ++ rs)
+        (insert-follow-success-rows row database eq-first)))
+    (sym (++-assoc (reverse rows) (row ∷ []) (Database.follow-rows database)))
+
+load-follows : Database → List FollowRow
+load-follows database = Database.follow-rows database
+
+-- `empty_follows_load_as_empty_set` and `prop_empty_follows_load_empty`.
+load-follows-empty : load-follows empty-db ≡ []
+load-follows-empty = refl
+
+-- `prop_load_follows_reconstructs_set` and
+-- `loader_reconstructs_follows_set`: inserting a batch of follows and loading
+-- them reconstructs exactly that batch.
+load-follows-reconstructs-many :
+  (rows : List FollowRow) {database : Database} →
+  insert-follows (reverse rows) empty-db ≡ just database →
+  load-follows database ≡ rows
+load-follows-reconstructs-many rows {database} inserted =
+  trans
+    (insert-follows-rows (reverse rows) empty-db inserted)
+    (trans
+      (++-right-id (reverse (reverse rows)))
+      (reverse-involutive rows))
+
+-- `prop_follows_orthogonal_to_other_tables` and
+-- `follows_are_orthogonal_to_other_tables`: follow insertion leaves every
+-- other table unchanged, prepends only the new follow, keeps existing follows,
+-- and makes the new follow a member.
+follows-orthogonal-to-other-tables :
+  (follower followee : String) (database : Database)
+  {database' : Database} →
+  insert-follow (follow-row follower followee) database ≡ just database' →
+  Database.account-rows database' ≡ Database.account-rows database
+  × Database.session-rows database' ≡ Database.session-rows database
+  × Database.post-rows database' ≡ Database.post-rows database
+  × Database.reply-rows database' ≡ Database.reply-rows database
+  × Database.like-rows database' ≡ Database.like-rows database
+  × Database.follow-rows database'
+      ≡ follow-row follower followee ∷ Database.follow-rows database
+  × follows-member follower followee (Database.follow-rows database') ≡ true
+  × (∀ {u v} →
+      follows-member u v (Database.follow-rows database) ≡ true →
+      follows-member u v (Database.follow-rows database') ≡ true)
+follows-orthogonal-to-other-tables follower followee database {database'} eq =
+  ( account-same
+  , ( session-same
+  , ( post-same
+  , ( reply-same
+  , ( like-same
+  , ( rows-eq
+  , ( member
+  , preserved-existing
+  )))))))
+  where
+    row : FollowRow
+    row = follow-row follower followee
+    preserved = insert-follow-preserves-others row database eq
+    account-same :
+      Database.account-rows database' ≡ Database.account-rows database
+    account-same = proj₁ preserved
+    session-same :
+      Database.session-rows database' ≡ Database.session-rows database
+    session-same = proj₁ (proj₂ preserved)
+    post-same :
+      Database.post-rows database' ≡ Database.post-rows database
+    post-same = proj₁ (proj₂ (proj₂ preserved))
+    reply-same :
+      Database.reply-rows database' ≡ Database.reply-rows database
+    reply-same = proj₁ (proj₂ (proj₂ (proj₂ preserved)))
+    like-same :
+      Database.like-rows database' ≡ Database.like-rows database
+    like-same = proj₂ (proj₂ (proj₂ (proj₂ preserved)))
+    rows-eq :
+      Database.follow-rows database' ≡ row ∷ Database.follow-rows database
+    rows-eq = insert-follow-success-rows row database eq
+    member :
+      follows-member follower followee (Database.follow-rows database')
+        ≡ true
+    member =
+      subst (λ rows → follows-member follower followee rows ≡ true)
+        (sym rows-eq)
+        (follows-member-head follower followee row
+          (Database.follow-rows database)
+          (follow-row-matches-self follower followee))
+    preserved-existing :
+      ∀ {u v} →
+      follows-member u v (Database.follow-rows database) ≡ true →
+      follows-member u v (Database.follow-rows database') ≡ true
+    preserved-existing {u} {v} member-old =
+      subst (λ rows → follows-member u v rows ≡ true)
+        (sym rows-eq)
+        (follows-member-tail u v row (Database.follow-rows database)
+          member-old)

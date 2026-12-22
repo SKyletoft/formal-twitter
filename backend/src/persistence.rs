@@ -10,7 +10,7 @@ use crate::domain::{
 	Account, Post, PostId, PostStatus, SessionId, SessionStatus, Visibility, World,
 	WorldInvariantError,
 };
-use crate::schema::{accounts, likes, posts, replies, sessions};
+use crate::schema::{accounts, follows, likes, posts, replies, sessions};
 
 pub const MIGRATION_UP_SQL: &str =
 	include_str!("../migrations/2026-12-22-000000_create_accounts_and_sessions/up.sql");
@@ -20,6 +20,10 @@ pub const POSTS_MIGRATION_UP_SQL: &str =
 	include_str!("../migrations/2026-12-22-000001_create_posts_and_replies/up.sql");
 pub const POSTS_MIGRATION_DOWN_SQL: &str =
 	include_str!("../migrations/2026-12-22-000001_create_posts_and_replies/down.sql");
+pub const FOLLOWS_MIGRATION_UP_SQL: &str =
+	include_str!("../migrations/2026-12-22-000002_create_follows/up.sql");
+pub const FOLLOWS_MIGRATION_DOWN_SQL: &str =
+	include_str!("../migrations/2026-12-22-000002_create_follows/down.sql");
 
 impl Visibility {
 	pub const fn as_db_str(self) -> &'static str {
@@ -353,6 +357,46 @@ impl<'a> NewLike<'a> {
 	}
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Queryable, Selectable)]
+#[diesel(table_name = follows)]
+pub struct FollowRow {
+	pub follower: String,
+	pub followee: String,
+}
+
+impl FollowRow {
+	pub fn new(follower: &str, followee: &str) -> Self {
+		Self {
+			follower: follower.to_owned(),
+			followee: followee.to_owned(),
+		}
+	}
+
+	pub fn into_pair(self) -> (String, String) {
+		(self.follower, self.followee)
+	}
+}
+
+#[derive(Clone, Debug, Insertable)]
+#[diesel(table_name = follows)]
+pub struct NewFollow<'a> {
+	pub follower: &'a str,
+	pub followee: &'a str,
+}
+
+impl<'a> NewFollow<'a> {
+	pub fn new(follower: &'a str, followee: &'a str) -> Self {
+		Self { follower, followee }
+	}
+
+	pub fn from_row(row: &'a FollowRow) -> Self {
+		Self {
+			follower: row.follower.as_str(),
+			followee: row.followee.as_str(),
+		}
+	}
+}
+
 #[derive(Debug)]
 pub enum LoadError {
 	Database(DieselError),
@@ -425,7 +469,8 @@ pub fn configure_connection(connection: &mut SqliteConnection) -> QueryResult<()
 
 pub fn apply_migration(connection: &mut SqliteConnection) -> QueryResult<()> {
 	connection.batch_execute(MIGRATION_UP_SQL)?;
-	connection.batch_execute(POSTS_MIGRATION_UP_SQL)
+	connection.batch_execute(POSTS_MIGRATION_UP_SQL)?;
+	connection.batch_execute(FOLLOWS_MIGRATION_UP_SQL)
 }
 
 pub fn load_accounts(
@@ -501,6 +546,16 @@ pub fn load_likes(
 		loaded.entry(post_id).or_default().push(username);
 	}
 	Ok(loaded)
+}
+
+pub fn load_follows(
+	connection: &mut SqliteConnection,
+) -> Result<BTreeSet<(String, String)>, LoadError> {
+	let rows = follows::table
+		.order((follows::follower.asc(), follows::followee.asc()))
+		.select(FollowRow::as_select())
+		.load::<FollowRow>(connection)?;
+	Ok(rows.into_iter().map(FollowRow::into_pair).collect())
 }
 
 pub fn load_posts(connection: &mut SqliteConnection) -> Result<BTreeMap<PostId, Post>, LoadError> {
@@ -580,11 +635,12 @@ pub fn load_world(connection: &mut SqliteConnection) -> Result<World, LoadError>
 		let accounts = load_accounts(connection)?;
 		let sessions = load_sessions(connection)?;
 		let posts = load_posts(connection)?;
+		let follows = load_follows(connection)?;
 		Ok(World::try_new(
 			accounts,
 			sessions,
 			posts,
-			BTreeSet::new(),
+			follows,
 			Vec::new(),
 		)?)
 	})
@@ -597,7 +653,7 @@ mod tests {
 
 	use super::*;
 	use crate::domain::WorldInvariantError;
-	use crate::schema::{accounts, likes, posts, replies, sessions};
+	use crate::schema::{accounts, follows, likes, posts, replies, sessions};
 
 	fn setup() -> SqliteConnection {
 		let mut connection = establish(":memory:").expect("in-memory sqlite connects");
@@ -694,6 +750,43 @@ mod tests {
 			.select(LikeRow::as_select())
 			.load::<LikeRow>(connection)
 			.expect("likes select succeeds")
+	}
+
+	fn insert_follow_row(
+		connection: &mut SqliteConnection,
+		follower: &str,
+		followee: &str,
+	) -> QueryResult<usize> {
+		let row = FollowRow::new(follower, followee);
+		let new_follow = NewFollow::from_row(&row);
+		diesel::insert_into(follows::table)
+			.values(&new_follow)
+			.execute(connection)
+	}
+
+	fn select_follow_row(
+		connection: &mut SqliteConnection,
+		follower: &str,
+		followee: &str,
+	) -> Option<FollowRow> {
+		follows::table
+			.filter(
+				follows::follower
+					.eq(follower)
+					.and(follows::followee.eq(followee)),
+			)
+			.select(FollowRow::as_select())
+			.first::<FollowRow>(connection)
+			.optional()
+			.expect("follow select succeeds")
+	}
+
+	fn select_follows(connection: &mut SqliteConnection) -> Vec<FollowRow> {
+		follows::table
+			.order((follows::follower.asc(), follows::followee.asc()))
+			.select(FollowRow::as_select())
+			.load::<FollowRow>(connection)
+			.expect("follows select succeeds")
 	}
 
 	fn delete_post(connection: &mut SqliteConnection, post_id: &str) -> QueryResult<usize> {
@@ -2007,5 +2100,341 @@ mod tests {
 		)
 		.expect("like inserts");
 		delete_post(&mut connection, raw.post_id.as_str()).is_err()
+	}
+
+	// Matches `follow-row-roundtrip`.
+	#[test]
+	fn follow_row_round_trips_fields() {
+		let row = FollowRow::new("alice", "bob");
+		assert_eq!(row.follower, "alice");
+		assert_eq!(row.followee, "bob");
+		assert_eq!(row.into_pair(), ("alice".to_owned(), "bob".to_owned()));
+	}
+
+	// Matches `follow-database-roundtrip`.
+	#[test]
+	fn follow_database_round_trips_pair() {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, "alice", "bob").expect("follow inserts");
+		let row = select_follow_row(&mut connection, "alice", "bob").expect("follow exists");
+		assert_eq!(row, FollowRow::new("alice", "bob"));
+		assert_eq!(row.into_pair(), ("alice".to_owned(), "bob".to_owned()));
+		assert!(select_follow_row(&mut connection, "bob", "alice").is_none());
+	}
+
+	// Matches `insert-follow-twice-rejected`.
+	#[test]
+	fn duplicate_follows_are_rejected() {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, "alice", "bob").expect("first follow inserts");
+		assert!(insert_follow_row(&mut connection, "alice", "bob").is_err());
+	}
+
+	// Matches `insert-reversed-follow-allowed` and `insert-self-follow-allowed`.
+	#[test]
+	fn reversed_and_self_follows_are_allowed() {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, "alice", "bob").expect("follow inserts");
+		insert_follow_row(&mut connection, "bob", "alice").expect("reversed follow inserts");
+		insert_follow_row(&mut connection, "alice", "alice").expect("self follow inserts");
+		let rows = select_follows(&mut connection);
+		assert!(rows.contains(&FollowRow::new("alice", "bob")));
+		assert!(rows.contains(&FollowRow::new("bob", "alice")));
+		assert!(rows.contains(&FollowRow::new("alice", "alice")));
+	}
+
+	// Matches `insert-follow-unknown-user-allowed` and the spec's
+	// `follows_may_reference_unknown_users`.
+	#[test]
+	fn follows_allow_unknown_accounts() {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, "ghost", "phantom")
+			.expect("follow with unknown users inserts");
+		assert_eq!(
+			select_follow_row(&mut connection, "ghost", "phantom"),
+			Some(FollowRow::new("ghost", "phantom"))
+		);
+	}
+
+	// Matches `load-follows-empty`.
+	#[test]
+	fn empty_follows_load_as_empty_set() {
+		let mut connection = setup();
+		let loaded = load_follows(&mut connection).expect("empty follows load");
+		assert!(loaded.is_empty());
+	}
+
+	// Matches `load-follows-reconstructs-many`.
+	#[test]
+	fn loader_reconstructs_follows_set() {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, "alice", "bob").expect("follow inserts");
+		insert_follow_row(&mut connection, "ghost", "nobody").expect("unknown follow inserts");
+		insert_follow_row(&mut connection, "alice", "alice").expect("self follow inserts");
+
+		let loaded = load_follows(&mut connection).expect("follows load");
+		assert_eq!(
+			loaded,
+			BTreeSet::from([
+				("alice".to_owned(), "bob".to_owned()),
+				("ghost".to_owned(), "nobody".to_owned()),
+				("alice".to_owned(), "alice".to_owned()),
+			])
+		);
+
+		let world = load_world(&mut connection).expect("valid database loads");
+		assert_eq!(world.validate(), Ok(()));
+		assert!(world.follows("alice", "bob"));
+		assert!(world.follows("ghost", "nobody"));
+		assert!(world.follows("alice", "alice"));
+		assert!(!world.follows("bob", "alice"));
+	}
+
+	// Matches `follows-orthogonal-to-other-tables`.
+	#[test]
+	fn follows_are_orthogonal_to_other_tables() {
+		let mut connection = setup();
+		let account = Account {
+			password: "secret".to_owned(),
+			default_visibility: Visibility::FollowersOnly,
+		};
+		insert_account_row(&mut connection, "alice", &account).expect("account inserts");
+		let session_id = SessionId::new("s1");
+		insert_session_row(
+			&mut connection,
+			&session_id,
+			&SessionStatus::Active("alice".to_owned()),
+		)
+		.expect("session inserts");
+		let parent_id = PostId::new("p0");
+		let child_id = PostId::new("p1");
+		let mut parent = base_post("alice");
+		parent.likes = vec!["bob".to_owned()];
+		parent.replies = vec![child_id.clone()];
+		let mut child = base_post("bob");
+		child.parent = Some(parent_id.clone());
+		insert_post_row(&mut connection, &parent_id, &parent).expect("parent post inserts");
+		insert_post_row(&mut connection, &child_id, &child).expect("child post inserts");
+		insert_reply_row(&mut connection, &parent_id, &child_id, 0).expect("reply inserts");
+		insert_like_row(&mut connection, &parent_id, "bob", 0).expect("like inserts");
+		insert_follow_row(&mut connection, "carol", "dave").expect("existing follow inserts");
+
+		let account_before = select_account_row(&mut connection, "alice");
+		let session_before = select_session_row(&mut connection, session_id.as_str());
+		let parent_before = select_post_row(&mut connection, parent_id.as_str());
+		let child_before = select_post_row(&mut connection, child_id.as_str());
+		let replies_before = select_replies_for(&mut connection, parent_id.as_str());
+		let likes_before = select_likes_for(&mut connection, parent_id.as_str());
+		let follows_before = select_follows(&mut connection);
+
+		insert_follow_row(&mut connection, "alice", "bob").expect("follow inserts");
+
+		let account_after = select_account_row(&mut connection, "alice");
+		let session_after = select_session_row(&mut connection, session_id.as_str());
+		let parent_after = select_post_row(&mut connection, parent_id.as_str());
+		let child_after = select_post_row(&mut connection, child_id.as_str());
+		let replies_after = select_replies_for(&mut connection, parent_id.as_str());
+		let likes_after = select_likes_for(&mut connection, parent_id.as_str());
+		let follows_after = select_follows(&mut connection);
+
+		assert_eq!(account_after, account_before);
+		assert_eq!(session_after, session_before);
+		assert_eq!(parent_after, parent_before);
+		assert_eq!(child_after, child_before);
+		assert_eq!(replies_after, replies_before);
+		assert_eq!(likes_after, likes_before);
+		assert!(follows_after.contains(&FollowRow::new("alice", "bob")));
+		for row in follows_before {
+			assert!(follows_after.contains(&row));
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbFollowPair {
+		follower: String,
+		followee: String,
+	}
+
+	impl Arbitrary for ArbFollowPair {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			Self {
+				follower: String::arbitrary(generator),
+				followee: String::arbitrary(generator),
+			}
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbFollowBatch {
+		entries: Vec<(String, String)>,
+	}
+
+	impl Arbitrary for ArbFollowBatch {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			let count = usize::from(u8::arbitrary(generator) % 8);
+			let mut seen = BTreeSet::new();
+			let mut entries = Vec::new();
+			for _ in 0..count {
+				let pair = (String::arbitrary(generator), String::arbitrary(generator));
+				if seen.insert(pair.clone()) {
+					entries.push(pair);
+				}
+			}
+			Self { entries }
+		}
+	}
+
+	// Matches `follow-row-roundtrip`.
+	#[quickcheck]
+	fn prop_follow_row_roundtrip(raw: ArbFollowPair) -> bool {
+		let row = FollowRow::new(&raw.follower, &raw.followee);
+		row.follower == raw.follower
+			&& row.followee == raw.followee
+			&& row.into_pair() == (raw.follower, raw.followee)
+	}
+
+	// Matches `follow-database-roundtrip`.
+	#[quickcheck]
+	fn prop_follow_database_roundtrip(raw: ArbFollowPair) -> bool {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, &raw.follower, &raw.followee).expect("follow inserts");
+		let expected = FollowRow::new(&raw.follower, &raw.followee);
+		let stored = select_follow_row(&mut connection, &raw.follower, &raw.followee);
+		let decoded = stored.clone().map(FollowRow::into_pair);
+		stored == Some(expected) && decoded == Some((raw.follower, raw.followee))
+	}
+
+	// Matches `insert-follow-twice-rejected`.
+	#[quickcheck]
+	fn prop_duplicate_follow_rejected(raw: ArbFollowPair) -> bool {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, &raw.follower, &raw.followee)
+			.expect("first follow inserts");
+		insert_follow_row(&mut connection, &raw.follower, &raw.followee).is_err()
+	}
+
+	// Matches `insert-reversed-follow-allowed`.
+	#[quickcheck]
+	fn prop_reversed_follow_allowed(raw: ArbFollowPair) -> bool {
+		if raw.follower == raw.followee {
+			return true;
+		}
+		let mut connection = setup();
+		insert_follow_row(&mut connection, &raw.follower, &raw.followee).expect("follow inserts");
+		insert_follow_row(&mut connection, &raw.followee, &raw.follower)
+			.expect("reversed follow inserts");
+		select_follow_row(&mut connection, &raw.follower, &raw.followee).is_some()
+			&& select_follow_row(&mut connection, &raw.followee, &raw.follower).is_some()
+	}
+
+	// Matches `insert-self-follow-allowed`.
+	#[quickcheck]
+	fn prop_self_follow_allowed(username: String) -> bool {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, &username, &username).expect("self follow inserts");
+		select_follow_row(&mut connection, &username, &username).is_some()
+	}
+
+	// Matches `insert-follow-unknown-user-allowed`.
+	#[quickcheck]
+	fn prop_unknown_follow_allowed(raw: ArbFollowPair) -> bool {
+		let mut connection = setup();
+		insert_follow_row(&mut connection, &raw.follower, &raw.followee)
+			.expect("unknown follow inserts");
+		select_follow_row(&mut connection, &raw.follower, &raw.followee).is_some()
+	}
+
+	// Matches `load-follows-empty`.
+	#[quickcheck]
+	fn prop_empty_follows_load_empty(_seed: ArbFollowPair) -> bool {
+		let mut connection = setup();
+		load_follows(&mut connection)
+			.expect("follows load")
+			.is_empty()
+	}
+
+	// Matches `load-follows-reconstructs-many`.
+	#[quickcheck]
+	fn prop_load_follows_reconstructs_set(raw: ArbFollowBatch) -> bool {
+		let mut connection = setup();
+		for (follower, followee) in raw.entries.iter().rev() {
+			insert_follow_row(&mut connection, follower, followee).expect("follow inserts");
+		}
+		let loaded = load_follows(&mut connection).expect("follows load");
+		let expected: BTreeSet<(String, String)> = raw.entries.iter().cloned().collect();
+		if loaded != expected {
+			return false;
+		}
+		let world = load_world(&mut connection).expect("valid database loads");
+		raw.entries
+			.iter()
+			.all(|(follower, followee)| world.follows(follower, followee))
+	}
+
+	// Matches `follows-orthogonal-to-other-tables`.
+	#[quickcheck]
+	fn prop_follows_orthogonal_to_other_tables(raw: ArbFollowPair) -> bool {
+		let mut connection = setup();
+		let account = Account {
+			password: "pw".to_owned(),
+			default_visibility: Visibility::Everyone,
+		};
+		insert_account_row(&mut connection, "owner", &account).expect("account inserts");
+		let session_id = SessionId::new("session-1");
+		insert_session_row(
+			&mut connection,
+			&session_id,
+			&SessionStatus::Active("owner".to_owned()),
+		)
+		.expect("session inserts");
+		let parent_id = PostId::new("post-0");
+		let child_id = PostId::new("post-1");
+		let mut parent = base_post("owner");
+		parent.likes = vec!["liker".to_owned()];
+		parent.replies = vec![child_id.clone()];
+		let mut child = base_post("friend");
+		child.parent = Some(parent_id.clone());
+		insert_post_row(&mut connection, &parent_id, &parent).expect("parent post inserts");
+		insert_post_row(&mut connection, &child_id, &child).expect("child post inserts");
+		insert_reply_row(&mut connection, &parent_id, &child_id, 0).expect("reply inserts");
+		insert_like_row(&mut connection, &parent_id, "liker", 0).expect("like inserts");
+		let existing = (
+			format!("existing-follower-{}", raw.follower),
+			format!("existing-followee-{}", raw.followee),
+		);
+		insert_follow_row(&mut connection, &existing.0, &existing.1)
+			.expect("existing follow inserts");
+
+		let account_before = select_account_row(&mut connection, "owner");
+		let session_before = select_session_row(&mut connection, session_id.as_str());
+		let parent_before = select_post_row(&mut connection, parent_id.as_str());
+		let child_before = select_post_row(&mut connection, child_id.as_str());
+		let replies_before = select_replies_for(&mut connection, parent_id.as_str());
+		let likes_before = select_likes_for(&mut connection, parent_id.as_str());
+
+		insert_follow_row(&mut connection, &raw.follower, &raw.followee).expect("follow inserts");
+
+		let account_after = select_account_row(&mut connection, "owner");
+		let session_after = select_session_row(&mut connection, session_id.as_str());
+		let parent_after = select_post_row(&mut connection, parent_id.as_str());
+		let child_after = select_post_row(&mut connection, child_id.as_str());
+		let replies_after = select_replies_for(&mut connection, parent_id.as_str());
+		let likes_after = select_likes_for(&mut connection, parent_id.as_str());
+		let new_follow_loaded =
+			select_follow_row(&mut connection, &raw.follower, &raw.followee).is_some();
+		let existing_follow_loaded =
+			select_follow_row(&mut connection, &existing.0, &existing.1).is_some();
+		let world = load_world(&mut connection).expect("valid database loads");
+
+		account_after == account_before
+			&& session_after == session_before
+			&& parent_after == parent_before
+			&& child_after == child_before
+			&& replies_after == replies_before
+			&& likes_after == likes_before
+			&& new_follow_loaded
+			&& existing_follow_loaded
+			&& world.follows(&raw.follower, &raw.followee)
+			&& world.follows(&existing.0, &existing.1)
 	}
 }
