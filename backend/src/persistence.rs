@@ -6,13 +6,20 @@ use diesel::prelude::*;
 use diesel::result::Error as DieselError;
 use diesel::sqlite::SqliteConnection;
 
-use crate::domain::{Account, SessionId, SessionStatus, Visibility, World, WorldInvariantError};
-use crate::schema::{accounts, sessions};
+use crate::domain::{
+	Account, Post, PostId, PostStatus, SessionId, SessionStatus, Visibility, World,
+	WorldInvariantError,
+};
+use crate::schema::{accounts, likes, posts, replies, sessions};
 
 pub const MIGRATION_UP_SQL: &str =
 	include_str!("../migrations/2026-12-22-000000_create_accounts_and_sessions/up.sql");
 pub const MIGRATION_DOWN_SQL: &str =
 	include_str!("../migrations/2026-12-22-000000_create_accounts_and_sessions/down.sql");
+pub const POSTS_MIGRATION_UP_SQL: &str =
+	include_str!("../migrations/2026-12-22-000001_create_posts_and_replies/up.sql");
+pub const POSTS_MIGRATION_DOWN_SQL: &str =
+	include_str!("../migrations/2026-12-22-000001_create_posts_and_replies/down.sql");
 
 impl Visibility {
 	pub const fn as_db_str(self) -> &'static str {
@@ -26,6 +33,23 @@ impl Visibility {
 		match text {
 			"everyone" => Some(Self::Everyone),
 			"followers-only" => Some(Self::FollowersOnly),
+			_ => None,
+		}
+	}
+}
+
+impl PostStatus {
+	pub const fn as_db_str(self) -> &'static str {
+		match self {
+			Self::Live => "live",
+			Self::Deleted => "deleted",
+		}
+	}
+
+	pub fn from_db_str(text: &str) -> Option<Self> {
+		match text {
+			"live" => Some(Self::Live),
+			"deleted" => Some(Self::Deleted),
 			_ => None,
 		}
 	}
@@ -132,10 +156,211 @@ impl<'a> NewSession<'a> {
 	}
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Queryable, Selectable)]
+#[diesel(table_name = posts)]
+pub struct PostRow {
+	pub post_id: String,
+	pub author: String,
+	pub text: String,
+	pub visibility: String,
+	pub status: String,
+	pub parent_id: Option<String>,
+}
+
+impl PostRow {
+	pub fn from_post(post_id: &PostId, post: &Post) -> Self {
+		Self {
+			post_id: post_id.as_str().to_owned(),
+			author: post.author.clone(),
+			text: post.text.clone(),
+			visibility: post.visibility.as_db_str().to_owned(),
+			status: post.status.as_db_str().to_owned(),
+			parent_id: post
+				.parent
+				.as_ref()
+				.map(|parent| parent.as_str().to_owned()),
+		}
+	}
+
+	pub fn into_post(self) -> Option<(PostId, Post)> {
+		let visibility = Visibility::from_db_str(&self.visibility)?;
+		let status = PostStatus::from_db_str(&self.status)?;
+		Some((
+			PostId::new(self.post_id),
+			Post {
+				author: self.author,
+				text: self.text,
+				visibility,
+				status,
+				likes: Vec::new(),
+				replies: Vec::new(),
+				parent: self.parent_id.map(PostId::new),
+			},
+		))
+	}
+}
+
+#[derive(Clone, Debug, Insertable)]
+#[diesel(table_name = posts)]
+pub struct NewPost<'a> {
+	pub post_id: &'a str,
+	pub author: &'a str,
+	pub text: &'a str,
+	pub visibility: &'a str,
+	pub status: &'a str,
+	pub parent_id: Option<&'a str>,
+}
+
+impl<'a> NewPost<'a> {
+	pub fn new(
+		post_id: &'a str,
+		author: &'a str,
+		text: &'a str,
+		visibility: &'a str,
+		status: &'a str,
+		parent_id: Option<&'a str>,
+	) -> Self {
+		Self {
+			post_id,
+			author,
+			text,
+			visibility,
+			status,
+			parent_id,
+		}
+	}
+
+	pub fn from_row(row: &'a PostRow) -> Self {
+		Self {
+			post_id: &row.post_id,
+			author: &row.author,
+			text: &row.text,
+			visibility: &row.visibility,
+			status: &row.status,
+			parent_id: row.parent_id.as_deref(),
+		}
+	}
+
+	pub fn from_post(post_id: &'a PostId, post: &'a Post) -> Self {
+		Self {
+			post_id: post_id.as_str(),
+			author: &post.author,
+			text: &post.text,
+			visibility: post.visibility.as_db_str(),
+			status: post.status.as_db_str(),
+			parent_id: post.parent.as_ref().map(PostId::as_str),
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Queryable, Selectable)]
+#[diesel(table_name = replies)]
+pub struct ReplyRow {
+	pub parent_id: String,
+	pub child_id: String,
+	pub position: i32,
+}
+
+impl ReplyRow {
+	pub fn new(parent_id: &PostId, child_id: &PostId, position: i32) -> Self {
+		Self {
+			parent_id: parent_id.as_str().to_owned(),
+			child_id: child_id.as_str().to_owned(),
+			position,
+		}
+	}
+
+	pub fn into_entry(self) -> (PostId, PostId, i32) {
+		(
+			PostId::new(self.parent_id),
+			PostId::new(self.child_id),
+			self.position,
+		)
+	}
+}
+
+#[derive(Clone, Debug, Insertable)]
+#[diesel(table_name = replies)]
+pub struct NewReply<'a> {
+	pub parent_id: &'a str,
+	pub child_id: &'a str,
+	pub position: i32,
+}
+
+impl<'a> NewReply<'a> {
+	pub fn new(parent_id: &'a str, child_id: &'a str, position: i32) -> Self {
+		Self {
+			parent_id,
+			child_id,
+			position,
+		}
+	}
+
+	pub fn from_row(row: &'a ReplyRow) -> Self {
+		Self {
+			parent_id: &row.parent_id,
+			child_id: &row.child_id,
+			position: row.position,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Queryable, Selectable)]
+#[diesel(table_name = likes)]
+pub struct LikeRow {
+	pub post_id: String,
+	pub username: String,
+	pub position: i32,
+}
+
+impl LikeRow {
+	pub fn new(post_id: &PostId, username: String, position: i32) -> Self {
+		Self {
+			post_id: post_id.as_str().to_owned(),
+			username,
+			position,
+		}
+	}
+
+	pub fn into_entry(self) -> (PostId, String, i32) {
+		(PostId::new(self.post_id), self.username, self.position)
+	}
+}
+
+#[derive(Clone, Debug, Insertable)]
+#[diesel(table_name = likes)]
+pub struct NewLike<'a> {
+	pub post_id: &'a str,
+	pub username: &'a str,
+	pub position: i32,
+}
+
+impl<'a> NewLike<'a> {
+	pub fn new(post_id: &'a str, username: &'a str, position: i32) -> Self {
+		Self {
+			post_id,
+			username,
+			position,
+		}
+	}
+
+	pub fn from_row(row: &'a LikeRow) -> Self {
+		Self {
+			post_id: &row.post_id,
+			username: &row.username,
+			position: row.position,
+		}
+	}
+}
+
 #[derive(Debug)]
 pub enum LoadError {
 	Database(DieselError),
 	InvalidVisibility { username: String, value: String },
+	InvalidPostVisibility { post_id: String, value: String },
+	InvalidPostStatus { post_id: String, value: String },
+	OrphanReply { parent_id: String, child_id: String },
+	OrphanLike { post_id: String, username: String },
 	Invariant(WorldInvariantError),
 }
 
@@ -145,6 +370,27 @@ impl fmt::Display for LoadError {
 			Self::Database(error) => write!(f, "database error: {error}"),
 			Self::InvalidVisibility { username, value } => {
 				write!(f, "invalid visibility {value:?} for account {username:?}")
+			}
+			Self::InvalidPostVisibility { post_id, value } => {
+				write!(f, "invalid visibility {value:?} for post {post_id:?}")
+			}
+			Self::InvalidPostStatus { post_id, value } => {
+				write!(f, "invalid status {value:?} for post {post_id:?}")
+			}
+			Self::OrphanReply {
+				parent_id,
+				child_id,
+			} => {
+				write!(
+					f,
+					"reply {child_id:?} references missing post {parent_id:?}"
+				)
+			}
+			Self::OrphanLike { post_id, username } => {
+				write!(
+					f,
+					"like by {username:?} references missing post {post_id:?}"
+				)
 			}
 			Self::Invariant(error) => write!(f, "world invariant violation: {error:?}"),
 		}
@@ -178,7 +424,8 @@ pub fn configure_connection(connection: &mut SqliteConnection) -> QueryResult<()
 }
 
 pub fn apply_migration(connection: &mut SqliteConnection) -> QueryResult<()> {
-	connection.batch_execute(MIGRATION_UP_SQL)
+	connection.batch_execute(MIGRATION_UP_SQL)?;
+	connection.batch_execute(POSTS_MIGRATION_UP_SQL)
 }
 
 pub fn load_accounts(
@@ -226,14 +473,117 @@ pub fn load_sessions(
 	Ok(loaded)
 }
 
+pub fn load_replies(
+	connection: &mut SqliteConnection,
+) -> Result<BTreeMap<PostId, Vec<PostId>>, LoadError> {
+	let rows = replies::table
+		.order((replies::parent_id.asc(), replies::position.asc()))
+		.select(ReplyRow::as_select())
+		.load::<ReplyRow>(connection)?;
+	let mut loaded: BTreeMap<PostId, Vec<PostId>> = BTreeMap::new();
+	for row in rows {
+		let (parent_id, child_id, _) = row.into_entry();
+		loaded.entry(parent_id).or_default().push(child_id);
+	}
+	Ok(loaded)
+}
+
+pub fn load_likes(
+	connection: &mut SqliteConnection,
+) -> Result<BTreeMap<PostId, Vec<String>>, LoadError> {
+	let rows = likes::table
+		.order((likes::post_id.asc(), likes::position.asc()))
+		.select(LikeRow::as_select())
+		.load::<LikeRow>(connection)?;
+	let mut loaded: BTreeMap<PostId, Vec<String>> = BTreeMap::new();
+	for row in rows {
+		let (post_id, username, _) = row.into_entry();
+		loaded.entry(post_id).or_default().push(username);
+	}
+	Ok(loaded)
+}
+
+pub fn load_posts(connection: &mut SqliteConnection) -> Result<BTreeMap<PostId, Post>, LoadError> {
+	let rows = posts::table
+		.select(PostRow::as_select())
+		.load::<PostRow>(connection)?;
+	let mut loaded = BTreeMap::new();
+	for row in rows {
+		let Some(visibility) = Visibility::from_db_str(&row.visibility) else {
+			return Err(LoadError::InvalidPostVisibility {
+				post_id: row.post_id,
+				value: row.visibility,
+			});
+		};
+		let Some(status) = PostStatus::from_db_str(&row.status) else {
+			return Err(LoadError::InvalidPostStatus {
+				post_id: row.post_id,
+				value: row.status,
+			});
+		};
+		let post_id = PostId::new(row.post_id);
+		loaded.insert(
+			post_id,
+			Post {
+				author: row.author,
+				text: row.text,
+				visibility,
+				status,
+				likes: Vec::new(),
+				replies: Vec::new(),
+				parent: row.parent_id.map(PostId::new),
+			},
+		);
+	}
+
+	for (parent_id, child_ids) in load_replies(connection)? {
+		if !loaded.contains_key(&parent_id) {
+			let child_id = child_ids
+				.first()
+				.map(PostId::as_str)
+				.unwrap_or_default()
+				.to_owned();
+			return Err(LoadError::OrphanReply {
+				parent_id: parent_id.as_str().to_owned(),
+				child_id,
+			});
+		}
+		for child_id in &child_ids {
+			if !loaded.contains_key(child_id) {
+				return Err(LoadError::OrphanReply {
+					parent_id: parent_id.as_str().to_owned(),
+					child_id: child_id.as_str().to_owned(),
+				});
+			}
+		}
+		if let Some(post) = loaded.get_mut(&parent_id) {
+			post.replies = child_ids;
+		}
+	}
+	for (post_id, usernames) in load_likes(connection)? {
+		if !loaded.contains_key(&post_id) {
+			let username = usernames.first().cloned().unwrap_or_default();
+			return Err(LoadError::OrphanLike {
+				post_id: post_id.as_str().to_owned(),
+				username,
+			});
+		}
+		if let Some(post) = loaded.get_mut(&post_id) {
+			post.likes = usernames;
+		}
+	}
+	Ok(loaded)
+}
+
 pub fn load_world(connection: &mut SqliteConnection) -> Result<World, LoadError> {
 	connection.transaction(|connection| {
 		let accounts = load_accounts(connection)?;
 		let sessions = load_sessions(connection)?;
+		let posts = load_posts(connection)?;
 		Ok(World::try_new(
 			accounts,
 			sessions,
-			BTreeMap::new(),
+			posts,
 			BTreeSet::new(),
 			Vec::new(),
 		)?)
@@ -247,12 +597,107 @@ mod tests {
 
 	use super::*;
 	use crate::domain::WorldInvariantError;
-	use crate::schema::{accounts, sessions};
+	use crate::schema::{accounts, likes, posts, replies, sessions};
 
 	fn setup() -> SqliteConnection {
 		let mut connection = establish(":memory:").expect("in-memory sqlite connects");
 		apply_migration(&mut connection).expect("up migration applies");
 		connection
+	}
+
+	fn base_post(author: &str) -> Post {
+		Post {
+			author: author.to_owned(),
+			text: String::new(),
+			visibility: Visibility::Everyone,
+			status: PostStatus::Live,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: None,
+		}
+	}
+
+	fn insert_post_row(
+		connection: &mut SqliteConnection,
+		post_id: &PostId,
+		post: &Post,
+	) -> QueryResult<usize> {
+		let new_post = NewPost::from_post(post_id, post);
+		diesel::insert_into(posts::table)
+			.values(&new_post)
+			.execute(connection)
+	}
+
+	fn insert_raw_post_row(
+		connection: &mut SqliteConnection,
+		post_id: &str,
+		author: &str,
+		text: &str,
+		visibility: &str,
+		status: &str,
+		parent_id: Option<&str>,
+	) -> QueryResult<usize> {
+		let new_post = NewPost::new(post_id, author, text, visibility, status, parent_id);
+		diesel::insert_into(posts::table)
+			.values(&new_post)
+			.execute(connection)
+	}
+
+	fn insert_reply_row(
+		connection: &mut SqliteConnection,
+		parent_id: &PostId,
+		child_id: &PostId,
+		position: i32,
+	) -> QueryResult<usize> {
+		let row = ReplyRow::new(parent_id, child_id, position);
+		let new_reply = NewReply::from_row(&row);
+		diesel::insert_into(replies::table)
+			.values(&new_reply)
+			.execute(connection)
+	}
+
+	fn insert_like_row(
+		connection: &mut SqliteConnection,
+		post_id: &PostId,
+		username: &str,
+		position: i32,
+	) -> QueryResult<usize> {
+		let row = LikeRow::new(post_id, username.to_owned(), position);
+		let new_like = NewLike::from_row(&row);
+		diesel::insert_into(likes::table)
+			.values(&new_like)
+			.execute(connection)
+	}
+
+	fn select_post_row(connection: &mut SqliteConnection, post_id: &str) -> Option<PostRow> {
+		posts::table
+			.filter(posts::post_id.eq(post_id))
+			.select(PostRow::as_select())
+			.first::<PostRow>(connection)
+			.optional()
+			.expect("post select succeeds")
+	}
+
+	fn select_replies_for(connection: &mut SqliteConnection, parent_id: &str) -> Vec<ReplyRow> {
+		replies::table
+			.filter(replies::parent_id.eq(parent_id))
+			.order(replies::position.asc())
+			.select(ReplyRow::as_select())
+			.load::<ReplyRow>(connection)
+			.expect("replies select succeeds")
+	}
+
+	fn select_likes_for(connection: &mut SqliteConnection, post_id: &str) -> Vec<LikeRow> {
+		likes::table
+			.filter(likes::post_id.eq(post_id))
+			.order(likes::position.asc())
+			.select(LikeRow::as_select())
+			.load::<LikeRow>(connection)
+			.expect("likes select succeeds")
+	}
+
+	fn delete_post(connection: &mut SqliteConnection, post_id: &str) -> QueryResult<usize> {
+		diesel::delete(posts::table.filter(posts::post_id.eq(post_id))).execute(connection)
 	}
 
 	fn insert_account_row(
@@ -540,6 +985,358 @@ mod tests {
 		));
 	}
 
+	// Matches `post-row-roundtrip`, `post-row-preserves-id`, and
+	// `post-database-roundtrip`.
+	#[test]
+	fn post_round_trips_fields_and_optional_parent() {
+		let mut connection = setup();
+		let root_id = PostId::new("p0");
+		let mut root = base_post("alice");
+		root.text = "root".to_owned();
+		root.visibility = Visibility::FollowersOnly;
+		root.status = PostStatus::Deleted;
+		insert_post_row(&mut connection, &root_id, &root).expect("root post inserts");
+
+		let child_id = PostId::new("p1");
+		let mut child = base_post("bob");
+		child.text = "reply".to_owned();
+		child.parent = Some(root_id.clone());
+		insert_post_row(&mut connection, &child_id, &child).expect("child post inserts");
+
+		let root_row = select_post_row(&mut connection, root_id.as_str()).expect("root exists");
+		assert_eq!(root_row, PostRow::from_post(&root_id, &root));
+		assert_eq!(root_row.into_post(), Some((root_id.clone(), root)));
+
+		let child_row = select_post_row(&mut connection, child_id.as_str()).expect("child exists");
+		let child_row_again = child_row.clone();
+		assert_eq!(child_row.post_id, child_id.as_str());
+		assert_eq!(child_row_again.into_post(), Some((child_id, child)));
+		assert!(select_post_row(&mut connection, "missing").is_none());
+	}
+
+	// Matches `post-status-roundtrip` and `post-status-decode-exact`.
+	#[test]
+	fn post_status_encoding_is_exact() {
+		assert_eq!(PostStatus::from_db_str("live"), Some(PostStatus::Live));
+		assert_eq!(
+			PostStatus::from_db_str("deleted"),
+			Some(PostStatus::Deleted)
+		);
+		assert_eq!(PostStatus::from_db_str("invalid"), None);
+		assert_eq!(PostStatus::Live.as_db_str(), "live");
+		assert_eq!(PostStatus::Deleted.as_db_str(), "deleted");
+	}
+
+	// Matches `insert-post-visibility-check-exact` and
+	// `insert-post-status-check-exact`.
+	#[test]
+	fn invalid_post_labels_are_rejected() {
+		let mut connection = setup();
+		assert!(
+			insert_raw_post_row(&mut connection, "p0", "alice", "t", "invalid", "live", None)
+				.is_err()
+		);
+		assert!(
+			insert_raw_post_row(
+				&mut connection,
+				"p1",
+				"alice",
+				"t",
+				"everyone",
+				"invalid",
+				None
+			)
+			.is_err()
+		);
+	}
+
+	// Matches `insert-post-duplicate-rejected` and `insert-post-twice-rejected`.
+	#[test]
+	fn duplicate_post_ids_are_rejected() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		let post = base_post("alice");
+		insert_post_row(&mut connection, &post_id, &post).expect("first post inserts");
+		assert!(insert_post_row(&mut connection, &post_id, &post).is_err());
+	}
+
+	// Matches `reply-row-roundtrip` and `reply-order-preserved`.
+	#[test]
+	fn reply_rows_round_trip_in_position_order() {
+		let mut connection = setup();
+		let parent = PostId::new("p0");
+		let child_a = PostId::new("p1");
+		let child_b = PostId::new("p2");
+		let child_c = PostId::new("p3");
+		for id in [&parent, &child_a, &child_b, &child_c] {
+			insert_post_row(&mut connection, id, &base_post("alice")).expect("post inserts");
+		}
+		insert_reply_row(&mut connection, &parent, &child_a, 30).expect("reply inserts");
+		insert_reply_row(&mut connection, &parent, &child_c, 20).expect("reply inserts");
+		insert_reply_row(&mut connection, &parent, &child_b, 10).expect("reply inserts");
+
+		let rows = select_replies_for(&mut connection, parent.as_str());
+		assert_eq!(
+			rows,
+			vec![
+				ReplyRow::new(&parent, &child_b, 10),
+				ReplyRow::new(&parent, &child_c, 20),
+				ReplyRow::new(&parent, &child_a, 30),
+			]
+		);
+		assert_eq!(rows[0].clone().into_entry(), (parent.clone(), child_b, 10));
+	}
+
+	// Matches `insert-reply-duplicate-pair-rejected` and
+	// `insert-reply-duplicate-position-rejected`.
+	#[test]
+	fn duplicate_replies_and_positions_are_rejected() {
+		let mut connection = setup();
+		let parent = PostId::new("p0");
+		let child_a = PostId::new("p1");
+		let child_b = PostId::new("p2");
+		for id in [&parent, &child_a, &child_b] {
+			insert_post_row(&mut connection, id, &base_post("alice")).expect("post inserts");
+		}
+		insert_reply_row(&mut connection, &parent, &child_a, 0).expect("reply inserts");
+		assert!(insert_reply_row(&mut connection, &parent, &child_a, 1).is_err());
+		assert!(insert_reply_row(&mut connection, &parent, &child_b, 0).is_err());
+	}
+
+	// Matches `insert-self-reply-rejected`.
+	#[test]
+	fn self_replies_are_rejected() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		assert!(insert_reply_row(&mut connection, &post_id, &post_id, 0).is_err());
+	}
+
+	// Matches `insert-reply-missing-parent-rejected` and
+	// `insert-reply-missing-child-rejected`.
+	#[test]
+	fn replies_require_existing_posts() {
+		let mut connection = setup();
+		let parent = PostId::new("p0");
+		let child = PostId::new("p1");
+		insert_post_row(&mut connection, &parent, &base_post("alice")).expect("parent inserts");
+		assert!(insert_reply_row(&mut connection, &parent, &child, 0).is_err());
+
+		let mut connection = setup();
+		insert_post_row(&mut connection, &child, &base_post("bob")).expect("child inserts");
+		assert!(insert_reply_row(&mut connection, &parent, &child, 0).is_err());
+	}
+
+	// Matches `delete-post-blocked-by-inserted-reply-parent` and
+	// `delete-post-blocked-by-inserted-reply-child`.
+	#[test]
+	fn deleting_post_referenced_by_reply_is_blocked() {
+		let mut connection = setup();
+		let parent = PostId::new("p0");
+		let child = PostId::new("p1");
+		insert_post_row(&mut connection, &parent, &base_post("alice")).expect("parent inserts");
+		insert_post_row(&mut connection, &child, &base_post("bob")).expect("child inserts");
+		insert_reply_row(&mut connection, &parent, &child, 0).expect("reply inserts");
+		assert!(delete_post(&mut connection, parent.as_str()).is_err());
+		assert!(delete_post(&mut connection, child.as_str()).is_err());
+	}
+
+	// Matches `unknown-author-and-unlisted-parent-allowed`.
+	#[test]
+	fn unknown_author_and_unlisted_parent_are_allowed() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		let missing_parent = PostId::new("missing");
+		let mut post = base_post("ghost");
+		post.parent = Some(missing_parent.clone());
+		insert_post_row(&mut connection, &post_id, &post).expect("post inserts");
+		let row = select_post_row(&mut connection, post_id.as_str()).expect("post exists");
+		assert_eq!(row.into_post(), Some((post_id, post)));
+	}
+
+	// Matches `like-row-roundtrip` and `like-order-preserved`.
+	#[test]
+	fn like_rows_round_trip_in_position_order() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		insert_like_row(&mut connection, &post_id, "ghost", 30).expect("like inserts");
+		insert_like_row(&mut connection, &post_id, "bob", 20).expect("like inserts");
+		insert_like_row(&mut connection, &post_id, "alice", 10).expect("like inserts");
+
+		let rows = select_likes_for(&mut connection, post_id.as_str());
+		assert_eq!(
+			rows,
+			vec![
+				LikeRow::new(&post_id, "alice".to_owned(), 10),
+				LikeRow::new(&post_id, "bob".to_owned(), 20),
+				LikeRow::new(&post_id, "ghost".to_owned(), 30),
+			]
+		);
+		assert_eq!(
+			rows[0].clone().into_entry(),
+			(post_id.clone(), "alice".to_owned(), 10)
+		);
+	}
+
+	// Matches `insert-like-duplicate-pair-rejected` and
+	// `insert-like-duplicate-position-rejected`.
+	#[test]
+	fn duplicate_likes_and_positions_are_rejected() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		insert_like_row(&mut connection, &post_id, "bob", 0).expect("like inserts");
+		assert!(insert_like_row(&mut connection, &post_id, "bob", 1).is_err());
+		assert!(insert_like_row(&mut connection, &post_id, "alice", 0).is_err());
+	}
+
+	// Matches `insert-like-missing-post-rejected` and
+	// `insert-like-unknown-user-allowed`.
+	#[test]
+	fn likes_require_existing_posts_and_allow_unknown_users() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		assert!(insert_like_row(&mut connection, &post_id, "ghost", 0).is_err());
+
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		insert_like_row(&mut connection, &post_id, "ghost", 0).expect("unknown liker allowed");
+		let rows = select_likes_for(&mut connection, post_id.as_str());
+		assert_eq!(rows, vec![LikeRow::new(&post_id, "ghost".to_owned(), 0)]);
+	}
+
+	// Matches `delete-post-blocked-by-inserted-like`.
+	#[test]
+	fn deleting_post_referenced_by_like_is_blocked() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		insert_like_row(&mut connection, &post_id, "bob", 0).expect("like inserts");
+		assert!(delete_post(&mut connection, post_id.as_str()).is_err());
+	}
+
+	// Matches `post-database-roundtrip`, `reply-database-roundtrip`,
+	// `like-database-roundtrip`, and `only-valid-replies-sound`.
+	#[test]
+	fn loader_reconstructs_posts_replies_and_likes() {
+		let mut connection = setup();
+		let parent_id = PostId::new("p0");
+		let child_id = PostId::new("p1");
+		let mut parent = base_post("alice");
+		parent.text = "hello".to_owned();
+		parent.visibility = Visibility::FollowersOnly;
+		parent.likes = vec!["bob".to_owned(), "ghost".to_owned()];
+		parent.replies = vec![child_id.clone()];
+		let mut child = base_post("bob");
+		child.parent = Some(parent_id.clone());
+
+		insert_post_row(&mut connection, &parent_id, &parent).expect("parent inserts");
+		insert_post_row(&mut connection, &child_id, &child).expect("child inserts");
+		insert_reply_row(&mut connection, &parent_id, &child_id, 0).expect("reply inserts");
+		insert_like_row(&mut connection, &parent_id, "bob", 10).expect("like inserts");
+		insert_like_row(&mut connection, &parent_id, "ghost", 20).expect("like inserts");
+
+		let world = load_world(&mut connection).expect("valid database loads");
+		assert_eq!(world.validate(), Ok(()));
+		assert_eq!(world.post_at(&parent_id), Some(&parent));
+		assert_eq!(world.post_at(&child_id), Some(&child));
+		let used: BTreeSet<PostId> = world.used_post_ids().cloned().collect();
+		assert_eq!(used, BTreeSet::from([parent_id, child_id]));
+	}
+
+	// Matches `only-valid-replies-sound` via `World::try_new` on loaded data.
+	#[test]
+	fn loader_rejects_reply_with_wrong_parent() {
+		let mut connection = setup();
+		let parent = PostId::new("p0");
+		let child = PostId::new("p1");
+		insert_post_row(&mut connection, &parent, &base_post("alice")).expect("parent inserts");
+		insert_post_row(&mut connection, &child, &base_post("bob")).expect("child inserts");
+		insert_reply_row(&mut connection, &parent, &child, 0).expect("reply inserts");
+
+		let result = load_world(&mut connection);
+		assert!(matches!(
+			result,
+			Err(LoadError::Invariant(WorldInvariantError::OnlyValidReplies {
+				parent: rejected_parent,
+				child: rejected_child,
+			})) if rejected_parent == parent && rejected_child == child
+		));
+	}
+
+	// Matches `load-rejects-orphan-reply-row`,
+	// `load-rejects-orphan-reply-child-row`, and `load-rejects-orphan-like-row`.
+	#[test]
+	fn loader_rejects_orphan_rows() {
+		let mut connection = setup();
+		let parent = PostId::new("p0");
+		let child = PostId::new("p1");
+		insert_post_row(&mut connection, &parent, &base_post("alice")).expect("parent inserts");
+		connection
+			.batch_execute("PRAGMA foreign_keys = OFF;")
+			.expect("pragma toggles");
+		insert_reply_row(&mut connection, &parent, &child, 0).expect("orphan child reply inserts");
+		assert!(matches!(
+			load_world(&mut connection),
+			Err(LoadError::OrphanReply { parent_id, child_id })
+				if parent_id == "p0" && child_id == "p1"
+		));
+
+		let mut connection = setup();
+		insert_post_row(&mut connection, &parent, &base_post("alice")).expect("parent inserts");
+		insert_post_row(&mut connection, &child, &base_post("bob")).expect("child inserts");
+		insert_reply_row(&mut connection, &parent, &child, 0).expect("reply inserts");
+		let missing_parent = PostId::new("p2");
+		insert_post_row(&mut connection, &missing_parent, &base_post("bob"))
+			.expect("other post inserts");
+		connection
+			.batch_execute("PRAGMA foreign_keys = OFF;")
+			.expect("pragma toggles");
+		insert_like_row(&mut connection, &missing_parent, "ghost", 0).expect("like inserts");
+		delete_post(&mut connection, missing_parent.as_str()).expect("delete allowed with fk off");
+		assert!(matches!(
+			load_world(&mut connection),
+			Err(LoadError::OrphanLike { post_id, username })
+				if post_id == "p2" && username == "ghost"
+		));
+	}
+
+	// Matches `visibility-decode-exact` and `post-status-decode-exact`.
+	#[test]
+	fn loader_rejects_invalid_stored_post_labels() {
+		let mut connection = setup();
+		connection
+			.batch_execute("PRAGMA ignore_check_constraints = ON;")
+			.expect("pragma toggles");
+		insert_raw_post_row(&mut connection, "p0", "alice", "t", "invalid", "live", None)
+			.expect("check disabled");
+		assert!(matches!(
+			load_world(&mut connection),
+			Err(LoadError::InvalidPostVisibility { post_id, value })
+				if post_id == "p0" && value == "invalid"
+		));
+
+		let mut connection = setup();
+		connection
+			.batch_execute("PRAGMA ignore_check_constraints = ON;")
+			.expect("pragma toggles");
+		insert_raw_post_row(
+			&mut connection,
+			"p0",
+			"alice",
+			"t",
+			"everyone",
+			"invalid",
+			None,
+		)
+		.expect("check disabled");
+		assert!(matches!(
+			load_world(&mut connection),
+			Err(LoadError::InvalidPostStatus { post_id, value })
+				if post_id == "p0" && value == "invalid"
+		));
+	}
+
 	#[derive(Clone, Debug)]
 	struct ArbVisibility(Visibility);
 
@@ -717,5 +1514,498 @@ mod tests {
 		insert_session_row(&mut connection, &raw.session_id, &SessionStatus::Revoked)
 			.expect("session inserts");
 		insert_session_row(&mut connection, &raw.session_id, &SessionStatus::Revoked).is_err()
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbPostStatus(PostStatus);
+
+	impl Arbitrary for ArbPostStatus {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			if bool::arbitrary(generator) {
+				Self(PostStatus::Live)
+			} else {
+				Self(PostStatus::Deleted)
+			}
+		}
+	}
+
+	fn gen_visibility(generator: &mut Gen) -> Visibility {
+		if bool::arbitrary(generator) {
+			Visibility::Everyone
+		} else {
+			Visibility::FollowersOnly
+		}
+	}
+
+	fn gen_post_fields(generator: &mut Gen) -> Post {
+		Post {
+			author: String::arbitrary(generator),
+			text: String::arbitrary(generator),
+			visibility: gen_visibility(generator),
+			status: ArbPostStatus::arbitrary(generator).0,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: if bool::arbitrary(generator) {
+				Some(PostId::new(String::arbitrary(generator)))
+			} else {
+				None
+			},
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbPostStorage {
+		post_id: PostId,
+		post: Post,
+	}
+
+	impl Arbitrary for ArbPostStorage {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			Self {
+				post_id: PostId::new(String::arbitrary(generator)),
+				post: gen_post_fields(generator),
+			}
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbReplyPair {
+		parent_id: PostId,
+		parent: Post,
+		child_id: PostId,
+		child: Post,
+		position: u16,
+	}
+
+	impl Arbitrary for ArbReplyPair {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			let parent_id = PostId::new(format!("parent-{}", String::arbitrary(generator)));
+			let child_id = PostId::new(format!("child-{}", String::arbitrary(generator)));
+			let parent = Post {
+				parent: None,
+				..gen_post_fields(generator)
+			};
+			let child = Post {
+				parent: Some(parent_id.clone()),
+				..gen_post_fields(generator)
+			};
+			Self {
+				parent_id,
+				parent,
+				child_id,
+				child,
+				position: u16::arbitrary(generator),
+			}
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbLikePair {
+		post_id: PostId,
+		post: Post,
+		username: String,
+		position: u16,
+	}
+
+	impl Arbitrary for ArbLikePair {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			Self {
+				post_id: PostId::new(String::arbitrary(generator)),
+				post: gen_post_fields(generator),
+				username: String::arbitrary(generator),
+				position: u16::arbitrary(generator),
+			}
+		}
+	}
+
+	fn increasing_positions(generator: &mut Gen, count: usize) -> Vec<i32> {
+		let mut position = u16::from(u8::arbitrary(generator)) % 100;
+		let mut positions = Vec::with_capacity(count);
+		for _ in 0..count {
+			let increment = u16::from(u8::arbitrary(generator) % 10) + 1;
+			position += increment;
+			positions.push(i32::from(position));
+		}
+		positions
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbReplyBatch {
+		parent_id: PostId,
+		parent: Post,
+		entries: Vec<(PostId, Post, i32)>,
+	}
+
+	impl Arbitrary for ArbReplyBatch {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			let count = usize::from(u8::arbitrary(generator) % 8);
+			let parent_id = PostId::new("batch-parent");
+			let parent = Post {
+				parent: None,
+				..gen_post_fields(generator)
+			};
+			let positions = increasing_positions(generator, count);
+			let entries = positions
+				.into_iter()
+				.enumerate()
+				.map(|(index, position)| {
+					let child_id = PostId::new(format!("child-{index}"));
+					let child = Post {
+						parent: Some(parent_id.clone()),
+						..gen_post_fields(generator)
+					};
+					(child_id, child, position)
+				})
+				.collect();
+			Self {
+				parent_id,
+				parent,
+				entries,
+			}
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbLikeBatch {
+		post_id: PostId,
+		post: Post,
+		entries: Vec<(String, i32)>,
+	}
+
+	impl Arbitrary for ArbLikeBatch {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			let count = usize::from(u8::arbitrary(generator) % 8);
+			let post_id = PostId::new("batch-post");
+			let post = Post {
+				parent: None,
+				..gen_post_fields(generator)
+			};
+			let positions = increasing_positions(generator, count);
+			let entries = positions
+				.into_iter()
+				.enumerate()
+				.map(|(index, position)| (format!("user-{index}"), position))
+				.collect();
+			Self {
+				post_id,
+				post,
+				entries,
+			}
+		}
+	}
+
+	#[quickcheck]
+	fn prop_post_status_roundtrip(raw: ArbPostStatus) -> bool {
+		PostStatus::from_db_str(raw.0.as_db_str()) == Some(raw.0)
+	}
+
+	#[quickcheck]
+	fn prop_post_status_decode_is_exact(text: String) -> bool {
+		match PostStatus::from_db_str(&text) {
+			Some(status) => text == status.as_db_str(),
+			None => text != "live" && text != "deleted",
+		}
+	}
+
+	#[quickcheck]
+	fn prop_post_row_roundtrip(raw: ArbPostStorage) -> bool {
+		let row = PostRow::from_post(&raw.post_id, &raw.post);
+		row.into_post() == Some((raw.post_id, raw.post))
+	}
+
+	#[quickcheck]
+	fn prop_post_row_preserves_id(raw: ArbPostStorage) -> bool {
+		let row = PostRow::from_post(&raw.post_id, &raw.post);
+		row.post_id == raw.post_id.as_str()
+	}
+
+	#[quickcheck]
+	fn prop_post_database_roundtrip(raw: ArbPostStorage) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post row inserts");
+		let expected = PostRow::from_post(&raw.post_id, &raw.post);
+		let stored = select_post_row(&mut connection, raw.post_id.as_str());
+		let decoded = stored.clone().and_then(PostRow::into_post);
+		stored == Some(expected) && decoded == Some((raw.post_id, raw.post))
+	}
+
+	#[quickcheck]
+	fn prop_duplicate_post_rejected(raw: ArbPostStorage) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post row inserts");
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).is_err()
+	}
+
+	#[quickcheck]
+	fn prop_post_visibility_check_accepts_exactly_labels(visibility: String) -> bool {
+		let mut connection = setup();
+		let inserted = insert_raw_post_row(
+			&mut connection,
+			"p0",
+			"alice",
+			"text",
+			&visibility,
+			"live",
+			None,
+		)
+		.is_ok();
+		inserted == Visibility::from_db_str(&visibility).is_some()
+	}
+
+	#[quickcheck]
+	fn prop_post_status_check_accepts_exactly_labels(status: String) -> bool {
+		let mut connection = setup();
+		let inserted = insert_raw_post_row(
+			&mut connection,
+			"p0",
+			"alice",
+			"text",
+			"everyone",
+			&status,
+			None,
+		)
+		.is_ok();
+		inserted == PostStatus::from_db_str(&status).is_some()
+	}
+
+	#[quickcheck]
+	fn prop_unknown_author_and_unlisted_parent_allowed(raw: ArbPostStorage) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).is_ok()
+			&& select_post_row(&mut connection, raw.post_id.as_str()).is_some()
+	}
+
+	#[quickcheck]
+	fn prop_reply_row_roundtrip(raw: ArbReplyPair) -> bool {
+		let position = i32::from(raw.position);
+		let row = ReplyRow::new(&raw.parent_id, &raw.child_id, position);
+		let entry = row.clone().into_entry();
+		row.parent_id == raw.parent_id.as_str()
+			&& row.child_id == raw.child_id.as_str()
+			&& row.position == position
+			&& entry == (raw.parent_id, raw.child_id, position)
+	}
+
+	#[quickcheck]
+	fn prop_reply_database_roundtrip(raw: ArbReplyPair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("parent inserts");
+		insert_post_row(&mut connection, &raw.child_id, &raw.child).expect("child inserts");
+		let position = i32::from(raw.position);
+		insert_reply_row(&mut connection, &raw.parent_id, &raw.child_id, position)
+			.expect("reply inserts");
+		let expected = vec![ReplyRow::new(&raw.parent_id, &raw.child_id, position)];
+		let stored = select_replies_for(&mut connection, raw.parent_id.as_str());
+		stored == expected
+			&& stored.first().cloned().map(ReplyRow::into_entry)
+				== Some((raw.parent_id, raw.child_id, position))
+	}
+
+	#[quickcheck]
+	fn prop_reply_order_preserved(raw: ArbReplyBatch) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("parent inserts");
+		for (child_id, child, _) in &raw.entries {
+			insert_post_row(&mut connection, child_id, child).expect("child inserts");
+		}
+		for (child_id, _, position) in raw.entries.iter().rev() {
+			insert_reply_row(&mut connection, &raw.parent_id, child_id, *position)
+				.expect("reply inserts");
+		}
+		let actual: Vec<(String, i32)> =
+			select_replies_for(&mut connection, raw.parent_id.as_str())
+				.into_iter()
+				.map(|row| (row.child_id, row.position))
+				.collect();
+		let expected: Vec<(String, i32)> = raw
+			.entries
+			.iter()
+			.map(|(child_id, _, position)| (child_id.as_str().to_owned(), *position))
+			.collect();
+		actual == expected
+	}
+
+	#[quickcheck]
+	fn prop_duplicate_reply_rejected(raw: ArbReplyPair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("parent inserts");
+		insert_post_row(&mut connection, &raw.child_id, &raw.child).expect("child inserts");
+		let position = i32::from(raw.position);
+		insert_reply_row(&mut connection, &raw.parent_id, &raw.child_id, position)
+			.expect("first reply inserts");
+		insert_reply_row(&mut connection, &raw.parent_id, &raw.child_id, position).is_err()
+	}
+
+	#[quickcheck]
+	fn prop_duplicate_reply_position_rejected(raw: ArbReplyPair, extra: String) -> bool {
+		let mut connection = setup();
+		let other_child = PostId::new(format!("other-{extra}"));
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("parent inserts");
+		insert_post_row(&mut connection, &raw.child_id, &raw.child).expect("child inserts");
+		insert_post_row(&mut connection, &other_child, &base_post("carol"))
+			.expect("other child inserts");
+		let position = i32::from(raw.position);
+		insert_reply_row(&mut connection, &raw.parent_id, &raw.child_id, position)
+			.expect("first reply inserts");
+		insert_reply_row(&mut connection, &raw.parent_id, &other_child, position).is_err()
+	}
+
+	#[quickcheck]
+	fn prop_self_reply_rejected(raw: ArbReplyPair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("post inserts");
+		insert_reply_row(
+			&mut connection,
+			&raw.parent_id,
+			&raw.parent_id,
+			i32::from(raw.position),
+		)
+		.is_err()
+	}
+
+	#[quickcheck]
+	fn prop_reply_missing_child_rejected(raw: ArbReplyPair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("parent inserts");
+		insert_reply_row(
+			&mut connection,
+			&raw.parent_id,
+			&raw.child_id,
+			i32::from(raw.position),
+		)
+		.is_err()
+	}
+
+	#[quickcheck]
+	fn prop_reply_missing_parent_rejected(raw: ArbReplyPair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.child_id, &raw.child).expect("child inserts");
+		insert_reply_row(
+			&mut connection,
+			&raw.parent_id,
+			&raw.child_id,
+			i32::from(raw.position),
+		)
+		.is_err()
+	}
+
+	#[quickcheck]
+	fn prop_delete_post_referenced_by_reply_rejected(raw: ArbReplyPair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.parent_id, &raw.parent).expect("parent inserts");
+		insert_post_row(&mut connection, &raw.child_id, &raw.child).expect("child inserts");
+		insert_reply_row(
+			&mut connection,
+			&raw.parent_id,
+			&raw.child_id,
+			i32::from(raw.position),
+		)
+		.expect("reply inserts");
+		delete_post(&mut connection, raw.parent_id.as_str()).is_err()
+			&& delete_post(&mut connection, raw.child_id.as_str()).is_err()
+	}
+
+	#[quickcheck]
+	fn prop_like_row_roundtrip(raw: ArbLikePair) -> bool {
+		let position = i32::from(raw.position);
+		let row = LikeRow::new(&raw.post_id, raw.username.clone(), position);
+		let entry = row.clone().into_entry();
+		row.post_id == raw.post_id.as_str()
+			&& row.username == raw.username
+			&& row.position == position
+			&& entry == (raw.post_id, raw.username, position)
+	}
+
+	#[quickcheck]
+	fn prop_like_database_roundtrip(raw: ArbLikePair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post inserts");
+		let position = i32::from(raw.position);
+		insert_like_row(&mut connection, &raw.post_id, &raw.username, position)
+			.expect("like inserts");
+		let expected = vec![LikeRow::new(&raw.post_id, raw.username.clone(), position)];
+		let stored = select_likes_for(&mut connection, raw.post_id.as_str());
+		stored == expected
+			&& stored.first().cloned().map(LikeRow::into_entry)
+				== Some((raw.post_id, raw.username, position))
+	}
+
+	#[quickcheck]
+	fn prop_like_order_preserved(raw: ArbLikeBatch) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post inserts");
+		for (username, position) in raw.entries.iter().rev() {
+			insert_like_row(&mut connection, &raw.post_id, username, *position)
+				.expect("like inserts");
+		}
+		let actual: Vec<(String, i32)> = select_likes_for(&mut connection, raw.post_id.as_str())
+			.into_iter()
+			.map(|row| (row.username, row.position))
+			.collect();
+		let expected: Vec<(String, i32)> = raw
+			.entries
+			.iter()
+			.map(|(username, position)| (username.clone(), *position))
+			.collect();
+		actual == expected
+	}
+
+	#[quickcheck]
+	fn prop_duplicate_like_rejected(raw: ArbLikePair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post inserts");
+		let position = i32::from(raw.position);
+		insert_like_row(&mut connection, &raw.post_id, &raw.username, position)
+			.expect("first like inserts");
+		insert_like_row(&mut connection, &raw.post_id, &raw.username, position).is_err()
+	}
+
+	#[quickcheck]
+	fn prop_duplicate_like_position_rejected(raw: ArbLikePair, extra: String) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post inserts");
+		let first = format!("first-{}", raw.username);
+		let second = format!("second-{extra}");
+		let position = i32::from(raw.position);
+		insert_like_row(&mut connection, &raw.post_id, &first, position)
+			.expect("first like inserts");
+		insert_like_row(&mut connection, &raw.post_id, &second, position).is_err()
+	}
+
+	#[quickcheck]
+	fn prop_like_missing_post_rejected(raw: ArbLikePair) -> bool {
+		let mut connection = setup();
+		insert_like_row(
+			&mut connection,
+			&raw.post_id,
+			&raw.username,
+			i32::from(raw.position),
+		)
+		.is_err()
+	}
+
+	#[quickcheck]
+	fn prop_unknown_liker_allowed(raw: ArbLikePair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post inserts");
+		let position = i32::from(raw.position);
+		insert_like_row(&mut connection, &raw.post_id, &raw.username, position)
+			.expect("unknown liker allowed");
+		select_likes_for(&mut connection, raw.post_id.as_str())
+			== vec![LikeRow::new(&raw.post_id, raw.username, position)]
+	}
+
+	#[quickcheck]
+	fn prop_delete_post_referenced_by_like_rejected(raw: ArbLikePair) -> bool {
+		let mut connection = setup();
+		insert_post_row(&mut connection, &raw.post_id, &raw.post).expect("post inserts");
+		insert_like_row(
+			&mut connection,
+			&raw.post_id,
+			&raw.username,
+			i32::from(raw.position),
+		)
+		.expect("like inserts");
+		delete_post(&mut connection, raw.post_id.as_str()).is_err()
 	}
 }

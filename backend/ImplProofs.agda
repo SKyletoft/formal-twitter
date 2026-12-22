@@ -572,20 +572,272 @@ active-session-row-has-account w {sid} {username} eq
               (cong SessionRow.username (just-injective eq)))))
 
 --------------------------------------------------------------------------------
+--                         POST, REPLY, AND LIKE ENCODING                       --
+--------------------------------------------------------------------------------
+
+open import Data.Nat using (ℕ; zero; suc)
+
+infixr 5 _++_
+_++_ : {A : Set} → List A → List A → List A
+[] ++ ys = ys
+(x ∷ xs) ++ ys = x ∷ (xs ++ ys)
+
+reverse : {A : Set} → List A → List A
+reverse [] = []
+reverse (x ∷ xs) = reverse xs ++ (x ∷ [])
+
+++-assoc : {A : Set} (xs ys zs : List A) →
+  (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+++-assoc [] ys zs = refl
+++-assoc (x ∷ xs) ys zs =
+  cong (λ zs → x ∷ zs) (++-assoc xs ys zs)
+
+++-right-id : {A : Set} (xs : List A) → xs ++ [] ≡ xs
+++-right-id [] = refl
+++-right-id (x ∷ xs) = cong (λ zs → x ∷ zs) (++-right-id xs)
+
+reverse-append : {A : Set} (xs ys : List A) →
+  reverse (xs ++ ys) ≡ reverse ys ++ reverse xs
+reverse-append [] ys = sym (++-right-id (reverse ys))
+reverse-append (x ∷ xs) ys =
+  trans
+    (cong (λ zs → zs ++ (x ∷ [])) (reverse-append xs ys))
+    (++-assoc (reverse ys) (reverse xs) (x ∷ []))
+
+reverse-involutive : {A : Set} (xs : List A) →
+  reverse (reverse xs) ≡ xs
+reverse-involutive [] = refl
+reverse-involutive (x ∷ xs) =
+  trans
+    (reverse-append (reverse xs) (x ∷ []))
+    (cong (λ ys → x ∷ ys) (reverse-involutive xs))
+
+infix 6 _<ℕ_
+_<ℕ_ : ℕ → ℕ → Bool
+zero <ℕ zero = false
+zero <ℕ suc _ = true
+suc _ <ℕ zero = false
+suc a <ℕ suc b = a <ℕ b
+
+insert-sorted : {A : Set} → (A → ℕ) → A → List A → List A
+insert-sorted pos row [] = row ∷ []
+insert-sorted pos row (other ∷ rest)
+  with pos row <ℕ pos other
+... | true = row ∷ other ∷ rest
+... | false = other ∷ insert-sorted pos row rest
+
+sort-by : {A : Set} → (A → ℕ) → List A → List A
+sort-by pos [] = []
+sort-by pos (row ∷ rest) = insert-sorted pos row (sort-by pos rest)
+
+data SortedBy {A : Set} (pos : A → ℕ) : List A → Set where
+  sorted-[] : SortedBy pos []
+  sorted-one : (row : A) → SortedBy pos (row ∷ [])
+  sorted-cons : (row other : A) {rest : List A} →
+    pos row <ℕ pos other ≡ true →
+    SortedBy pos (other ∷ rest) →
+    SortedBy pos (row ∷ other ∷ rest)
+
+insert-sorted-head :
+  {A : Set} (pos : A → ℕ) (row other : A) (rest : List A) →
+  pos row <ℕ pos other ≡ true →
+  insert-sorted pos row (other ∷ rest) ≡ row ∷ other ∷ rest
+insert-sorted-head pos row other rest lt
+  with pos row <ℕ pos other | lt
+... | true | _ = refl
+... | false | ()
+
+sort-sorted :
+  {A : Set} (pos : A → ℕ) (rows : List A) →
+  SortedBy pos rows →
+  sort-by pos rows ≡ rows
+sort-sorted pos [] sorted-[] = refl
+sort-sorted pos (row ∷ []) (sorted-one .row) = refl
+sort-sorted pos (row ∷ other ∷ rest)
+  (sorted-cons .row .other lt sorted-rest) =
+  trans
+    (cong (insert-sorted pos row) (sort-sorted pos (other ∷ rest) sorted-rest))
+    (insert-sorted-head pos row other rest lt)
+
+-- `prop_post_status_roundtrip`.
+post-status-to-text : PostStatus → String
+post-status-to-text live    = "live"
+post-status-to-text deleted = "deleted"
+
+post-status-from-text : String → Maybe PostStatus
+post-status-from-text text
+  with text ≟ₛ "live" | text ≟ₛ "deleted"
+... | yes _ | _     = just live
+... | no _  | yes _ = just deleted
+... | no _  | no _  = nothing
+
+post-status-roundtrip :
+  (status : PostStatus) →
+  post-status-from-text (post-status-to-text status) ≡ just status
+post-status-roundtrip live    = refl
+post-status-roundtrip deleted = refl
+
+-- `prop_post_status_decode_is_exact`: this models the CHECK constraint on
+-- `posts.status`.
+post-status-decode-exact :
+  (text : String) →
+  (Σ PostStatus (λ s →
+     post-status-from-text text ≡ just s × text ≡ post-status-to-text s))
+  ⊎ (post-status-from-text text ≡ nothing
+     × text ≢ "live" × text ≢ "deleted")
+post-status-decode-exact text
+  with text ≟ₛ "live" | text ≟ₛ "deleted"
+... | yes p | _     = inj₁ (live , (refl , p))
+... | no _  | yes q = inj₁ (deleted , (refl , q))
+... | no p  | no q  = inj₂ (refl , (p , q))
+
+-- `prop_post_row_roundtrip`, `prop_post_row_preserves_id`,
+-- `prop_post_database_roundtrip`, and `post_round_trips_fields_and_optional_parent`.
+record PostRow : Set where
+  constructor post-row
+  field
+    post-id    : PostId
+    author     : String
+    text       : String
+    visibility : String
+    status     : String
+    parent-id  : Maybe PostId
+
+post-to-row : PostId → Post → PostRow
+post-to-row pid p =
+  post-row pid (Post.author p) (Post.text p)
+    (visibility-to-text (Post.visibility p))
+    (post-status-to-text (Post.status p))
+    (Post.parent p)
+
+row-to-post : PostRow → Maybe (PostId × Post)
+row-to-post row
+  with visibility-from-text (PostRow.visibility row)
+     | post-status-from-text (PostRow.status row)
+... | just vis | just sts =
+  just (PostRow.post-id row ,
+        post (PostRow.author row) (PostRow.text row)
+             vis sts [] [] (PostRow.parent-id row))
+... | nothing | _ = nothing
+... | just _ | nothing = nothing
+
+post-row-roundtrip :
+  (pid : PostId) (author text : String) (vis : Visibility)
+  (status : PostStatus) (parent : Maybe PostId) →
+  row-to-post (post-to-row pid (post author text vis status [] [] parent))
+    ≡ just (pid , post author text vis status [] [] parent)
+post-row-roundtrip pid author text everyone live parent = refl
+post-row-roundtrip pid author text everyone deleted parent = refl
+post-row-roundtrip pid author text followers-only live parent = refl
+post-row-roundtrip pid author text followers-only deleted parent = refl
+
+post-row-preserves-id :
+  (pid : PostId) (p : Post) →
+  PostRow.post-id (post-to-row pid p) ≡ pid
+post-row-preserves-id pid p = refl
+
+-- `prop_reply_row_roundtrip` and `reply_rows_round_trip_in_position_order`.
+record ReplyRow : Set where
+  constructor reply-row
+  field
+    parent-id : PostId
+    child-id  : PostId
+    position  : ℕ
+
+reply-row-roundtrip :
+  (parent child : PostId) (position : ℕ) →
+  ReplyRow.parent-id (reply-row parent child position) ≡ parent
+  × ReplyRow.child-id (reply-row parent child position) ≡ child
+  × ReplyRow.position (reply-row parent child position) ≡ position
+reply-row-roundtrip parent child position = refl , (refl , refl)
+
+-- `prop_like_row_roundtrip` and `like_rows_round_trip_in_position_order`.
+record LikeRow : Set where
+  constructor like-row
+  field
+    post-id  : PostId
+    username : String
+    position : ℕ
+
+like-row-roundtrip :
+  (pid : PostId) (username : String) (position : ℕ) →
+  LikeRow.post-id (like-row pid username position) ≡ pid
+  × LikeRow.username (like-row pid username position) ≡ username
+  × LikeRow.position (like-row pid username position) ≡ position
+like-row-roundtrip pid username position = refl , (refl , refl)
+
+--------------------------------------------------------------------------------
 --                         DATABASE CONSTRAINT MODEL                          --
 --------------------------------------------------------------------------------
 
--- A small association-list model of the `accounts` and `sessions` tables.
--- It models the SQLite PRIMARY KEY, CHECK, and FOREIGN KEY constraints so the
--- database-level QuickCheck properties have matching proofs.
+-- A small association-list model of the backend tables. It models the SQLite
+-- PRIMARY KEY, CHECK, and FOREIGN KEY constraints so the database-level
+-- QuickCheck properties have matching proofs.
 record Database : Set where
-  constructor db
   field
     account-rows : List (String × AccountRow)
     session-rows : List (SessionId × SessionRow)
+    post-rows    : List (PostId × PostRow)
+    reply-rows   : List ReplyRow
+    like-rows    : List LikeRow
+
+mk-db :
+  List (String × AccountRow) →
+  List (SessionId × SessionRow) →
+  List (PostId × PostRow) →
+  List ReplyRow →
+  List LikeRow →
+  Database
+mk-db accounts sessions posts replies likes = record
+  { account-rows = accounts
+  ; session-rows = sessions
+  ; post-rows = posts
+  ; reply-rows = replies
+  ; like-rows = likes
+  }
+
+db : List (String × AccountRow) → List (SessionId × SessionRow) → Database
+db accounts sessions = mk-db accounts sessions [] [] []
 
 empty-db : Database
 empty-db = db [] []
+
+-- Models the reentrant schema migrations exercised by
+-- `migration_up_and_down_execute`: up creates every table (CREATE TABLE IF NOT
+-- EXISTS) and down drops every table (DROP ... IF EXISTS).
+record Schema : Set where
+  constructor schema
+  field
+    accounts-table : Bool
+    sessions-table : Bool
+    posts-table    : Bool
+    replies-table  : Bool
+    likes-table    : Bool
+
+empty-schema : Schema
+empty-schema = schema false false false false false
+
+migrated-schema : Schema
+migrated-schema = schema true true true true true
+
+schema-up : Schema → Schema
+schema-up _ = migrated-schema
+
+schema-down : Schema → Schema
+schema-down _ = empty-schema
+
+-- `migration_up_and_down_execute`.
+migration-up-idempotent :
+  (s : Schema) → schema-up (schema-up s) ≡ schema-up s
+migration-up-idempotent s = refl
+
+migration-down-drops-all-tables :
+  (s : Schema) → schema-down s ≡ empty-schema
+migration-down-drops-all-tables s = refl
+
+migration-up-down-up-restores-schema :
+  schema-up (schema-down (schema-up empty-schema)) ≡ migrated-schema
+migration-up-down-up-restores-schema = refl
 
 lookup-account : String → List (String × AccountRow) → Maybe AccountRow
 lookup-account username [] = nothing
@@ -625,8 +877,11 @@ insert-account username row database
 ... | nothing with visibility-from-text (AccountRow.default-visibility row)
 ...   | nothing = nothing
 ...   | just _  =
-  just (db ((username , row) ∷ Database.account-rows database)
-           (Database.session-rows database))
+  just (mk-db ((username , row) ∷ Database.account-rows database)
+              (Database.session-rows database)
+              (Database.post-rows database)
+              (Database.reply-rows database)
+              (Database.like-rows database))
 
 insert-account-valid :
   (username : String) (row : AccountRow) {v : Visibility} →
@@ -733,8 +988,11 @@ insert-session sid row database
 ... | just _  | _     = nothing
 ... | nothing | false = nothing
 ... | nothing | true  =
-  just (db (Database.account-rows database)
-           ((sid , row) ∷ Database.session-rows database))
+  just (mk-db (Database.account-rows database)
+              ((sid , row) ∷ Database.session-rows database)
+              (Database.post-rows database)
+              (Database.reply-rows database)
+              (Database.like-rows database))
 
 insert-session-success-insertable :
   (sid : SessionId) (row : SessionRow) (database : Database)
@@ -853,9 +1111,12 @@ insert-active-session-with-account :
   lookup-account username (Database.account-rows database) ≡ just row →
   lookup-session sid (Database.session-rows database) ≡ nothing →
   insert-session sid (session-row sid (just username)) database
-    ≡ just (db (Database.account-rows database)
-               ((sid , session-row sid (just username))
-                ∷ Database.session-rows database))
+    ≡ just (mk-db (Database.account-rows database)
+                  ((sid , session-row sid (just username))
+                   ∷ Database.session-rows database)
+                  (Database.post-rows database)
+                  (Database.reply-rows database)
+                  (Database.like-rows database))
 insert-active-session-with-account username row sid database account-eq session-eq
   with lookup-session sid (Database.session-rows database)
      | session-insertable (session-row sid (just username)) database
@@ -944,8 +1205,11 @@ delete-account username database
   with any-session-references username (Database.session-rows database)
 ... | true  = nothing
 ... | false =
-  just (db (remove-account username (Database.account-rows database))
-           (Database.session-rows database))
+  just (mk-db (remove-account username (Database.account-rows database))
+              (Database.session-rows database)
+              (Database.post-rows database)
+              (Database.reply-rows database)
+              (Database.like-rows database))
 
 session-references-here :
   (username : String) (sid : SessionId) →
@@ -1058,3 +1322,1218 @@ account-then-active-session-delete-blocked-account username acc sid =
   account-then-active-session-delete-blocked username
     (account-to-row username acc) sid
     (visibility-roundtrip (Account.default-visibility acc))
+
+
+--------------------------------------------------------------------------------
+--                         POST DATABASE MODEL                                 --
+--------------------------------------------------------------------------------
+
+lookup-post : PostId → List (PostId × PostRow) → Maybe PostRow
+lookup-post pid [] = nothing
+lookup-post pid ((stored , row) ∷ rest)
+  with pid ≟ₚ stored
+... | yes _ = just row
+... | no _  = lookup-post pid rest
+
+lookup-post-here :
+  (pid : PostId) (row : PostRow) (rest : List (PostId × PostRow)) →
+  lookup-post pid ((pid , row) ∷ rest) ≡ just row
+lookup-post-here pid row rest with pid ≟ₚ pid
+... | yes _  = refl
+... | no neq = ⊥-elim (neq refl)
+
+post-insertable : PostRow → Bool
+post-insertable row
+  with visibility-from-text (PostRow.visibility row)
+     | post-status-from-text (PostRow.status row)
+... | just _ | just _ = true
+... | _ | _ = false
+
+post-insertable-true :
+  (row : PostRow) {v : Visibility} {s : PostStatus} →
+  visibility-from-text (PostRow.visibility row) ≡ just v →
+  post-status-from-text (PostRow.status row) ≡ just s →
+  post-insertable row ≡ true
+post-insertable-true row {v} {s} vis-eq status-eq
+  with visibility-from-text (PostRow.visibility row)
+     | post-status-from-text (PostRow.status row)
+... | nothing | _ = ⊥-elim (nothing≢just vis-eq)
+... | just _ | nothing = ⊥-elim (nothing≢just status-eq)
+... | just _ | just _ = refl
+
+insert-post : PostId → PostRow → Database → Maybe Database
+insert-post pid row database
+  with lookup-post pid (Database.post-rows database)
+     | post-insertable row
+... | just _  | _     = nothing
+... | nothing | false = nothing
+... | nothing | true  =
+  just (mk-db (Database.account-rows database)
+              (Database.session-rows database)
+              ((pid , row) ∷ Database.post-rows database)
+              (Database.reply-rows database)
+              (Database.like-rows database))
+
+insert-post-valid :
+  (pid : PostId) (row : PostRow) {v : Visibility} {s : PostStatus} →
+  visibility-from-text (PostRow.visibility row) ≡ just v →
+  post-status-from-text (PostRow.status row) ≡ just s →
+  insert-post pid row empty-db
+    ≡ just (mk-db [] [] ((pid , row) ∷ []) [] [])
+insert-post-valid pid row {v} {s} vis-eq status-eq
+  rewrite post-insertable-true row vis-eq status-eq = refl
+
+post-insertable-false-visibility :
+  (row : PostRow) →
+  visibility-from-text (PostRow.visibility row) ≡ nothing →
+  post-insertable row ≡ false
+post-insertable-false-visibility row eq
+  with visibility-from-text (PostRow.visibility row)
+     | post-status-from-text (PostRow.status row)
+... | nothing | _ = refl
+... | just _ | _ = ⊥-elim (nothing≢just (sym eq))
+
+post-insertable-false-status :
+  (row : PostRow) →
+  post-status-from-text (PostRow.status row) ≡ nothing →
+  post-insertable row ≡ false
+post-insertable-false-status row eq
+  with visibility-from-text (PostRow.visibility row)
+     | post-status-from-text (PostRow.status row)
+... | just _ | nothing = refl
+... | nothing | nothing = refl
+... | _ | just _ = ⊥-elim (nothing≢just (sym eq))
+
+insert-post-without-row :
+  (pid : PostId) (row : PostRow) (database : Database) →
+  lookup-post pid (Database.post-rows database) ≡ nothing →
+  post-insertable row ≡ false →
+  insert-post pid row database ≡ nothing
+insert-post-without-row pid row database lookup-eq insertable-eq
+  with lookup-post pid (Database.post-rows database)
+     | post-insertable row
+... | just _ | _ = ⊥-elim (nothing≢just (sym lookup-eq))
+... | nothing | true = ⊥-elim (false≢true (sym insertable-eq))
+... | nothing | false = refl
+
+-- `prop_post_visibility_check_accepts_exactly_labels` and
+-- `invalid_post_labels_are_rejected`.
+insert-post-visibility-check-exact :
+  (pid : PostId) (author text status-text : String)
+  (parent : Maybe PostId) (label : String) {s : PostStatus} →
+  post-status-from-text status-text ≡ just s →
+  (Σ Database (λ database →
+     insert-post pid
+       (post-row pid author text label status-text parent) empty-db
+         ≡ just database
+     × Σ Visibility (λ v → visibility-from-text label ≡ just v)))
+  ⊎ (insert-post pid
+       (post-row pid author text label status-text parent) empty-db
+       ≡ nothing
+     × visibility-from-text label ≡ nothing)
+insert-post-visibility-check-exact pid author text status-text parent label
+  {s} status-eq
+  with visibility-decode-exact label
+... | inj₁ (v , (vis-eq , _)) =
+  inj₁ (mk-db [] []
+          ((pid , post-row pid author text label status-text parent) ∷ [])
+          [] []
+        , (insert-post-valid pid
+             (post-row pid author text label status-text parent)
+             vis-eq status-eq
+           , (v , vis-eq)))
+... | inj₂ (vis-eq , _) =
+  inj₂ (insert-post-without-row pid
+          (post-row pid author text label status-text parent) empty-db
+          refl
+          (post-insertable-false-visibility
+            (post-row pid author text label status-text parent)
+            vis-eq)
+        , vis-eq)
+
+-- `prop_post_status_check_accepts_exactly_labels` and
+-- `invalid_post_labels_are_rejected`.
+insert-post-status-check-exact :
+  (pid : PostId) (author text visibility-text : String)
+  (parent : Maybe PostId) (label : String) {v : Visibility} →
+  visibility-from-text visibility-text ≡ just v →
+  (Σ Database (λ database →
+     insert-post pid
+       (post-row pid author text visibility-text label parent) empty-db
+         ≡ just database
+     × Σ PostStatus (λ s → post-status-from-text label ≡ just s)))
+  ⊎ (insert-post pid
+       (post-row pid author text visibility-text label parent) empty-db
+       ≡ nothing
+     × post-status-from-text label ≡ nothing)
+insert-post-status-check-exact pid author text visibility-text parent label
+  {v} vis-eq
+  with post-status-decode-exact label
+... | inj₁ (s , (status-eq , _)) =
+  inj₁ (mk-db [] []
+          ((pid , post-row pid author text visibility-text label parent) ∷ [])
+          [] []
+        , (insert-post-valid pid
+             (post-row pid author text visibility-text label parent)
+             vis-eq status-eq
+           , (s , status-eq)))
+... | inj₂ (status-eq , _) =
+  inj₂ (insert-post-without-row pid
+          (post-row pid author text visibility-text label parent) empty-db
+          refl
+          (post-insertable-false-status
+            (post-row pid author text visibility-text label parent)
+            status-eq)
+        , status-eq)
+
+-- `prop_post_database_roundtrip` and `post_round_trips_fields_and_optional_parent`.
+post-database-roundtrip :
+  (pid : PostId) (author text : String) (vis : Visibility)
+  (status : PostStatus) (parent : Maybe PostId) →
+  Σ Database (λ database →
+    insert-post pid (post-to-row pid (post author text vis status [] [] parent))
+      empty-db ≡ just database
+    × lookup-post pid (Database.post-rows database)
+        ≡ just (post-to-row pid (post author text vis status [] [] parent))
+    × row-to-post (post-to-row pid (post author text vis status [] [] parent))
+        ≡ just (pid , post author text vis status [] [] parent))
+post-database-roundtrip pid author text vis status parent =
+  (database , (inserted , (selected , decoded)))
+  where
+    p : Post
+    p = post author text vis status [] [] parent
+    row : PostRow
+    row = post-to-row pid p
+    database : Database
+    database = mk-db [] [] ((pid , row) ∷ []) [] []
+    inserted :
+      insert-post pid row empty-db ≡ just database
+    inserted = insert-post-valid pid row
+      (visibility-roundtrip vis)
+      (post-status-roundtrip status)
+    selected :
+      lookup-post pid (Database.post-rows database) ≡ just row
+    selected = lookup-post-here pid row []
+    decoded :
+      row-to-post row ≡ just (pid , p)
+    decoded = post-row-roundtrip pid author text vis status parent
+
+-- `unknown_author_and_unlisted_parent_are_allowed` and
+-- `prop_unknown_author_and_unlisted_parent_allowed`: post insertion does not
+-- consult accounts or require the parent to exist or be listed.
+unknown-author-and-unlisted-parent-allowed :
+  (pid : PostId) (author text : String) (vis : Visibility)
+  (status : PostStatus) (parent : Maybe PostId) →
+  Σ Database (λ database →
+    insert-post pid (post-to-row pid (post author text vis status [] [] parent))
+      empty-db ≡ just database
+    × lookup-post pid (Database.post-rows database)
+        ≡ just (post-to-row pid (post author text vis status [] [] parent)))
+unknown-author-and-unlisted-parent-allowed pid author text vis status parent =
+  (database , (inserted , selected))
+  where
+    p : Post
+    p = post author text vis status [] [] parent
+    row : PostRow
+    row = post-to-row pid p
+    database : Database
+    database = mk-db [] [] ((pid , row) ∷ []) [] []
+    inserted :
+      insert-post pid row empty-db ≡ just database
+    inserted = insert-post-valid pid row
+      (visibility-roundtrip vis)
+      (post-status-roundtrip status)
+    selected :
+      lookup-post pid (Database.post-rows database) ≡ just row
+    selected = lookup-post-here pid row []
+
+-- `prop_duplicate_post_rejected`.
+insert-post-duplicate-rejected :
+  (pid : PostId) (row : PostRow) (database : Database)
+  {existing : PostRow} →
+  lookup-post pid (Database.post-rows database) ≡ just existing →
+  insert-post pid row database ≡ nothing
+insert-post-duplicate-rejected pid row database {existing} eq
+  with lookup-post pid (Database.post-rows database)
+     | post-insertable row
+... | just _  | _     = refl
+... | nothing | _     = ⊥-elim (nothing≢just eq)
+
+-- `duplicate_post_ids_are_rejected` and `prop_duplicate_post_rejected`.
+insert-post-twice-rejected :
+  (pid : PostId) (p : Post) →
+  Σ Database (λ database →
+    insert-post pid (post-to-row pid p) empty-db ≡ just database
+    × insert-post pid (post-to-row pid p) database ≡ nothing)
+insert-post-twice-rejected pid p =
+  (database , (first , second))
+  where
+    row : PostRow
+    row = post-to-row pid p
+    database : Database
+    database = mk-db [] [] ((pid , row) ∷ []) [] []
+    first :
+      insert-post pid row empty-db ≡ just database
+    first = insert-post-valid pid row
+      (visibility-roundtrip (Post.visibility p))
+      (post-status-roundtrip (Post.status p))
+    second :
+      insert-post pid (post-to-row pid p) database ≡ nothing
+    second =
+      insert-post-duplicate-rejected pid row database
+        (lookup-post-here pid row [])
+
+
+--------------------------------------------------------------------------------
+--                         REPLY DATABASE MODEL                                --
+--------------------------------------------------------------------------------
+
+_≟ℕ_ : (a b : ℕ) → Dec (a ≡ b)
+zero ≟ℕ zero = yes refl
+zero ≟ℕ suc _ = no λ ()
+suc _ ≟ℕ zero = no λ ()
+suc a ≟ℕ suc b with a ≟ℕ b
+... | yes p = yes (cong suc p)
+... | no ¬p = no λ { refl → ¬p refl }
+
+reply-same-child : ReplyRow → ReplyRow → Bool
+reply-same-child a b
+  with ReplyRow.parent-id a ≟ₚ ReplyRow.parent-id b
+     | ReplyRow.child-id a ≟ₚ ReplyRow.child-id b
+... | yes _ | yes _ = true
+... | _ | _ = false
+
+reply-same-position : ReplyRow → ReplyRow → Bool
+reply-same-position a b
+  with ReplyRow.parent-id a ≟ₚ ReplyRow.parent-id b
+     | ReplyRow.position a ≟ℕ ReplyRow.position b
+... | yes _ | yes _ = true
+... | _ | _ = false
+
+reply-same-child-eq :
+  (a b : ReplyRow) →
+  ReplyRow.parent-id a ≡ ReplyRow.parent-id b →
+  ReplyRow.child-id a ≡ ReplyRow.child-id b →
+  reply-same-child a b ≡ true
+reply-same-child-eq
+  (reply-row pa ca psa) (reply-row pb cb psb) refl refl
+  with pa ≟ₚ pa | ca ≟ₚ ca
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+reply-same-position-eq :
+  (a b : ReplyRow) →
+  ReplyRow.parent-id a ≡ ReplyRow.parent-id b →
+  ReplyRow.position a ≡ ReplyRow.position b →
+  reply-same-position a b ≡ true
+reply-same-position-eq
+  (reply-row pa ca psa) (reply-row pb cb psb) refl refl
+  with pa ≟ₚ pa | psa ≟ℕ psa
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+any-reply-duplicate : ReplyRow → List ReplyRow → Bool
+any-reply-duplicate row [] = false
+any-reply-duplicate row (stored ∷ rest)
+  with reply-same-child row stored
+... | true = true
+... | false = any-reply-duplicate row rest
+
+any-reply-position : ReplyRow → List ReplyRow → Bool
+any-reply-position row [] = false
+any-reply-position row (stored ∷ rest)
+  with reply-same-position row stored
+... | true = true
+... | false = any-reply-position row rest
+
+any-reply-duplicate-head :
+  (row stored : ReplyRow) (rest : List ReplyRow) →
+  reply-same-child row stored ≡ true →
+  any-reply-duplicate row (stored ∷ rest) ≡ true
+any-reply-duplicate-head row stored rest eq
+  with reply-same-child row stored | eq
+... | true | _ = refl
+... | false | ()
+
+any-reply-position-head :
+  (row stored : ReplyRow) (rest : List ReplyRow) →
+  reply-same-position row stored ≡ true →
+  any-reply-position row (stored ∷ rest) ≡ true
+any-reply-position-head row stored rest eq
+  with reply-same-position row stored | eq
+... | true | _ = refl
+... | false | ()
+
+lookup-reply : PostId → PostId → List ReplyRow → Maybe ReplyRow
+lookup-reply parent child [] = nothing
+lookup-reply parent child (stored ∷ rest)
+  with parent ≟ₚ ReplyRow.parent-id stored
+     | child ≟ₚ ReplyRow.child-id stored
+... | yes _ | yes _ = just stored
+... | _ | _ = lookup-reply parent child rest
+
+lookup-reply-here :
+  (row : ReplyRow) (rest : List ReplyRow) →
+  lookup-reply (ReplyRow.parent-id row) (ReplyRow.child-id row)
+    (row ∷ rest) ≡ just row
+lookup-reply-here row rest
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.parent-id row
+     | ReplyRow.child-id row ≟ₚ ReplyRow.child-id row
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+insert-reply : ReplyRow → Database → Maybe Database
+insert-reply row database
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = nothing
+... | no _ with lookup-post (ReplyRow.parent-id row)
+                   (Database.post-rows database)
+...   | nothing = nothing
+...   | just _ with lookup-post (ReplyRow.child-id row)
+                    (Database.post-rows database)
+...     | nothing = nothing
+...     | just _ with any-reply-duplicate row (Database.reply-rows database)
+...       | true = nothing
+...       | false with any-reply-position row (Database.reply-rows database)
+...         | true = nothing
+...         | false =
+  just (mk-db (Database.account-rows database)
+              (Database.session-rows database)
+              (Database.post-rows database)
+              (row ∷ Database.reply-rows database)
+              (Database.like-rows database))
+
+insert-reply-success-rows :
+  (row : ReplyRow) (database : Database) {database' : Database} →
+  insert-reply row database ≡ just database' →
+  Database.reply-rows database'
+    ≡ row ∷ Database.reply-rows database
+insert-reply-success-rows row database {database'} eq
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = ⊥-elim (nothing≢just eq)
+... | no _ with lookup-post (ReplyRow.parent-id row)
+                   (Database.post-rows database)
+...   | nothing = ⊥-elim (nothing≢just eq)
+...   | just _ with lookup-post (ReplyRow.child-id row)
+                    (Database.post-rows database)
+...     | nothing = ⊥-elim (nothing≢just eq)
+...     | just _ with any-reply-duplicate row (Database.reply-rows database)
+...       | true = ⊥-elim (nothing≢just eq)
+...       | false with any-reply-position row (Database.reply-rows database)
+...         | true = ⊥-elim (nothing≢just eq)
+...         | false =
+  sym (cong Database.reply-rows (just-injective eq))
+
+insert-reply-rejected-by-duplicate :
+  (row : ReplyRow) (database : Database) →
+  any-reply-duplicate row (Database.reply-rows database) ≡ true →
+  insert-reply row database ≡ nothing
+insert-reply-rejected-by-duplicate row database dup
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = refl
+... | no _ with lookup-post (ReplyRow.parent-id row)
+                   (Database.post-rows database)
+...   | nothing = refl
+...   | just _ with lookup-post (ReplyRow.child-id row)
+                    (Database.post-rows database)
+...     | nothing = refl
+...     | just _ with any-reply-duplicate row (Database.reply-rows database)
+                  | dup
+...       | true | _ = refl
+...       | false | ()
+
+insert-reply-rejected-by-position :
+  (row : ReplyRow) (database : Database) →
+  any-reply-position row (Database.reply-rows database) ≡ true →
+  insert-reply row database ≡ nothing
+insert-reply-rejected-by-position row database pos
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = refl
+... | no _ with lookup-post (ReplyRow.parent-id row)
+                   (Database.post-rows database)
+...   | nothing = refl
+...   | just _ with lookup-post (ReplyRow.child-id row)
+                    (Database.post-rows database)
+...     | nothing = refl
+...     | just _ with any-reply-duplicate row (Database.reply-rows database)
+...       | true = refl
+...       | false with any-reply-position row (Database.reply-rows database)
+                    | pos
+...         | true | _ = refl
+...         | false | ()
+
+-- `replies_require_existing_posts` and `prop_reply_missing_parent_rejected`.
+insert-reply-missing-parent-rejected :
+  (row : ReplyRow) (database : Database) →
+  lookup-post (ReplyRow.parent-id row) (Database.post-rows database)
+    ≡ nothing →
+  insert-reply row database ≡ nothing
+insert-reply-missing-parent-rejected row database missing
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = refl
+... | no _ with lookup-post (ReplyRow.parent-id row)
+                   (Database.post-rows database)
+...   | nothing = refl
+...   | just _ with lookup-post (ReplyRow.child-id row)
+                    (Database.post-rows database)
+...     | nothing = refl
+...     | just _ with any-reply-duplicate row (Database.reply-rows database)
+...       | true = refl
+...       | false with any-reply-position row (Database.reply-rows database)
+...         | true = refl
+...         | false = ⊥-elim (nothing≢just (sym missing))
+
+-- `replies_require_existing_posts` and `prop_reply_missing_child_rejected`.
+insert-reply-missing-child-rejected :
+  (row : ReplyRow) (database : Database) →
+  lookup-post (ReplyRow.child-id row) (Database.post-rows database)
+    ≡ nothing →
+  insert-reply row database ≡ nothing
+insert-reply-missing-child-rejected row database missing
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = refl
+... | no _ with lookup-post (ReplyRow.parent-id row)
+                   (Database.post-rows database)
+...   | nothing = refl
+...   | just _ with lookup-post (ReplyRow.child-id row)
+                    (Database.post-rows database)
+...     | nothing = refl
+...     | just _ with any-reply-duplicate row (Database.reply-rows database)
+...       | true = refl
+...       | false with any-reply-position row (Database.reply-rows database)
+...         | true = refl
+...         | false = ⊥-elim (nothing≢just (sym missing))
+
+-- `self_replies_are_rejected` and `prop_self_reply_rejected`.
+insert-self-reply-rejected :
+  (row : ReplyRow) (database : Database) →
+  ReplyRow.parent-id row ≡ ReplyRow.child-id row →
+  insert-reply row database ≡ nothing
+insert-self-reply-rejected row database eq
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+... | yes _ = refl
+... | no neq = ⊥-elim (neq eq)
+
+-- `duplicate_replies_and_positions_are_rejected` and
+-- `prop_duplicate_reply_rejected`.
+insert-reply-duplicate-pair-rejected :
+  (row1 row2 : ReplyRow) (database : Database) {database' : Database} →
+  insert-reply row1 database ≡ just database' →
+  ReplyRow.parent-id row2 ≡ ReplyRow.parent-id row1 →
+  ReplyRow.child-id row2 ≡ ReplyRow.child-id row1 →
+  insert-reply row2 database' ≡ nothing
+insert-reply-duplicate-pair-rejected row1 row2 database {database'} eq
+  peq ceq =
+  insert-reply-rejected-by-duplicate row2 database'
+    (subst (λ rows → any-reply-duplicate row2 rows ≡ true)
+      (sym (insert-reply-success-rows row1 database eq))
+      (any-reply-duplicate-head row2 row1
+        (Database.reply-rows database)
+        (reply-same-child-eq row2 row1 peq ceq)))
+
+-- `prop_duplicate_reply_position_rejected` and
+-- `duplicate_replies_and_positions_are_rejected`.
+insert-reply-duplicate-position-rejected :
+  (row1 row2 : ReplyRow) (database : Database) {database' : Database} →
+  insert-reply row1 database ≡ just database' →
+  ReplyRow.parent-id row2 ≡ ReplyRow.parent-id row1 →
+  ReplyRow.position row2 ≡ ReplyRow.position row1 →
+  insert-reply row2 database' ≡ nothing
+insert-reply-duplicate-position-rejected row1 row2 database {database'} eq
+  peq posq =
+  insert-reply-rejected-by-position row2 database'
+    (subst (λ rows → any-reply-position row2 rows ≡ true)
+      (sym (insert-reply-success-rows row1 database eq))
+      (any-reply-position-head row2 row1
+        (Database.reply-rows database)
+        (reply-same-position-eq row2 row1 peq posq)))
+
+-- `prop_duplicate_reply_rejected`.
+insert-reply-twice-rejected :
+  (row : ReplyRow) (database : Database) {database' : Database} →
+  insert-reply row database ≡ just database' →
+  insert-reply row database' ≡ nothing
+insert-reply-twice-rejected row database {database'} eq =
+  insert-reply-duplicate-pair-rejected row row database eq refl refl
+
+-- `prop_reply_database_roundtrip` and `reply_rows_round_trip_in_position_order`.
+reply-database-roundtrip :
+  (parent child : PostId) (position : ℕ)
+  (parent-post child-post : Post) →
+  parent ≢ child →
+  Σ Database (λ database →
+    insert-reply (reply-row parent child position)
+      (mk-db [] []
+        ((parent , post-to-row parent parent-post) ∷
+         (child , post-to-row child child-post) ∷ []) [] [])
+      ≡ just database
+    × lookup-reply parent child (Database.reply-rows database)
+        ≡ just (reply-row parent child position)
+    × ReplyRow.parent-id (reply-row parent child position) ≡ parent
+    × ReplyRow.child-id (reply-row parent child position) ≡ child
+    × ReplyRow.position (reply-row parent child position) ≡ position)
+reply-database-roundtrip parent child position parent-post child-post neq =
+  (database , (inserted , (selected , fields)))
+  where
+    pRow : PostRow
+    pRow = post-to-row parent parent-post
+    cRow : PostRow
+    cRow = post-to-row child child-post
+    rRow : ReplyRow
+    rRow = reply-row parent child position
+    seeded : Database
+    seeded = mk-db [] []
+      ((parent , pRow) ∷ (child , cRow) ∷ []) [] []
+    database : Database
+    database = mk-db [] []
+      ((parent , pRow) ∷ (child , cRow) ∷ []) (rRow ∷ []) []
+    lookup-child :
+      lookup-post child ((parent , pRow) ∷ (child , cRow) ∷ [])
+        ≡ just cRow
+    lookup-child with child ≟ₚ parent
+    ... | yes p = ⊥-elim (neq (sym p))
+    ... | no _ = lookup-post-here child cRow []
+    inserted :
+      insert-reply rRow seeded ≡ just database
+    inserted with parent ≟ₚ child
+    ... | yes p = ⊥-elim (neq p)
+    ... | no _ rewrite lookup-post-here parent pRow ((child , cRow) ∷ [])
+                     | lookup-child = refl
+    selected :
+      lookup-reply parent child (Database.reply-rows database)
+        ≡ just rRow
+    selected = lookup-reply-here rRow []
+    fields :
+      ReplyRow.parent-id rRow ≡ parent
+      × ReplyRow.child-id rRow ≡ child
+      × ReplyRow.position rRow ≡ position
+    fields = reply-row-roundtrip parent child position
+
+insert-replies : List ReplyRow → Database → Maybe Database
+insert-replies [] database = just database
+insert-replies (row ∷ rows) database
+  with insert-reply row database
+... | nothing = nothing
+... | just database1 = insert-replies rows database1
+
+insert-replies-rows :
+  (rows : List ReplyRow) (database : Database) {database' : Database} →
+  insert-replies rows database ≡ just database' →
+  Database.reply-rows database'
+    ≡ reverse rows ++ Database.reply-rows database
+insert-replies-rows [] database {database'} eq =
+  cong Database.reply-rows (sym (just-injective eq))
+insert-replies-rows (row ∷ rows) database {database'} eq
+  with insert-reply row database in eq-first
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just database1 =
+  trans
+    (trans
+      (insert-replies-rows rows database1 eq)
+      (cong (λ rs → reverse rows ++ rs)
+        (insert-reply-success-rows row database eq-first)))
+    (sym (++-assoc (reverse rows) (row ∷ []) (Database.reply-rows database)))
+
+-- `prop_reply_order_preserved`: after inserting replies in reverse of an
+-- ascending-position list into a table with no reply rows, ORDER BY position
+-- returns the original ascending list. The property test uses one parent for
+-- every row, so filtering by parent selects the whole table.
+reply-order-preserved :
+  (rows : List ReplyRow) (database : Database) {database' : Database} →
+  SortedBy ReplyRow.position rows →
+  Database.reply-rows database ≡ [] →
+  insert-replies (reverse rows) database ≡ just database' →
+  sort-by ReplyRow.position (Database.reply-rows database') ≡ rows
+reply-order-preserved rows database {database'} sorted empty-rows inserted =
+  trans
+    (cong (sort-by ReplyRow.position) rows-eq)
+    (sort-sorted ReplyRow.position rows sorted)
+  where
+    rows-eq : Database.reply-rows database' ≡ rows
+    rows-eq =
+      trans
+        (insert-replies-rows (reverse rows) database inserted)
+        (trans
+          (cong (λ rs → reverse (reverse rows) ++ rs) empty-rows)
+          (trans
+            (++-right-id (reverse (reverse rows)))
+            (reverse-involutive rows)))
+
+--------------------------------------------------------------------------------
+--                         LIKE DATABASE MODEL                                 --
+--------------------------------------------------------------------------------
+
+like-same-user : LikeRow → LikeRow → Bool
+like-same-user a b
+  with LikeRow.post-id a ≟ₚ LikeRow.post-id b
+     | LikeRow.username a ≟ₛ LikeRow.username b
+... | yes _ | yes _ = true
+... | _ | _ = false
+
+like-same-position : LikeRow → LikeRow → Bool
+like-same-position a b
+  with LikeRow.post-id a ≟ₚ LikeRow.post-id b
+     | LikeRow.position a ≟ℕ LikeRow.position b
+... | yes _ | yes _ = true
+... | _ | _ = false
+
+like-same-user-eq :
+  (a b : LikeRow) →
+  LikeRow.post-id a ≡ LikeRow.post-id b →
+  LikeRow.username a ≡ LikeRow.username b →
+  like-same-user a b ≡ true
+like-same-user-eq
+  (like-row pa ua psa) (like-row pb ub psb) refl refl
+  with pa ≟ₚ pa | ua ≟ₛ ua
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+like-same-position-eq :
+  (a b : LikeRow) →
+  LikeRow.post-id a ≡ LikeRow.post-id b →
+  LikeRow.position a ≡ LikeRow.position b →
+  like-same-position a b ≡ true
+like-same-position-eq
+  (like-row pa ua psa) (like-row pb ub psb) refl refl
+  with pa ≟ₚ pa | psa ≟ℕ psa
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+any-like-duplicate : LikeRow → List LikeRow → Bool
+any-like-duplicate row [] = false
+any-like-duplicate row (stored ∷ rest)
+  with like-same-user row stored
+... | true = true
+... | false = any-like-duplicate row rest
+
+any-like-position : LikeRow → List LikeRow → Bool
+any-like-position row [] = false
+any-like-position row (stored ∷ rest)
+  with like-same-position row stored
+... | true = true
+... | false = any-like-position row rest
+
+any-like-duplicate-head :
+  (row stored : LikeRow) (rest : List LikeRow) →
+  like-same-user row stored ≡ true →
+  any-like-duplicate row (stored ∷ rest) ≡ true
+any-like-duplicate-head row stored rest eq
+  with like-same-user row stored | eq
+... | true | _ = refl
+... | false | ()
+
+any-like-position-head :
+  (row stored : LikeRow) (rest : List LikeRow) →
+  like-same-position row stored ≡ true →
+  any-like-position row (stored ∷ rest) ≡ true
+any-like-position-head row stored rest eq
+  with like-same-position row stored | eq
+... | true | _ = refl
+... | false | ()
+
+lookup-like : PostId → String → List LikeRow → Maybe LikeRow
+lookup-like pid username [] = nothing
+lookup-like pid username (stored ∷ rest)
+  with pid ≟ₚ LikeRow.post-id stored
+     | username ≟ₛ LikeRow.username stored
+... | yes _ | yes _ = just stored
+... | _ | _ = lookup-like pid username rest
+
+lookup-like-here :
+  (row : LikeRow) (rest : List LikeRow) →
+  lookup-like (LikeRow.post-id row) (LikeRow.username row)
+    (row ∷ rest) ≡ just row
+lookup-like-here row rest
+  with LikeRow.post-id row ≟ₚ LikeRow.post-id row
+     | LikeRow.username row ≟ₛ LikeRow.username row
+... | yes _ | yes _ = refl
+... | yes _ | no neq = ⊥-elim (neq refl)
+... | no neq | _ = ⊥-elim (neq refl)
+
+insert-like : LikeRow → Database → Maybe Database
+insert-like row database
+  with lookup-post (LikeRow.post-id row) (Database.post-rows database)
+... | nothing = nothing
+... | just _ with any-like-duplicate row (Database.like-rows database)
+...   | true = nothing
+...   | false with any-like-position row (Database.like-rows database)
+...     | true = nothing
+...     | false =
+  just (mk-db (Database.account-rows database)
+              (Database.session-rows database)
+              (Database.post-rows database)
+              (Database.reply-rows database)
+              (row ∷ Database.like-rows database))
+
+insert-like-success-rows :
+  (row : LikeRow) (database : Database) {database' : Database} →
+  insert-like row database ≡ just database' →
+  Database.like-rows database'
+    ≡ row ∷ Database.like-rows database
+insert-like-success-rows row database {database'} eq
+  with lookup-post (LikeRow.post-id row) (Database.post-rows database)
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just _ with any-like-duplicate row (Database.like-rows database)
+...   | true = ⊥-elim (nothing≢just eq)
+...   | false with any-like-position row (Database.like-rows database)
+...     | true = ⊥-elim (nothing≢just eq)
+...     | false =
+  sym (cong Database.like-rows (just-injective eq))
+
+insert-like-rejected-by-duplicate :
+  (row : LikeRow) (database : Database) →
+  any-like-duplicate row (Database.like-rows database) ≡ true →
+  insert-like row database ≡ nothing
+insert-like-rejected-by-duplicate row database dup
+  with lookup-post (LikeRow.post-id row) (Database.post-rows database)
+... | nothing = refl
+... | just _ with any-like-duplicate row (Database.like-rows database) | dup
+...   | true | _ = refl
+...   | false | ()
+
+insert-like-rejected-by-position :
+  (row : LikeRow) (database : Database) →
+  any-like-position row (Database.like-rows database) ≡ true →
+  insert-like row database ≡ nothing
+insert-like-rejected-by-position row database pos
+  with lookup-post (LikeRow.post-id row) (Database.post-rows database)
+... | nothing = refl
+... | just _ with any-like-duplicate row (Database.like-rows database)
+...   | true = refl
+...   | false with any-like-position row (Database.like-rows database) | pos
+...     | true | _ = refl
+...     | false | ()
+
+-- `likes_require_existing_posts_and_allow_unknown_users` and
+-- `prop_like_missing_post_rejected`.
+insert-like-missing-post-rejected :
+  (row : LikeRow) (database : Database) →
+  lookup-post (LikeRow.post-id row) (Database.post-rows database)
+    ≡ nothing →
+  insert-like row database ≡ nothing
+insert-like-missing-post-rejected row database missing
+  with lookup-post (LikeRow.post-id row) (Database.post-rows database)
+... | nothing = refl
+... | just _ = ⊥-elim (nothing≢just (sym missing))
+
+-- `duplicate_likes_and_positions_are_rejected`.
+insert-like-duplicate-pair-rejected :
+  (row1 row2 : LikeRow) (database : Database) {database' : Database} →
+  insert-like row1 database ≡ just database' →
+  LikeRow.post-id row2 ≡ LikeRow.post-id row1 →
+  LikeRow.username row2 ≡ LikeRow.username row1 →
+  insert-like row2 database' ≡ nothing
+insert-like-duplicate-pair-rejected row1 row2 database {database'} eq
+  peq ueq =
+  insert-like-rejected-by-duplicate row2 database'
+    (subst (λ rows → any-like-duplicate row2 rows ≡ true)
+      (sym (insert-like-success-rows row1 database eq))
+      (any-like-duplicate-head row2 row1
+        (Database.like-rows database)
+        (like-same-user-eq row2 row1 peq ueq)))
+
+-- `duplicate_likes_and_positions_are_rejected` and
+-- `prop_duplicate_like_position_rejected`.
+insert-like-duplicate-position-rejected :
+  (row1 row2 : LikeRow) (database : Database) {database' : Database} →
+  insert-like row1 database ≡ just database' →
+  LikeRow.post-id row2 ≡ LikeRow.post-id row1 →
+  LikeRow.position row2 ≡ LikeRow.position row1 →
+  insert-like row2 database' ≡ nothing
+insert-like-duplicate-position-rejected row1 row2 database {database'} eq
+  peq posq =
+  insert-like-rejected-by-position row2 database'
+    (subst (λ rows → any-like-position row2 rows ≡ true)
+      (sym (insert-like-success-rows row1 database eq))
+      (any-like-position-head row2 row1
+        (Database.like-rows database)
+        (like-same-position-eq row2 row1 peq posq)))
+
+-- `prop_duplicate_like_rejected`.
+insert-like-twice-rejected :
+  (row : LikeRow) (database : Database) {database' : Database} →
+  insert-like row database ≡ just database' →
+  insert-like row database' ≡ nothing
+insert-like-twice-rejected row database {database'} eq =
+  insert-like-duplicate-pair-rejected row row database eq refl refl
+
+-- `prop_like_database_roundtrip` and `like_rows_round_trip_in_position_order`.
+like-database-roundtrip :
+  (pid : PostId) (post : Post) (username : String) (position : ℕ) →
+  Σ Database (λ database →
+    insert-like (like-row pid username position)
+      (mk-db [] [] ((pid , post-to-row pid post) ∷ []) [] [])
+      ≡ just database
+    × lookup-like pid username (Database.like-rows database)
+        ≡ just (like-row pid username position)
+    × LikeRow.post-id (like-row pid username position) ≡ pid
+    × LikeRow.username (like-row pid username position) ≡ username
+    × LikeRow.position (like-row pid username position) ≡ position)
+like-database-roundtrip pid p username position =
+  (database , (inserted , (selected , fields)))
+  where
+    pRow : PostRow
+    pRow = post-to-row pid p
+    lRow : LikeRow
+    lRow = like-row pid username position
+    seeded : Database
+    seeded = mk-db [] [] ((pid , pRow) ∷ []) [] []
+    database : Database
+    database = mk-db [] [] ((pid , pRow) ∷ []) [] (lRow ∷ [])
+    inserted :
+      insert-like lRow seeded ≡ just database
+    inserted rewrite lookup-post-here pid pRow [] = refl
+    selected :
+      lookup-like pid username (Database.like-rows database)
+        ≡ just lRow
+    selected = lookup-like-here lRow []
+    fields :
+      LikeRow.post-id lRow ≡ pid
+      × LikeRow.username lRow ≡ username
+      × LikeRow.position lRow ≡ position
+    fields = like-row-roundtrip pid username position
+
+-- `prop_unknown_liker_allowed`: like insertion never consults accounts, so
+-- any username is accepted.
+insert-like-unknown-user-allowed :
+  (pid : PostId) (post : Post) (username : String) (position : ℕ) →
+  Σ Database (λ database →
+    insert-like (like-row pid username position)
+      (mk-db [] [] ((pid , post-to-row pid post) ∷ []) [] [])
+      ≡ just database
+    × lookup-like pid username (Database.like-rows database)
+        ≡ just (like-row pid username position))
+insert-like-unknown-user-allowed pid p username position =
+  (database , (inserted , selected))
+  where
+    pRow : PostRow
+    pRow = post-to-row pid p
+    lRow : LikeRow
+    lRow = like-row pid username position
+    seeded : Database
+    seeded = mk-db [] [] ((pid , pRow) ∷ []) [] []
+    database : Database
+    database = mk-db [] [] ((pid , pRow) ∷ []) [] (lRow ∷ [])
+    inserted :
+      insert-like lRow seeded ≡ just database
+    inserted rewrite lookup-post-here pid pRow [] = refl
+    selected :
+      lookup-like pid username (Database.like-rows database)
+        ≡ just lRow
+    selected = lookup-like-here lRow []
+
+insert-likes : List LikeRow → Database → Maybe Database
+insert-likes [] database = just database
+insert-likes (row ∷ rows) database
+  with insert-like row database
+... | nothing = nothing
+... | just database1 = insert-likes rows database1
+
+insert-likes-rows :
+  (rows : List LikeRow) (database : Database) {database' : Database} →
+  insert-likes rows database ≡ just database' →
+  Database.like-rows database'
+    ≡ reverse rows ++ Database.like-rows database
+insert-likes-rows [] database {database'} eq =
+  cong Database.like-rows (sym (just-injective eq))
+insert-likes-rows (row ∷ rows) database {database'} eq
+  with insert-like row database in eq-first
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just database1 =
+  trans
+    (trans
+      (insert-likes-rows rows database1 eq)
+      (cong (λ ls → reverse rows ++ ls)
+        (insert-like-success-rows row database eq-first)))
+    (sym (++-assoc (reverse rows) (row ∷ []) (Database.like-rows database)))
+
+-- `prop_like_order_preserved`: analogous to `reply-order-preserved`; all
+-- inserted like rows belong to one post, so the filtered query sees the table.
+like-order-preserved :
+  (rows : List LikeRow) (database : Database) {database' : Database} →
+  SortedBy LikeRow.position rows →
+  Database.like-rows database ≡ [] →
+  insert-likes (reverse rows) database ≡ just database' →
+  sort-by LikeRow.position (Database.like-rows database') ≡ rows
+like-order-preserved rows database {database'} sorted empty-rows inserted =
+  trans
+    (cong (sort-by LikeRow.position) rows-eq)
+    (sort-sorted LikeRow.position rows sorted)
+  where
+    rows-eq : Database.like-rows database' ≡ rows
+    rows-eq =
+      trans
+        (insert-likes-rows (reverse rows) database inserted)
+        (trans
+          (cong (λ ls → reverse (reverse rows) ++ ls) empty-rows)
+          (trans
+            (++-right-id (reverse (reverse rows)))
+            (reverse-involutive rows)))
+
+-- `loader_rejects_orphan_rows`: the loader refuses stored reply and like rows
+-- whose referenced posts are absent.
+replies-reference-posts : List (PostId × PostRow) → List ReplyRow → Bool
+replies-reference-posts posts [] = true
+replies-reference-posts posts (row ∷ rows)
+  with lookup-post (ReplyRow.parent-id row) posts
+     | lookup-post (ReplyRow.child-id row) posts
+... | just _ | just _ = replies-reference-posts posts rows
+... | _ | _ = false
+
+likes-reference-posts : List (PostId × PostRow) → List LikeRow → Bool
+likes-reference-posts posts [] = true
+likes-reference-posts posts (row ∷ rows)
+  with lookup-post (LikeRow.post-id row) posts
+... | just _ = likes-reference-posts posts rows
+... | nothing = false
+
+bool-and : Bool → Bool → Bool
+bool-and true b = b
+bool-and false _ = false
+
+loadable : Database → Bool
+loadable database =
+  bool-and (replies-reference-posts (Database.post-rows database)
+              (Database.reply-rows database))
+           (likes-reference-posts (Database.post-rows database)
+              (Database.like-rows database))
+
+reply-missing-parent-not-loadable :
+  (posts : List (PostId × PostRow)) (row : ReplyRow) →
+  lookup-post (ReplyRow.parent-id row) posts ≡ nothing →
+  replies-reference-posts posts (row ∷ []) ≡ false
+reply-missing-parent-not-loadable posts row eq
+  with lookup-post (ReplyRow.parent-id row) posts
+     | lookup-post (ReplyRow.child-id row) posts
+... | nothing | nothing = refl
+... | nothing | just _ = refl
+... | just _ | _ = ⊥-elim (nothing≢just (sym eq))
+
+reply-missing-child-not-loadable :
+  (posts : List (PostId × PostRow)) (row : ReplyRow) →
+  lookup-post (ReplyRow.child-id row) posts ≡ nothing →
+  replies-reference-posts posts (row ∷ []) ≡ false
+reply-missing-child-not-loadable posts row eq
+  with lookup-post (ReplyRow.parent-id row) posts
+     | lookup-post (ReplyRow.child-id row) posts
+... | nothing | nothing = refl
+... | just _ | nothing = refl
+... | _ | just _ = ⊥-elim (nothing≢just (sym eq))
+
+like-missing-post-not-loadable :
+  (posts : List (PostId × PostRow)) (row : LikeRow) →
+  lookup-post (LikeRow.post-id row) posts ≡ nothing →
+  likes-reference-posts posts (row ∷ []) ≡ false
+like-missing-post-not-loadable posts row eq
+  with lookup-post (LikeRow.post-id row) posts | eq
+... | nothing | _ = refl
+... | just _ | ()
+
+-- `loader_rejects_orphan_rows`.
+load-rejects-orphan-reply-row :
+  (accounts : List (String × AccountRow))
+  (sessions : List (SessionId × SessionRow))
+  (posts : List (PostId × PostRow))
+  (row : ReplyRow)
+  (likes : List LikeRow) →
+  lookup-post (ReplyRow.parent-id row) posts ≡ nothing →
+  loadable (mk-db accounts sessions posts (row ∷ []) likes) ≡ false
+load-rejects-orphan-reply-row accounts sessions posts row likes eq
+  with replies-reference-posts posts (row ∷ [])
+     | reply-missing-parent-not-loadable posts row eq
+... | false | _ = refl
+... | true | ()
+
+load-rejects-orphan-reply-child-row :
+  (accounts : List (String × AccountRow))
+  (sessions : List (SessionId × SessionRow))
+  (posts : List (PostId × PostRow))
+  (row : ReplyRow)
+  (likes : List LikeRow) →
+  lookup-post (ReplyRow.child-id row) posts ≡ nothing →
+  loadable (mk-db accounts sessions posts (row ∷ []) likes) ≡ false
+load-rejects-orphan-reply-child-row accounts sessions posts row likes eq
+  with replies-reference-posts posts (row ∷ [])
+     | reply-missing-child-not-loadable posts row eq
+... | false | _ = refl
+... | true | ()
+
+load-rejects-orphan-like-row :
+  (accounts : List (String × AccountRow))
+  (sessions : List (SessionId × SessionRow))
+  (posts : List (PostId × PostRow))
+  (row : LikeRow) →
+  lookup-post (LikeRow.post-id row) posts ≡ nothing →
+  loadable (mk-db accounts sessions posts [] (row ∷ [])) ≡ false
+load-rejects-orphan-like-row accounts sessions posts row eq
+  with likes-reference-posts posts (row ∷ [])
+     | like-missing-post-not-loadable posts row eq
+... | false | _ = refl
+... | true | ()
+
+--------------------------------------------------------------------------------
+--                         POST DELETION RESTRICTIONS                          --
+--------------------------------------------------------------------------------
+
+post-referenced-by-reply : PostId → ReplyRow → Bool
+post-referenced-by-reply pid row
+  with ReplyRow.parent-id row ≟ₚ pid | ReplyRow.child-id row ≟ₚ pid
+... | yes _ | _     = true
+... | _     | yes _ = true
+... | no _  | no _  = false
+
+any-reply-references-post : PostId → List ReplyRow → Bool
+any-reply-references-post pid [] = false
+any-reply-references-post pid (row ∷ rest)
+  with post-referenced-by-reply pid row
+... | true  = true
+... | false = any-reply-references-post pid rest
+
+post-referenced-by-like : PostId → LikeRow → Bool
+post-referenced-by-like pid row
+  with LikeRow.post-id row ≟ₚ pid
+... | yes _ = true
+... | no _  = false
+
+any-like-references-post : PostId → List LikeRow → Bool
+any-like-references-post pid [] = false
+any-like-references-post pid (row ∷ rest)
+  with post-referenced-by-like pid row
+... | true  = true
+... | false = any-like-references-post pid rest
+
+remove-post : PostId → List (PostId × PostRow) → List (PostId × PostRow)
+remove-post pid [] = []
+remove-post pid ((stored , row) ∷ rest)
+  with pid ≟ₚ stored
+... | yes _ = remove-post pid rest
+... | no _  = (stored , row) ∷ remove-post pid rest
+
+-- `deleting_post_referenced_by_reply_is_blocked`,
+-- `deleting_post_referenced_by_like_is_blocked`.
+delete-stored-post : PostId → Database → Maybe Database
+delete-stored-post pid database
+  with any-reply-references-post pid (Database.reply-rows database)
+... | true  = nothing
+... | false with any-like-references-post pid (Database.like-rows database)
+...   | true  = nothing
+...   | false =
+  just (mk-db (Database.account-rows database)
+              (Database.session-rows database)
+              (remove-post pid (Database.post-rows database))
+              (Database.reply-rows database)
+              (Database.like-rows database))
+
+any-reply-references-head :
+  (pid : PostId) (row : ReplyRow) (rest : List ReplyRow) →
+  post-referenced-by-reply pid row ≡ true →
+  any-reply-references-post pid (row ∷ rest) ≡ true
+any-reply-references-head pid row rest eq
+  with post-referenced-by-reply pid row | eq
+... | true | _ = refl
+... | false | ()
+
+any-like-references-head :
+  (pid : PostId) (row : LikeRow) (rest : List LikeRow) →
+  post-referenced-by-like pid row ≡ true →
+  any-like-references-post pid (row ∷ rest) ≡ true
+any-like-references-head pid row rest eq
+  with post-referenced-by-like pid row | eq
+... | true | _ = refl
+... | false | ()
+
+reply-references-parent :
+  (row : ReplyRow) →
+  post-referenced-by-reply (ReplyRow.parent-id row) row ≡ true
+reply-references-parent row
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.parent-id row
+     | ReplyRow.child-id row ≟ₚ ReplyRow.parent-id row
+... | yes _ | _ = refl
+... | no neq | _ = ⊥-elim (neq refl)
+
+reply-references-child :
+  (row : ReplyRow) →
+  post-referenced-by-reply (ReplyRow.child-id row) row ≡ true
+reply-references-child row
+  with ReplyRow.parent-id row ≟ₚ ReplyRow.child-id row
+     | ReplyRow.child-id row ≟ₚ ReplyRow.child-id row
+... | yes _ | _ = refl
+... | no _ | yes _ = refl
+... | no _ | no neq = ⊥-elim (neq refl)
+
+like-references-post :
+  (row : LikeRow) →
+  post-referenced-by-like (LikeRow.post-id row) row ≡ true
+like-references-post row
+  with LikeRow.post-id row ≟ₚ LikeRow.post-id row
+... | yes _ = refl
+... | no neq = ⊥-elim (neq refl)
+
+delete-post-when-referenced-by-reply :
+  (pid : PostId) (database : Database) →
+  any-reply-references-post pid (Database.reply-rows database) ≡ true →
+  delete-stored-post pid database ≡ nothing
+delete-post-when-referenced-by-reply pid database eq
+  with any-reply-references-post pid (Database.reply-rows database)
+... | true = refl
+... | false = ⊥-elim (false≢true eq)
+
+delete-post-when-referenced-by-like :
+  (pid : PostId) (database : Database) →
+  any-like-references-post pid (Database.like-rows database) ≡ true →
+  delete-stored-post pid database ≡ nothing
+delete-post-when-referenced-by-like pid database eq
+  with any-reply-references-post pid (Database.reply-rows database)
+... | true = refl
+... | false with any-like-references-post pid (Database.like-rows database)
+                 | eq
+...   | true | _ = refl
+...   | false | ()
+
+-- `delete_post_referenced_by_reply_is_blocked`,
+-- `prop_delete_post_referenced_by_reply_rejected`, and both parent/child cases.
+delete-post-blocked-by-inserted-reply-parent :
+  (row : ReplyRow) (database : Database) {database' : Database} →
+  insert-reply row database ≡ just database' →
+  delete-stored-post (ReplyRow.parent-id row) database' ≡ nothing
+delete-post-blocked-by-inserted-reply-parent row database {database'} eq =
+  delete-post-when-referenced-by-reply (ReplyRow.parent-id row) database'
+    (subst (λ rows → any-reply-references-post (ReplyRow.parent-id row) rows
+                ≡ true)
+      (sym (insert-reply-success-rows row database eq))
+      (any-reply-references-head (ReplyRow.parent-id row) row
+        (Database.reply-rows database)
+        (reply-references-parent row)))
+
+delete-post-blocked-by-inserted-reply-child :
+  (row : ReplyRow) (database : Database) {database' : Database} →
+  insert-reply row database ≡ just database' →
+  delete-stored-post (ReplyRow.child-id row) database' ≡ nothing
+delete-post-blocked-by-inserted-reply-child row database {database'} eq =
+  delete-post-when-referenced-by-reply (ReplyRow.child-id row) database'
+    (subst (λ rows → any-reply-references-post (ReplyRow.child-id row) rows
+                ≡ true)
+      (sym (insert-reply-success-rows row database eq))
+      (any-reply-references-head (ReplyRow.child-id row) row
+        (Database.reply-rows database)
+        (reply-references-child row)))
+
+-- `deleting_post_referenced_by_like_is_blocked` and
+-- `prop_delete_post_referenced_by_like_rejected`.
+delete-post-blocked-by-inserted-like :
+  (row : LikeRow) (database : Database) {database' : Database} →
+  insert-like row database ≡ just database' →
+  delete-stored-post (LikeRow.post-id row) database' ≡ nothing
+delete-post-blocked-by-inserted-like row database {database'} eq =
+  delete-post-when-referenced-by-like (LikeRow.post-id row) database'
+    (subst (λ rows → any-like-references-post (LikeRow.post-id row) rows
+                ≡ true)
+      (sym (insert-like-success-rows row database eq))
+      (any-like-references-head (LikeRow.post-id row) row
+        (Database.like-rows database)
+        (like-references-post row)))

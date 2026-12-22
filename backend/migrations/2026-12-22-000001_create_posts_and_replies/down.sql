@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS replies_child_idx;
+DROP TABLE IF EXISTS likes;
+DROP TABLE IF EXISTS replies;
+DROP TABLE IF EXISTS posts;
