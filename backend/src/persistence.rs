@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use diesel::QueryableByName;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::result::Error as DieselError;
+use diesel::sql_types::{BigInt, Text};
 use diesel::sqlite::SqliteConnection;
 
 use crate::domain::{
 	Account, Post, PostId, PostStatus, SessionId, SessionStatus, Visibility, World,
 	WorldInvariantError,
 };
-use crate::schema::{accounts, follows, likes, posts, replies, sessions};
+use crate::schema::{accounts, follows, likes, posts, replies, sessions, timeline_order};
 
 pub const MIGRATION_UP_SQL: &str =
 	include_str!("../migrations/2026-12-22-000000_create_accounts_and_sessions/up.sql");
@@ -24,6 +26,45 @@ pub const FOLLOWS_MIGRATION_UP_SQL: &str =
 	include_str!("../migrations/2026-12-22-000002_create_follows/up.sql");
 pub const FOLLOWS_MIGRATION_DOWN_SQL: &str =
 	include_str!("../migrations/2026-12-22-000002_create_follows/down.sql");
+pub const TIMELINE_ORDER_MIGRATION_UP_SQL: &str =
+	include_str!("../migrations/2026-12-22-000003_define_timeline_ordering/up.sql");
+pub const TIMELINE_ORDER_MIGRATION_DOWN_SQL: &str =
+	include_str!("../migrations/2026-12-22-000003_define_timeline_ordering/down.sql");
+
+pub const PUBLIC_TIMELINE_SQL: &str = "\
+SELECT timeline_order.post_id AS post_id
+FROM posts
+JOIN timeline_order ON timeline_order.post_id = posts.post_id
+WHERE posts.status = 'live' AND posts.visibility = 'everyone'
+ORDER BY timeline_order.rank DESC
+LIMIT ?";
+
+pub const PRIVATE_TIMELINE_SQL: &str = "\
+SELECT timeline_order.post_id AS post_id
+FROM posts
+JOIN timeline_order ON timeline_order.post_id = posts.post_id
+WHERE posts.status = 'live'
+  AND (
+    posts.visibility = 'everyone'
+    OR EXISTS (
+      SELECT 1
+      FROM follows
+      WHERE follows.follower = ?
+        AND follows.followee = posts.author
+    )
+  )
+ORDER BY timeline_order.rank DESC
+LIMIT ?";
+
+pub const PERSONAL_TIMELINE_SQL: &str = "\
+SELECT timeline_order.post_id AS post_id
+FROM follows
+JOIN posts ON posts.author = follows.followee
+JOIN timeline_order ON timeline_order.post_id = posts.post_id
+WHERE follows.follower = ?
+  AND posts.status = 'live'
+ORDER BY timeline_order.rank DESC
+LIMIT ?";
 
 impl Visibility {
 	pub const fn as_db_str(self) -> &'static str {
@@ -397,6 +438,75 @@ impl<'a> NewFollow<'a> {
 	}
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Queryable, Selectable)]
+#[diesel(table_name = timeline_order)]
+pub struct TimelineOrderRow {
+	pub post_id: String,
+	pub rank: i64,
+}
+
+impl TimelineOrderRow {
+	pub fn new(post_id: &PostId, rank: i64) -> Self {
+		Self {
+			post_id: post_id.as_str().to_owned(),
+			rank,
+		}
+	}
+
+	pub fn into_post_id(self) -> PostId {
+		PostId::new(self.post_id)
+	}
+}
+
+#[derive(Clone, Debug, Insertable)]
+#[diesel(table_name = timeline_order)]
+pub struct NewTimelineOrder<'a> {
+	pub post_id: &'a str,
+	pub rank: i64,
+}
+
+impl<'a> NewTimelineOrder<'a> {
+	pub fn new(post_id: &'a str, rank: i64) -> Self {
+		Self { post_id, rank }
+	}
+
+	pub fn from_row(row: &'a TimelineOrderRow) -> Self {
+		Self {
+			post_id: &row.post_id,
+			rank: row.rank,
+		}
+	}
+}
+
+#[derive(QueryableByName)]
+struct TimelinePostIdRow {
+	#[diesel(sql_type = Text)]
+	post_id: String,
+}
+
+#[derive(Debug)]
+pub enum TimelineWriteError {
+	Database(DieselError),
+	RankOverflow,
+}
+
+impl fmt::Display for TimelineWriteError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Database(error) => write!(f, "database error: {error}"),
+			Self::RankOverflow => write!(f, "timeline rank exhausted i64"),
+		}
+	}
+}
+
+impl std::error::Error for TimelineWriteError {}
+
+impl From<DieselError> for TimelineWriteError {
+	fn from(error: DieselError) -> Self {
+		Self::Database(error)
+	}
+}
+
 #[derive(Debug)]
 pub enum LoadError {
 	Database(DieselError),
@@ -405,6 +515,7 @@ pub enum LoadError {
 	InvalidPostStatus { post_id: String, value: String },
 	OrphanReply { parent_id: String, child_id: String },
 	OrphanLike { post_id: String, username: String },
+	OrphanTimeline { post_id: String },
 	Invariant(WorldInvariantError),
 }
 
@@ -435,6 +546,9 @@ impl fmt::Display for LoadError {
 					f,
 					"like by {username:?} references missing post {post_id:?}"
 				)
+			}
+			Self::OrphanTimeline { post_id } => {
+				write!(f, "timeline order references missing post {post_id:?}")
 			}
 			Self::Invariant(error) => write!(f, "world invariant violation: {error:?}"),
 		}
@@ -470,7 +584,8 @@ pub fn configure_connection(connection: &mut SqliteConnection) -> QueryResult<()
 pub fn apply_migration(connection: &mut SqliteConnection) -> QueryResult<()> {
 	connection.batch_execute(MIGRATION_UP_SQL)?;
 	connection.batch_execute(POSTS_MIGRATION_UP_SQL)?;
-	connection.batch_execute(FOLLOWS_MIGRATION_UP_SQL)
+	connection.batch_execute(FOLLOWS_MIGRATION_UP_SQL)?;
+	connection.batch_execute(TIMELINE_ORDER_MIGRATION_UP_SQL)
 }
 
 pub fn load_accounts(
@@ -630,24 +745,115 @@ pub fn load_posts(connection: &mut SqliteConnection) -> Result<BTreeMap<PostId, 
 	Ok(loaded)
 }
 
+pub fn load_timeline_order(connection: &mut SqliteConnection) -> Result<Vec<PostId>, LoadError> {
+	let rows = timeline_order::table
+		.order(timeline_order::rank.desc())
+		.select(TimelineOrderRow::as_select())
+		.load::<TimelineOrderRow>(connection)?;
+	Ok(rows
+		.into_iter()
+		.map(TimelineOrderRow::into_post_id)
+		.collect())
+}
+
 pub fn load_world(connection: &mut SqliteConnection) -> Result<World, LoadError> {
 	connection.transaction(|connection| {
 		let accounts = load_accounts(connection)?;
 		let sessions = load_sessions(connection)?;
 		let posts = load_posts(connection)?;
 		let follows = load_follows(connection)?;
+		let timeline = load_timeline_order(connection)?;
+		for post_id in &timeline {
+			if !posts.contains_key(post_id) {
+				return Err(LoadError::OrphanTimeline {
+					post_id: post_id.as_str().to_owned(),
+				});
+			}
+		}
 		Ok(World::try_new(
-			accounts,
-			sessions,
-			posts,
-			follows,
-			Vec::new(),
+			accounts, sessions, posts, follows, timeline,
 		)?)
 	})
 }
 
+pub fn allocate_timeline_rank(
+	connection: &mut SqliteConnection,
+) -> Result<i64, TimelineWriteError> {
+	let max_rank: Option<i64> = timeline_order::table
+		.select(diesel::dsl::max(timeline_order::rank))
+		.first(connection)?;
+	max_rank
+		.unwrap_or(0)
+		.checked_add(1)
+		.ok_or(TimelineWriteError::RankOverflow)
+}
+
+pub fn insert_post_with_timeline(
+	connection: &mut SqliteConnection,
+	post_id: &PostId,
+	post: &Post,
+) -> Result<i64, TimelineWriteError> {
+	connection.transaction::<i64, TimelineWriteError, _>(|connection| {
+		let new_post = NewPost::from_post(post_id, post);
+		diesel::insert_into(posts::table)
+			.values(&new_post)
+			.execute(connection)?;
+		let rank = allocate_timeline_rank(connection)?;
+		let new_entry = NewTimelineOrder::new(post_id.as_str(), rank);
+		diesel::insert_into(timeline_order::table)
+			.values(&new_entry)
+			.execute(connection)?;
+		Ok(rank)
+	})
+}
+
+pub fn read_public_timeline(
+	connection: &mut SqliteConnection,
+	limit: i64,
+) -> QueryResult<Vec<PostId>> {
+	let rows = diesel::sql_query(PUBLIC_TIMELINE_SQL)
+		.bind::<BigInt, _>(limit)
+		.load::<TimelinePostIdRow>(connection)?;
+	Ok(rows
+		.into_iter()
+		.map(|row| PostId::new(row.post_id))
+		.collect())
+}
+
+pub fn read_private_timeline(
+	connection: &mut SqliteConnection,
+	viewer: &str,
+	limit: i64,
+) -> QueryResult<Vec<PostId>> {
+	let rows = diesel::sql_query(PRIVATE_TIMELINE_SQL)
+		.bind::<Text, _>(viewer)
+		.bind::<BigInt, _>(limit)
+		.load::<TimelinePostIdRow>(connection)?;
+	Ok(rows
+		.into_iter()
+		.map(|row| PostId::new(row.post_id))
+		.collect())
+}
+
+pub fn read_personal_timeline(
+	connection: &mut SqliteConnection,
+	viewer: &str,
+	limit: i64,
+) -> QueryResult<Vec<PostId>> {
+	let rows = diesel::sql_query(PERSONAL_TIMELINE_SQL)
+		.bind::<Text, _>(viewer)
+		.bind::<BigInt, _>(limit)
+		.load::<TimelinePostIdRow>(connection)?;
+	Ok(rows
+		.into_iter()
+		.map(|row| PostId::new(row.post_id))
+		.collect())
+}
+
 #[cfg(test)]
 mod tests {
+	use diesel::QueryableByName;
+	use diesel::sql_types::{BigInt, Integer, Nullable, Text};
 	use quickcheck::{Arbitrary, Gen};
 	use quickcheck_macros::quickcheck;
 
@@ -2436,5 +2642,1080 @@ mod tests {
 			&& existing_follow_loaded
 			&& world.follows(&raw.follower, &raw.followee)
 			&& world.follows(&existing.0, &existing.1)
+	}
+
+	#[derive(QueryableByName)]
+	struct TimelineOrderResult {
+		#[diesel(sql_type = Text)]
+		post_id: String,
+		#[diesel(sql_type = BigInt)]
+		rank: i64,
+	}
+
+	#[derive(QueryableByName)]
+	struct SingleTextResult {
+		#[diesel(sql_type = Text)]
+		value: String,
+	}
+
+	#[derive(QueryableByName)]
+	struct IndexSqlResult {
+		#[diesel(sql_type = Text)]
+		name: String,
+		#[diesel(sql_type = Nullable<Text>)]
+		sql: Option<String>,
+	}
+
+	#[derive(QueryableByName)]
+	struct IndexInfoResult {
+		#[diesel(sql_type = Integer)]
+		seqno: i32,
+		#[diesel(sql_type = Nullable<Text>)]
+		name: Option<String>,
+	}
+
+	#[derive(QueryableByName)]
+	struct QueryPlanResult {
+		#[diesel(sql_type = Text)]
+		detail: String,
+	}
+
+	fn explain_plan(
+		connection: &mut SqliteConnection,
+		sql: &str,
+		viewer: Option<&str>,
+		limit: Option<i64>,
+	) -> Vec<String> {
+		let explain = format!("EXPLAIN QUERY PLAN {sql}");
+		let rows: Vec<QueryPlanResult> = match (viewer, limit) {
+			(None, None) => diesel::sql_query(&explain)
+				.load(connection)
+				.expect("query plan selects"),
+			(None, Some(limit)) => diesel::sql_query(&explain)
+				.bind::<BigInt, _>(limit)
+				.load(connection)
+				.expect("query plan selects"),
+			(Some(viewer), None) => diesel::sql_query(&explain)
+				.bind::<Text, _>(viewer)
+				.load(connection)
+				.expect("query plan selects"),
+			(Some(viewer), Some(limit)) => diesel::sql_query(&explain)
+				.bind::<Text, _>(viewer)
+				.bind::<BigInt, _>(limit)
+				.load(connection)
+				.expect("query plan selects"),
+		};
+		rows.into_iter().map(|row| row.detail).collect()
+	}
+
+	fn insert_timeline_entry(
+		connection: &mut SqliteConnection,
+		post_id: &str,
+		rank: i64,
+	) -> QueryResult<usize> {
+		diesel::sql_query("INSERT INTO timeline_order (post_id, rank) VALUES (?, ?)")
+			.bind::<Text, _>(post_id)
+			.bind::<BigInt, _>(rank)
+			.execute(connection)
+	}
+
+	fn select_timeline_entries(connection: &mut SqliteConnection) -> Vec<(String, i64)> {
+		diesel::sql_query("SELECT post_id, rank FROM timeline_order ORDER BY rank DESC")
+			.load::<TimelineOrderResult>(connection)
+			.expect("timeline order selects")
+			.into_iter()
+			.map(|row| (row.post_id, row.rank))
+			.collect()
+	}
+
+	fn select_timeline_rank(connection: &mut SqliteConnection, post_id: &str) -> Option<i64> {
+		select_timeline_entries(connection)
+			.into_iter()
+			.find(|(stored, _)| stored == post_id)
+			.map(|(_, rank)| rank)
+	}
+
+	fn update_post_status(
+		connection: &mut SqliteConnection,
+		post_id: &str,
+		status: &str,
+	) -> QueryResult<usize> {
+		diesel::sql_query("UPDATE posts SET status = ? WHERE post_id = ?")
+			.bind::<Text, _>(status)
+			.bind::<Text, _>(post_id)
+			.execute(connection)
+	}
+
+	fn select_live_timeline(connection: &mut SqliteConnection) -> Vec<String> {
+		diesel::sql_query(
+			"SELECT timeline_order.post_id AS value
+			 FROM timeline_order
+			 JOIN posts ON posts.post_id = timeline_order.post_id
+			 WHERE posts.status = 'live'
+			 ORDER BY timeline_order.rank DESC",
+		)
+		.load::<SingleTextResult>(connection)
+		.expect("live timeline selects")
+		.into_iter()
+		.map(|row| row.value)
+		.collect()
+	}
+
+	fn post_index_sqls(connection: &mut SqliteConnection) -> Vec<(String, String)> {
+		diesel::sql_query(
+			"SELECT name, sql FROM sqlite_master
+			 WHERE type = 'index' AND tbl_name = 'posts'",
+		)
+		.load::<IndexSqlResult>(connection)
+		.expect("post indexes select")
+		.into_iter()
+		.filter_map(|row| row.sql.map(|sql| (row.name, sql)))
+		.collect()
+	}
+
+	fn index_columns(connection: &mut SqliteConnection, index_name: &str) -> Vec<String> {
+		let pragma = format!("PRAGMA index_info('{}')", index_name.replace('\'', "''"));
+		let mut rows: Vec<IndexInfoResult> = diesel::sql_query(pragma)
+			.load(connection)
+			.expect("index info selects");
+		rows.sort_by_key(|row| row.seqno);
+		rows.into_iter().filter_map(|row| row.name).collect()
+	}
+
+	fn normalize_sql(sql: &str) -> String {
+		sql.chars()
+			.filter(|c| !c.is_whitespace() && !matches!(c, '"' | '`' | '[' | ']'))
+			.collect::<String>()
+			.to_ascii_lowercase()
+	}
+
+	fn has_post_index(
+		connection: &mut SqliteConnection,
+		columns: &[&str],
+		predicate: impl Fn(&str) -> bool,
+	) -> bool {
+		let expected: Vec<String> = columns.iter().map(|column| (*column).to_owned()).collect();
+		let indexes = post_index_sqls(connection);
+		indexes.into_iter().any(|(name, sql)| {
+			let normalized = normalize_sql(&sql);
+			index_columns(connection, &name) == expected && predicate(&normalized)
+		})
+	}
+
+	// Matches `legacy-backfill-once-and-deterministic-order`.
+	#[test]
+	fn legacy_posts_are_backfilled_once_in_deterministic_order() {
+		let mut connection = SqliteConnection::establish(":memory:").expect("sqlite connects");
+		connection
+			.batch_execute(MIGRATION_UP_SQL)
+			.expect("accounts up applies");
+		connection
+			.batch_execute(POSTS_MIGRATION_UP_SQL)
+			.expect("posts up applies");
+		connection
+			.batch_execute(FOLLOWS_MIGRATION_UP_SQL)
+			.expect("follows up applies");
+		for post_id in ["p0", "p1", "p2"] {
+			insert_raw_post_row(
+				&mut connection,
+				post_id,
+				"alice",
+				"legacy",
+				"everyone",
+				"live",
+				None,
+			)
+			.expect("legacy post inserts");
+		}
+
+		apply_migration(&mut connection).expect("timeline migration backfills");
+		let mut once = select_timeline_entries(&mut connection);
+		once.reverse();
+		assert_eq!(
+			once,
+			vec![
+				("p0".to_owned(), 1),
+				("p1".to_owned(), 2),
+				("p2".to_owned(), 3),
+			]
+		);
+
+		apply_migration(&mut connection).expect("repeated migration is idempotent");
+		let mut twice = select_timeline_entries(&mut connection);
+		twice.reverse();
+		assert_eq!(twice, once);
+
+		let world = load_world(&mut connection).expect("migrated legacy database loads");
+		assert_eq!(
+			world.newest_first(),
+			&[PostId::new("p2"), PostId::new("p1"), PostId::new("p0")]
+		);
+	}
+
+	fn temp_database_path(label: &str) -> std::path::PathBuf {
+		let unique = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.expect("system clock is after unix epoch")
+			.as_nanos();
+		std::env::temp_dir().join(format!(
+			"formal_twitter_{label}_{}_{unique}.db",
+			std::process::id()
+		))
+	}
+
+	// Matches `timeline-migrate-idempotent`,
+	// `timeline-migrate-marker-preserves-unlisted`,
+	// `timeline-migrate-first-run-rows`, and
+	// `timeline-migrate-first-run-marker`.
+	#[test]
+	fn migration_rerun_after_restart_preserves_unlisted_posts() {
+		let path = temp_database_path("timeline_restart");
+		let database_url = path.to_str().expect("temp path is utf-8");
+		{
+			let mut connection = establish(database_url).expect("file sqlite connects");
+			connection
+				.batch_execute(MIGRATION_UP_SQL)
+				.expect("accounts up applies");
+			connection
+				.batch_execute(POSTS_MIGRATION_UP_SQL)
+				.expect("posts up applies");
+			connection
+				.batch_execute(FOLLOWS_MIGRATION_UP_SQL)
+				.expect("follows up applies");
+			for post_id in ["p0", "p1"] {
+				insert_raw_post_row(
+					&mut connection,
+					post_id,
+					"alice",
+					"legacy",
+					"everyone",
+					"live",
+					None,
+				)
+				.expect("legacy post inserts");
+			}
+			apply_migration(&mut connection).expect("first migration backfills legacy posts");
+			insert_raw_post_row(
+				&mut connection,
+				"p2",
+				"bob",
+				"unlisted",
+				"everyone",
+				"live",
+				None,
+			)
+			.expect("intentionally unlisted post inserts");
+			insert_follow_row(&mut connection, "alice", "alice").expect("restart follow inserts");
+		}
+		{
+			let mut connection = establish(database_url).expect("file sqlite reopens");
+			apply_migration(&mut connection).expect("restart re-applies all migrations");
+			let mut entries = select_timeline_entries(&mut connection);
+			entries.reverse();
+			assert_eq!(entries, vec![("p0".to_owned(), 1), ("p1".to_owned(), 2)]);
+			let world = load_world(&mut connection).expect("reopened database loads");
+			assert_eq!(world.validate(), Ok(()));
+			assert!(world.post_at(&PostId::new("p2")).is_some());
+			let ordered = [PostId::new("p1"), PostId::new("p0")];
+			assert_eq!(world.newest_first(), &ordered);
+			assert_eq!(
+				read_public_timeline(&mut connection, 10).expect("public reads"),
+				ordered
+			);
+			assert_eq!(
+				read_private_timeline(&mut connection, "alice", 10).expect("private reads"),
+				ordered
+			);
+			assert_eq!(
+				read_personal_timeline(&mut connection, "alice", 10).expect("personal reads"),
+				ordered
+			);
+		}
+		let _ = std::fs::remove_file(&path);
+	}
+
+	// Matches `timeline-insert-duplicate-post-rejected`,
+	// `timeline-insert-duplicate-rank-rejected`,
+	// `timeline-insert-missing-post-rejected`, and
+	// `timeline-insert-zero-rank-rejected`.
+	#[test]
+	fn timeline_order_rejects_duplicate_post_rank_and_unknown_post() {
+		let mut connection = setup();
+		for post_id in ["p0", "p1", "p2"] {
+			insert_post_row(&mut connection, &PostId::new(post_id), &base_post("alice"))
+				.expect("post inserts");
+		}
+		insert_timeline_entry(&mut connection, "p0", 1).expect("first timeline entry inserts");
+		assert!(insert_timeline_entry(&mut connection, "p0", 2).is_err());
+		assert!(insert_timeline_entry(&mut connection, "p1", 1).is_err());
+		assert!(insert_timeline_entry(&mut connection, "p1", 0).is_err());
+		assert!(insert_timeline_entry(&mut connection, "missing", 3).is_err());
+		assert_eq!(
+			select_timeline_entries(&mut connection),
+			vec![("p0".to_owned(), 1)]
+		);
+	}
+
+	// Matches `missing-timeline-membership-preserved` and
+	// `missing-timeline-membership-preserved-after-migration`.
+	#[test]
+	fn posts_absent_from_timeline_order_remain_loaded_but_unlisted() {
+		let mut connection = setup();
+		let listed = PostId::new("listed");
+		let unlisted = PostId::new("unlisted");
+		insert_post_row(&mut connection, &listed, &base_post("alice")).expect("listed inserts");
+		insert_post_row(&mut connection, &unlisted, &base_post("bob")).expect("unlisted inserts");
+		insert_timeline_entry(&mut connection, listed.as_str(), 1).expect("listed ordered");
+
+		let world = load_world(&mut connection).expect("database with unlisted post loads");
+		assert_eq!(world.validate(), Ok(()));
+		assert!(world.post_at(&unlisted).is_some());
+		assert_eq!(world.newest_first(), std::slice::from_ref(&listed));
+
+		apply_migration(&mut connection).expect("re-migration is a no-op for unlisted posts");
+		let world = load_world(&mut connection).expect("re-migrated database loads");
+		assert!(world.post_at(&unlisted).is_some());
+		assert_eq!(world.newest_first(), std::slice::from_ref(&listed));
+	}
+
+	// Matches `deleted-posts-remain-ordered` and
+	// `live-timeline-excludes-deleted`.
+	#[test]
+	fn deleted_posts_keep_order_but_live_timeline_excludes_them() {
+		let mut connection = setup();
+		let live = PostId::new("live");
+		let deleted = PostId::new("deleted");
+		let mut deleted_post = base_post("bob");
+		deleted_post.status = PostStatus::Deleted;
+		insert_post_row(&mut connection, &live, &base_post("alice")).expect("live post inserts");
+		insert_post_row(&mut connection, &deleted, &deleted_post).expect("deleted post inserts");
+		insert_timeline_entry(&mut connection, live.as_str(), 1).expect("live ordered");
+		insert_timeline_entry(&mut connection, deleted.as_str(), 2).expect("deleted ordered");
+
+		let world = load_world(&mut connection).expect("deleted posts remain loadable");
+		assert_eq!(world.newest_first(), &[deleted.clone(), live.clone()]);
+		assert_eq!(
+			world.post_at(&deleted).map(|post| post.status),
+			Some(PostStatus::Deleted)
+		);
+		assert_eq!(
+			select_live_timeline(&mut connection),
+			vec!["live".to_owned()]
+		);
+	}
+
+	// Matches `delete-post-blocked-by-timeline-entry`.
+	#[test]
+	fn deleting_post_referenced_by_timeline_order_is_blocked() {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		insert_timeline_entry(&mut connection, post_id.as_str(), 1).expect("timeline inserts");
+		assert!(delete_post(&mut connection, post_id.as_str()).is_err());
+	}
+
+	// Matches `loader-rejects-orphan-timeline-row`.
+	#[test]
+	fn loader_rejects_orphan_timeline_entry() {
+		let mut connection = setup();
+		connection
+			.batch_execute("PRAGMA foreign_keys = OFF;")
+			.expect("pragma toggles");
+		insert_timeline_entry(&mut connection, "missing", 1).expect("orphan timeline row inserts");
+		assert!(load_world(&mut connection).is_err());
+	}
+
+	// Matches `timeline-allocate-rank-greater-than-all`,
+	// `timeline-allocate-rank-prepends`, and
+	// `insert-ordered-post-with-timeline-prepends`.
+	#[test]
+	fn allocating_new_rank_exceeds_all_existing_ranks() {
+		let mut connection = setup();
+		for post_id in ["p0", "p1", "p2"] {
+			insert_post_row(&mut connection, &PostId::new(post_id), &base_post("alice"))
+				.expect("post inserts");
+		}
+		for (post_id, rank) in [("p0", 5), ("p1", 2), ("p2", 9)] {
+			insert_timeline_entry(&mut connection, post_id, rank).expect("timeline entry inserts");
+		}
+		let fresh = PostId::new("fresh");
+		let allocated = insert_post_with_timeline(&mut connection, &fresh, &base_post("alice"))
+			.expect("rank allocates");
+		assert_eq!(allocated, 10);
+		assert!(
+			select_timeline_entries(&mut connection)
+				.iter()
+				.all(|(post_id, rank)| post_id == "fresh" || *rank < allocated)
+		);
+		let world = load_world(&mut connection).expect("database loads");
+		assert_eq!(world.newest_first()[0], fresh);
+		assert!(world.post_at(&fresh).is_some());
+	}
+
+	// Matches `timeline-rank-overflow-leaves-database-unchanged`.
+	#[test]
+	fn rank_overflow_rejects_insert_without_persisting_post() {
+		let mut connection = setup();
+		let existing = PostId::new("existing");
+		insert_post_row(&mut connection, &existing, &base_post("alice"))
+			.expect("existing post inserts");
+		insert_timeline_entry(&mut connection, existing.as_str(), i64::MAX)
+			.expect("max rank entry inserts");
+		let fresh = PostId::new("fresh");
+		let result = insert_post_with_timeline(&mut connection, &fresh, &base_post("alice"));
+		assert!(matches!(result, Err(TimelineWriteError::RankOverflow)));
+		assert!(select_post_row(&mut connection, fresh.as_str()).is_none());
+		let world = load_world(&mut connection).expect("database still loads");
+		assert_eq!(world.newest_first(), &[existing]);
+		assert!(select_post_row(&mut connection, "fresh").is_none());
+	}
+
+	fn insert_timeline_fixture_post(
+		connection: &mut SqliteConnection,
+		post_id: &str,
+		author: &str,
+		visibility: Visibility,
+		status: PostStatus,
+		rank: i64,
+	) {
+		let post = Post {
+			author: author.to_owned(),
+			text: String::new(),
+			visibility,
+			status,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: None,
+		};
+		insert_post_row(connection, &PostId::new(post_id), &post).expect("fixture post inserts");
+		insert_timeline_entry(connection, post_id, rank).expect("fixture timeline entry inserts");
+	}
+
+	// Matches `public-timeline-filters-and-orders`,
+	// `private-timeline-filters-and-orders`, and
+	// `personal-timeline-filters-and-orders`.
+	#[test]
+	fn timeline_reads_filter_status_visibility_follows_and_self_follow() {
+		let mut connection = setup();
+		insert_timeline_fixture_post(
+			&mut connection,
+			"own_everyone",
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Live,
+			7,
+		);
+		insert_timeline_fixture_post(
+			&mut connection,
+			"bob_everyone",
+			"bob",
+			Visibility::Everyone,
+			PostStatus::Live,
+			6,
+		);
+		insert_timeline_fixture_post(
+			&mut connection,
+			"bob_followers",
+			"bob",
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+			5,
+		);
+		insert_timeline_fixture_post(
+			&mut connection,
+			"carol_followers",
+			"carol",
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+			4,
+		);
+		insert_timeline_fixture_post(
+			&mut connection,
+			"alice_followers",
+			"alice",
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+			3,
+		);
+		insert_timeline_fixture_post(
+			&mut connection,
+			"bob_deleted",
+			"bob",
+			Visibility::Everyone,
+			PostStatus::Deleted,
+			2,
+		);
+		insert_timeline_fixture_post(
+			&mut connection,
+			"carol_deleted",
+			"carol",
+			Visibility::FollowersOnly,
+			PostStatus::Deleted,
+			1,
+		);
+		insert_follow_row(&mut connection, "alice", "bob").expect("follow inserts");
+
+		let ids = |values: &[&str]| -> Vec<PostId> {
+			values.iter().map(|value| PostId::new(*value)).collect()
+		};
+		assert_eq!(
+			read_public_timeline(&mut connection, 100).expect("public timeline reads"),
+			ids(&["own_everyone", "bob_everyone"])
+		);
+		assert_eq!(
+			read_private_timeline(&mut connection, "alice", 100).expect("private timeline reads"),
+			ids(&["own_everyone", "bob_everyone", "bob_followers"])
+		);
+		assert_eq!(
+			read_personal_timeline(&mut connection, "alice", 100).expect("personal timeline reads"),
+			ids(&["bob_everyone", "bob_followers"])
+		);
+		assert_eq!(
+			read_public_timeline(&mut connection, 1).expect("limited public timeline reads"),
+			ids(&["own_everyone"])
+		);
+		assert_eq!(
+			read_private_timeline(&mut connection, "alice", 2).expect("limited private reads"),
+			ids(&["own_everyone", "bob_everyone"])
+		);
+		assert_eq!(
+			read_personal_timeline(&mut connection, "alice", 1).expect("limited personal reads"),
+			ids(&["bob_everyone"])
+		);
+
+		insert_follow_row(&mut connection, "alice", "alice").expect("self-follow inserts");
+		assert_eq!(
+			read_private_timeline(&mut connection, "alice", 100).expect("private reads self"),
+			ids(&[
+				"own_everyone",
+				"bob_everyone",
+				"bob_followers",
+				"alice_followers",
+			])
+		);
+		assert_eq!(
+			read_personal_timeline(&mut connection, "alice", 100).expect("personal reads self"),
+			ids(&[
+				"own_everyone",
+				"bob_everyone",
+				"bob_followers",
+				"alice_followers"
+			])
+		);
+	}
+
+	// Matches `timeline_read_queries_match_indexes`.
+	#[test]
+	fn timeline_read_queries_use_partial_indexes_and_loader_is_unfiltered() {
+		let mut connection = setup();
+		for index in 0..200_i64 {
+			let post_id = format!("p{index}");
+			let visibility = if index % 2 == 0 {
+				"everyone"
+			} else {
+				"followers-only"
+			};
+			let status = if index % 5 == 0 { "deleted" } else { "live" };
+			let author = format!("user{}", index % 10);
+			insert_raw_post_row(
+				&mut connection,
+				&post_id,
+				&author,
+				"text",
+				visibility,
+				status,
+				None,
+			)
+			.expect("plan post inserts");
+			insert_timeline_entry(&mut connection, &post_id, index + 1).expect("rank inserts");
+		}
+		for follower in 0..10 {
+			for followee in 0..10 {
+				if follower != followee && (follower + followee) % 3 == 0 {
+					insert_follow_row(
+						&mut connection,
+						&format!("user{follower}"),
+						&format!("user{followee}"),
+					)
+					.expect("plan follow inserts");
+				}
+			}
+		}
+
+		let public_plan = explain_plan(&mut connection, PUBLIC_TIMELINE_SQL, None, Some(20));
+		assert!(
+			public_plan
+				.iter()
+				.any(|detail| detail.contains("posts_everyone_live_idx")),
+			"public timeline plan {public_plan:?} did not use public partial index"
+		);
+		let private_plan = explain_plan(
+			&mut connection,
+			PRIVATE_TIMELINE_SQL,
+			Some("user0"),
+			Some(20),
+		);
+		assert!(
+			private_plan
+				.iter()
+				.any(|detail| detail.contains("posts_live_idx")),
+			"private timeline plan {private_plan:?} did not use live partial index"
+		);
+		let personal_plan = explain_plan(
+			&mut connection,
+			PERSONAL_TIMELINE_SQL,
+			Some("user0"),
+			Some(20),
+		);
+		assert!(
+			personal_plan
+				.iter()
+				.any(|detail| detail.contains("posts_author_live_idx")),
+			"personal timeline plan {personal_plan:?} did not use author live partial index"
+		);
+		let loader_plan = explain_plan(
+			&mut connection,
+			"SELECT post_id, rank FROM timeline_order ORDER BY rank DESC",
+			None,
+			None,
+		);
+		assert!(
+			loader_plan
+				.iter()
+				.any(|detail| detail.contains("timeline_order"))
+		);
+		assert!(loader_plan.iter().all(|detail| {
+			!detail.contains("posts_live_idx")
+				&& !detail.contains("posts_everyone_live_idx")
+				&& !detail.contains("posts_author_live_idx")
+				&& !detail.contains("posts p")
+		}));
+	}
+
+	// Matches `loader-reconstructs-descending-order`.
+	#[test]
+	fn loader_reconstructs_descending_rank_order() {
+		let mut connection = setup();
+		let p0 = PostId::new("p0");
+		let p1 = PostId::new("p1");
+		let p2 = PostId::new("p2");
+		for post_id in [&p0, &p1, &p2] {
+			insert_post_row(&mut connection, post_id, &base_post("alice")).expect("post inserts");
+		}
+		insert_timeline_entry(&mut connection, p0.as_str(), 10).expect("p0 ordered");
+		insert_timeline_entry(&mut connection, p1.as_str(), 30).expect("p1 ordered");
+		insert_timeline_entry(&mut connection, p2.as_str(), 20).expect("p2 ordered");
+
+		let world = load_world(&mut connection).expect("database loads");
+		assert_eq!(world.newest_first(), &[p1, p2, p0]);
+	}
+
+	// Matches `timeline_order_schema_has_constraints_and_indexes`.
+	#[test]
+	fn timeline_order_schema_has_constraints_and_indexes() {
+		let mut connection = setup();
+		let table_rows: Vec<IndexSqlResult> = diesel::sql_query(
+			"SELECT name, sql FROM sqlite_master
+			 WHERE type = 'table' AND name = 'timeline_order'",
+		)
+		.load(&mut connection)
+		.expect("timeline table definition selects");
+		let table_sql = table_rows
+			.first()
+			.and_then(|row| row.sql.as_deref())
+			.expect("timeline table definition exists");
+		let normalized = normalize_sql(table_sql);
+		assert!(normalized.contains("post_idtextnotnullprimarykey"));
+		assert!(normalized.contains("rankintegernotnullunique"));
+		assert!(normalized.contains("check(rank>0)"));
+		assert!(normalized.contains("referencesposts(post_id)"));
+		assert!(normalized.contains("ondeleterestrict"));
+		assert!(normalized.contains("onupdaterestrict"));
+
+		assert!(has_post_index(
+			&mut connection,
+			&["author", "post_id"],
+			|sql| sql.contains("where")
+				&& sql.contains("status='live'")
+				&& !sql.contains("visibility")
+		));
+		assert!(has_post_index(&mut connection, &["post_id"], |sql| sql
+			.contains("where")
+			&& sql.contains("visibility='everyone'")
+			&& sql.contains("status='live'")));
+		assert!(has_post_index(&mut connection, &["post_id"], |sql| sql
+			.contains("where")
+			&& sql.contains("status='live'")
+			&& !sql.contains("visibility")));
+	}
+
+	fn gen_unique_positive_rank(generator: &mut Gen, used: &mut BTreeSet<i64>) -> i64 {
+		let mut rank = i64::from(u16::arbitrary(generator)) + 1;
+		while !used.insert(rank) {
+			rank = if rank >= i64::from(u16::MAX) {
+				1
+			} else {
+				rank + 1
+			};
+		}
+		rank
+	}
+
+	fn gen_ranked_entries(generator: &mut Gen, prefix: &str) -> Vec<(PostId, Post, i64)> {
+		let count = usize::from(u8::arbitrary(generator) % 8);
+		let mut used_ranks = BTreeSet::new();
+		let mut entries = Vec::with_capacity(count);
+		for index in 0..count {
+			let post_id = PostId::new(format!("{prefix}-{index}"));
+			let mut post = gen_post_fields(generator);
+			post.parent = None;
+			post.status = PostStatus::Live;
+			let rank = gen_unique_positive_rank(generator, &mut used_ranks);
+			entries.push((post_id, post, rank));
+		}
+		entries
+	}
+
+	fn entries_in_rank_order(entries: &[(PostId, Post, i64)]) -> Vec<(PostId, Post, i64)> {
+		let mut sorted = entries.to_vec();
+		sorted.sort_by(|left, right| right.2.cmp(&left.2));
+		sorted
+	}
+
+	fn ordered_post_ids(entries: &[(PostId, Post, i64)]) -> Vec<PostId> {
+		entries_in_rank_order(entries)
+			.into_iter()
+			.map(|(post_id, _, _)| post_id)
+			.collect()
+	}
+
+	fn insert_ranked_entries(connection: &mut SqliteConnection, entries: &[(PostId, Post, i64)]) {
+		for (post_id, post, _) in entries {
+			insert_post_row(connection, post_id, post).expect("timeline post inserts");
+		}
+		for (post_id, _, rank) in entries.iter().rev() {
+			insert_timeline_entry(connection, post_id.as_str(), *rank)
+				.expect("timeline entry inserts");
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbRankedTimelineBatch {
+		entries: Vec<(PostId, Post, i64)>,
+	}
+
+	impl Arbitrary for ArbRankedTimelineBatch {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			Self {
+				entries: gen_ranked_entries(generator, "timeline"),
+			}
+		}
+	}
+
+	#[derive(Clone, Debug)]
+	struct ArbPartiallyOrdered {
+		ordered: Vec<(PostId, Post, i64)>,
+		unordered: Vec<(PostId, Post)>,
+	}
+
+	impl Arbitrary for ArbPartiallyOrdered {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			let ordered = gen_ranked_entries(generator, "ordered");
+			let count = usize::from(u8::arbitrary(generator) % 4);
+			let unordered = (0..count)
+				.map(|index| {
+					let post_id = PostId::new(format!("unordered-{index}"));
+					let mut post = gen_post_fields(generator);
+					post.parent = None;
+					(post_id, post)
+				})
+				.collect();
+			Self { ordered, unordered }
+		}
+	}
+
+	// Matches `timeline-load-descending-rank-order`.
+	#[quickcheck]
+	fn prop_load_timeline_descending_rank_order(raw: ArbRankedTimelineBatch) -> bool {
+		let mut connection = setup();
+		insert_ranked_entries(&mut connection, &raw.entries);
+		let world = load_world(&mut connection).expect("timeline database loads");
+		let expected = ordered_post_ids(&raw.entries);
+		let ranks: Vec<i64> = entries_in_rank_order(&raw.entries)
+			.into_iter()
+			.map(|(_, _, rank)| rank)
+			.collect();
+		let strictly_descending = ranks.windows(2).all(|pair| pair[0] > pair[1]);
+		world.newest_first() == expected.as_slice() && strictly_descending
+	}
+
+	// Matches `timeline-allocate-rank-greater-than-all`,
+	// `timeline-allocate-rank-prepends`, and
+	// `insert-ordered-post-with-timeline-prepends`.
+	#[quickcheck]
+	fn prop_allocate_rank_prepends_post(raw: ArbRankedTimelineBatch) -> bool {
+		let mut connection = setup();
+		insert_ranked_entries(&mut connection, &raw.entries);
+		let new_id = PostId::new("fresh-timeline-post");
+		let fresh_post = base_post("alice");
+		let allocated = insert_post_with_timeline(&mut connection, &new_id, &fresh_post)
+			.expect("rank allocates");
+		let max_existing = raw
+			.entries
+			.iter()
+			.map(|(_, _, rank)| *rank)
+			.max()
+			.unwrap_or(0);
+		let world = load_world(&mut connection).expect("database loads");
+		let mut expected = vec![new_id.clone()];
+		expected.extend(ordered_post_ids(&raw.entries));
+		allocated == max_existing + 1
+			&& world.newest_first() == expected.as_slice()
+			&& world.post_at(&new_id) == Some(&fresh_post)
+	}
+
+	// Matches `timeline-insert-duplicate-post-rejected`.
+	#[quickcheck]
+	fn prop_duplicate_timeline_post_rejected(raw: ArbRankedTimelineBatch) -> bool {
+		let Some((first_id, _, _)) = raw.entries.first() else {
+			return true;
+		};
+		let mut connection = setup();
+		insert_ranked_entries(&mut connection, &raw.entries);
+		let before = select_timeline_entries(&mut connection);
+		let unused_rank = before.iter().map(|(_, rank)| *rank).max().unwrap_or(0) + 1;
+		let rejected =
+			insert_timeline_entry(&mut connection, first_id.as_str(), unused_rank).is_err();
+		let after = select_timeline_entries(&mut connection);
+		rejected && after == before
+	}
+
+	// Matches `timeline-insert-duplicate-rank-rejected`.
+	#[quickcheck]
+	fn prop_duplicate_timeline_rank_rejected(raw: ArbRankedTimelineBatch) -> bool {
+		let Some((first_id, _, first_rank)) = raw.entries.first() else {
+			return true;
+		};
+		let mut connection = setup();
+		insert_ranked_entries(&mut connection, &raw.entries);
+		let before = select_timeline_entries(&mut connection);
+		let duplicate_rank_id = PostId::new("duplicate-rank-post");
+		insert_post_row(&mut connection, &duplicate_rank_id, &base_post("alice"))
+			.expect("duplicate rank post inserts");
+		let rejected =
+			insert_timeline_entry(&mut connection, duplicate_rank_id.as_str(), *first_rank)
+				.is_err();
+		let after = select_timeline_entries(&mut connection);
+		rejected
+			&& after == before
+			&& select_timeline_rank(&mut connection, first_id.as_str()) == Some(*first_rank)
+	}
+
+	// Matches `timeline-insert-preserves-existing-order`.
+	#[quickcheck]
+	fn prop_valid_timeline_insert_preserves_existing(raw: ArbRankedTimelineBatch) -> bool {
+		let mut connection = setup();
+		insert_ranked_entries(&mut connection, &raw.entries);
+		let before = select_timeline_entries(&mut connection);
+		let new_id = PostId::new("inserted-post");
+		insert_post_row(&mut connection, &new_id, &base_post("alice"))
+			.expect("inserted post inserts");
+		let max_rank = before.iter().map(|(_, rank)| *rank).max().unwrap_or(0);
+		let new_rank = max_rank + 1000;
+		insert_timeline_entry(&mut connection, new_id.as_str(), new_rank)
+			.expect("valid timeline entry inserts");
+		let after = select_timeline_entries(&mut connection);
+		let expected: Vec<(String, i64)> = std::iter::once((new_id.as_str().to_owned(), new_rank))
+			.chain(before.iter().cloned())
+			.collect();
+		after == expected
+	}
+
+	// Matches `timeline-rank-check-exact`.
+	#[quickcheck]
+	fn prop_timeline_rank_check_accepts_only_positive(rank: u16) -> bool {
+		let mut connection = setup();
+		let post_id = PostId::new("p0");
+		insert_post_row(&mut connection, &post_id, &base_post("alice")).expect("post inserts");
+		let inserted =
+			insert_timeline_entry(&mut connection, post_id.as_str(), i64::from(rank)).is_ok();
+		inserted == (rank != 0)
+	}
+
+	// Matches `status-change-preserves-ordering`,
+	// `live-timeline-excludes-deleted-after-update`, and
+	// `status-change-live-timeline-preserves-order`.
+	#[quickcheck]
+	fn prop_status_change_preserves_timeline_order(raw: ArbRankedTimelineBatch) -> bool {
+		let mut connection = setup();
+		insert_ranked_entries(&mut connection, &raw.entries);
+		let before = select_timeline_entries(&mut connection);
+		let Some((first_id, _, _)) = raw.entries.first() else {
+			return load_world(&mut connection).is_ok_and(|world| world.newest_first().is_empty());
+		};
+		update_post_status(&mut connection, first_id.as_str(), "deleted").expect("status updates");
+		let after = select_timeline_entries(&mut connection);
+		let world = load_world(&mut connection).expect("database loads");
+		let live = select_live_timeline(&mut connection);
+		let expected = ordered_post_ids(&raw.entries);
+		let expected_live: Vec<String> = expected
+			.iter()
+			.filter(|post_id| *post_id != first_id)
+			.map(|post_id| post_id.as_str().to_owned())
+			.collect();
+		before == after
+			&& world.newest_first() == expected.as_slice()
+			&& world
+				.post_at(first_id)
+				.is_some_and(|post| post.status == PostStatus::Deleted)
+			&& live == expected_live
+	}
+
+	// Matches `missing-timeline-membership-preserved` and
+	// `missing-timeline-membership-preserved-after-migration`.
+	#[quickcheck]
+	fn prop_missing_timeline_membership_preserved(raw: ArbPartiallyOrdered) -> bool {
+		let mut connection = setup();
+		for (post_id, post) in &raw.unordered {
+			insert_post_row(&mut connection, post_id, post).expect("unordered post inserts");
+		}
+		insert_ranked_entries(&mut connection, &raw.ordered);
+		apply_migration(&mut connection).expect("re-migration is idempotent");
+		let world = load_world(&mut connection).expect("database loads");
+		let expected = ordered_post_ids(&raw.ordered);
+		let all_present = raw
+			.unordered
+			.iter()
+			.all(|(post_id, _)| world.post_at(post_id).is_some());
+		let none_listed = raw
+			.unordered
+			.iter()
+			.all(|(post_id, _)| !world.newest_first().contains(post_id));
+		world.newest_first() == expected.as_slice() && all_present && none_listed
+	}
+
+	const READ_USERS: [&str; 3] = ["alice", "bob", "carol"];
+
+	#[derive(Clone, Debug)]
+	struct ArbTimelineReadWorld {
+		entries: Vec<(PostId, Post, i64)>,
+		follows: Vec<(String, String)>,
+		viewer: String,
+		limit: usize,
+	}
+
+	impl Arbitrary for ArbTimelineReadWorld {
+		fn arbitrary(generator: &mut Gen) -> Self {
+			let count = usize::from(u8::arbitrary(generator) % 8);
+			let mut used_ranks = BTreeSet::new();
+			let mut entries = Vec::with_capacity(count);
+			for index in 0..count {
+				let author_index = usize::from(u8::arbitrary(generator)) % READ_USERS.len();
+				let visibility = if bool::arbitrary(generator) {
+					Visibility::Everyone
+				} else {
+					Visibility::FollowersOnly
+				};
+				let status = if bool::arbitrary(generator) {
+					PostStatus::Live
+				} else {
+					PostStatus::Deleted
+				};
+				let post = Post {
+					author: READ_USERS[author_index].to_owned(),
+					text: format!("read-{index}"),
+					visibility,
+					status,
+					likes: Vec::new(),
+					replies: Vec::new(),
+					parent: None,
+				};
+				let rank = gen_unique_positive_rank(generator, &mut used_ranks);
+				entries.push((PostId::new(format!("read-{index}")), post, rank));
+			}
+			let mut follows = BTreeSet::new();
+			for follower in READ_USERS {
+				for followee in READ_USERS {
+					if bool::arbitrary(generator) {
+						follows.insert((follower.to_owned(), followee.to_owned()));
+					}
+				}
+			}
+			let viewer_index = usize::from(u8::arbitrary(generator)) % READ_USERS.len();
+			let viewer = READ_USERS[viewer_index].to_owned();
+			let limit = usize::from(u8::arbitrary(generator) % 12);
+			Self {
+				entries,
+				follows: follows.into_iter().collect(),
+				viewer,
+				limit,
+			}
+		}
+	}
+
+	fn insert_timeline_read_world(connection: &mut SqliteConnection, raw: &ArbTimelineReadWorld) {
+		insert_ranked_entries(connection, &raw.entries);
+		for (follower, followee) in &raw.follows {
+			insert_follow_row(connection, follower.as_str(), followee.as_str())
+				.expect("read world follow inserts");
+		}
+	}
+
+	fn expected_read_timeline(
+		entries: &[(PostId, Post, i64)],
+		limit: usize,
+		predicate: impl Fn(&Post) -> bool,
+	) -> Vec<PostId> {
+		entries_in_rank_order(entries)
+			.into_iter()
+			.filter(|(_, post, _)| predicate(post))
+			.take(limit)
+			.map(|(post_id, _, _)| post_id)
+			.collect()
+	}
+
+	// Matches `public-timeline-filters-and-orders`.
+	#[quickcheck]
+	fn prop_read_public_timeline_filters_and_orders(raw: ArbTimelineReadWorld) -> bool {
+		let mut connection = setup();
+		insert_timeline_read_world(&mut connection, &raw);
+		let result =
+			read_public_timeline(&mut connection, raw.limit as i64).expect("public timeline reads");
+		let expected = expected_read_timeline(&raw.entries, raw.limit, |post| {
+			post.status == PostStatus::Live && post.visibility == Visibility::Everyone
+		});
+		result == expected
+	}
+
+	// Matches `private-timeline-filters-and-orders`.
+	#[quickcheck]
+	fn prop_read_private_timeline_filters_and_orders(raw: ArbTimelineReadWorld) -> bool {
+		let mut connection = setup();
+		insert_timeline_read_world(&mut connection, &raw);
+		let result = read_private_timeline(&mut connection, &raw.viewer, raw.limit as i64)
+			.expect("private timeline reads");
+		let expected = expected_read_timeline(&raw.entries, raw.limit, |post| {
+			let follows = raw
+				.follows
+				.contains(&(raw.viewer.clone(), post.author.clone()));
+			post.status == PostStatus::Live && (post.visibility == Visibility::Everyone || follows)
+		});
+		result == expected
+	}
+
+	// Matches `personal-timeline-filters-and-orders`.
+	#[quickcheck]
+	fn prop_read_personal_timeline_filters_and_orders(raw: ArbTimelineReadWorld) -> bool {
+		let mut connection = setup();
+		insert_timeline_read_world(&mut connection, &raw);
+		let result = read_personal_timeline(&mut connection, &raw.viewer, raw.limit as i64)
+			.expect("personal timeline reads");
+		let expected = expected_read_timeline(&raw.entries, raw.limit, |post| {
+			let follows = raw
+				.follows
+				.contains(&(raw.viewer.clone(), post.author.clone()));
+			post.status == PostStatus::Live && follows
+		});
+		result == expected
 	}
 }

@@ -47,6 +47,22 @@ diesel::table! {
 	}
 }
 
-diesel::joinable!(sessions -> accounts (username));
+diesel::table! {
+	timeline_order (post_id) {
+		post_id -> Text,
+		rank -> BigInt,
+	}
+}
 
-diesel::allow_tables_to_appear_in_same_query!(accounts, follows, likes, posts, replies, sessions);
+diesel::joinable!(sessions -> accounts (username));
+diesel::joinable!(timeline_order -> posts (post_id));
+
+diesel::allow_tables_to_appear_in_same_query!(
+	accounts,
+	follows,
+	likes,
+	posts,
+	replies,
+	sessions,
+	timeline_order
+);
