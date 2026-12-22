@@ -4,7 +4,7 @@ open import Agda.Builtin.Nat                          using (Nat; zero; suc)
 open import Agda.Builtin.Sigma                        using (_,_)
 
 open import Data.Empty                                using (⊥; ⊥-elim)
-open import Data.List                                 using (List; []; _∷_; _++_; length)
+open import Data.List                                 using (List; []; _∷_; _++_; length; map)
 open import Data.Nat                                  using (_<_; z≤n; s≤s; s<s⁻¹; pred)
 open import Data.Nat.Properties                       using (<-trans; <-irrefl;
                                                              n<1+n; m≤n⇒m≤1+n;
@@ -181,8 +181,10 @@ boot-fresh n store =
 -- author's account index and its parent's post index (`nothing` for a
 -- top-level post); every session row stores its owner's account index;
 -- every follow stores the two account indices; every timeline entry stores
--- the index of the post it belongs to. The generator only emits in-bounds
--- indices, and a parent index always points at a strictly earlier post.
+-- the index of the post it belongs to; every like stores the index of the
+-- post it likes and its liker's account index. The generator only emits
+-- in-bounds indices, and a parent index always points at a strictly earlier
+-- post.
 -- Ids are assigned sequentially (AUTOINCREMENT, mirroring `CreateNew`), so
 -- index order is id order and addressing rows by index mirrors the stored
 -- tables one-for-one.
@@ -225,24 +227,27 @@ record Dataset : Set where
     sess  : List Nat
     fols  : List (Nat × Nat)
     tls   : List Nat
+    likes : List (Nat × Nat)
 
 -- The generator's guarantees: every account index is in bounds, every
--- parent index points at a strictly earlier post, and every timeline entry
--- references a post that exists.
+-- parent index points at a strictly earlier post, every timeline entry and
+-- every like references a post that exists, and every like references an
+-- account that exists.
 References-resolve : Dataset → Set
-References-resolve (dataset accs posts sess fols tls) =
+References-resolve (dataset accs posts sess fols tls likes) =
   (∀ {i a p} → Nth posts i ≡ just (a , p) → a < length accs)
   ∧ (∀ {i a j} → Nth posts i ≡ just (a , just j) → j < i)
   ∧ (∀ {i u} → Nth sess i ≡ just u → u < length accs)
   ∧ (∀ {i f} → Nth fols i ≡ just f → proj₁ f < length accs ∧ proj₂ f < length accs)
   ∧ (∀ {i t} → Nth tls i ≡ just t → t < length posts)
+  ∧ (∀ {i l} → Nth likes i ≡ just l → proj₁ l < length posts ∧ proj₂ l < length accs)
 
 -- What `check_invariants` asserts over the stored dump: every stored
 -- reference resolves. Account references become memberships of the resolved
 -- username; parent and timeline references become valid, non-self post
--- indices.
+-- indices; like references become valid post and account indices.
 Satisfies-invariants : Dataset → Set
-Satisfies-invariants (dataset accs posts sess fols tls) =
+Satisfies-invariants (dataset accs posts sess fols tls likes) =
   (∀ {i a p} → Nth posts i ≡ just (a , p) →
     a < length accs ∧ ∃[ u ] u ∈ accs ∧ Nth accs a ≡ just u)
   ∧ (∀ {i a j} → Nth posts i ≡ just (a , just j) →
@@ -251,15 +256,17 @@ Satisfies-invariants (dataset accs posts sess fols tls) =
   ∧ (∀ {i f} → Nth fols i ≡ just f →
     proj₁ f < length accs ∧ proj₂ f < length accs)
   ∧ (∀ {i t} → Nth tls i ≡ just t → t < length posts)
+  ∧ (∀ {i l} → Nth likes i ≡ just l → proj₁ l < length posts ∧ proj₂ l < length accs)
 
 -- Inserting a dataset whose references all resolve stores a state that
 -- satisfies every schema invariant (spec `only-valid-sessions`,
--- `only-valid-replies`, `only-valid-posts`; ↔ the QuickCheck property
+-- `only-valid-replies`, `only-valid-posts`, and the foreign keys of
+-- `no-duplicate-likes`; ↔ the QuickCheck property
 -- `prop_stored_state_satisfies_invariants`).
 schema-invariants-preserved : ∀ (ds : Dataset) →
   References-resolve ds → Satisfies-invariants ds
-schema-invariants-preserved (dataset accs posts sess fols tls)
-                             (hb₁ , hb₂ , hb₃ , hb₄ , hb₅) =
+schema-invariants-preserved (dataset accs posts sess fols tls likes)
+                             (hb₁ , hb₂ , hb₃ , hb₄ , hb₅ , hb₆) =
   ( λ {i} {a} {p} eq →
       let a<accs = hb₁ eq
           u , equ = Nth-just accs a a<accs
@@ -271,6 +278,7 @@ schema-invariants-preserved (dataset accs posts sess fols tls)
   , hb₃
   , hb₄
   , hb₅
+  , hb₆
 
 --------------------------------------------------------------------------------
 -- 3. Session rows: present exactly for used session ids
@@ -563,19 +571,21 @@ create-fresh new us = proj₁ (proj₂ (new us))
 --   every post it lists is a stored one, so `post-at` answers for it
 --   (`only-valid-posts`),
 -- * `used-post-ids` / `used-session-ids` are exactly the stored rows,
--- * `Post.likes` has no table yet, so `post-at` reports `[]`, which is
---   trivially duplicate-free (`no-duplicate-likes`).
+-- * `Post.likes` is the deduplicated set of usernames that liked the post:
+--   the `(post_id, username)` primary key collapses duplicate likes
+--   (`like-post` is idempotent), and the deduplicated list is
+--   duplicate-free (`no-duplicate-likes`).
 --
 -- Positions are ids: the generator stores post `i` under id `i` and session
 -- `i` under id `i`, so the model lists are indexed by the accessors' ids.
 -- The model abstracts each stored row down to the fields the accessors read
 -- (an account row is its `(username, (password, visibility))`, a session row
--- its `(owner, revoked-flag)`, a post row its `(author, parent)`); `Post.likes`
--- has no table yet, so the model reports `[]`, exactly like the accessor.
+-- its `(owner, revoked-flag)`, a post row its `(author, parent)`, a like row
+-- its `(post, account)` positions).
 --------------------------------------------------------------------------------
 
 -- A dataset in insertion order, exactly like the QuickCheck generator: one
--- row per account, post, session, follow edge and timeline entry.
+-- row per account, post, session, follow edge, timeline entry and like.
 record WStore : Set where
   constructor wstore
   field
@@ -584,17 +594,19 @@ record WStore : Set where
     ssess  : List (Nat × Bool)
     sfols  : List (Nat × Nat)
     stls   : List Nat
+    slikes : List (Nat × Nat)
 
 -- The generator's guarantees: the ones `References-resolve` states in section
 -- 2, plus "a parent index points at a strictly earlier post", which is what
 -- keeps a post from answering to itself.
 Store-resolve : WStore → Set
-Store-resolve (wstore accs posts sess fols tls) =
+Store-resolve (wstore accs posts sess fols tls slikes) =
   (∀ {i row} → Nth posts i ≡ just row → proj₁ row < length accs)
   ∧ (∀ {i row j} → Nth posts i ≡ just row → proj₂ row ≡ just j → j < i)
   ∧ (∀ {i s} → Nth sess i ≡ just s → proj₁ s < length accs)
   ∧ (∀ {i f} → Nth fols i ≡ just f → proj₁ f < length accs ∧ proj₂ f < length accs)
   ∧ (∀ {i t} → Nth tls i ≡ just t → t < length posts)
+  ∧ (∀ {i l} → Nth slikes i ≡ just l → proj₁ l < length posts ∧ proj₂ l < length accs)
 
 --------------------------------------------------------------------------------
 -- 7.1 Ids: the used-id lists
@@ -909,7 +921,7 @@ s-replies-desc-ordered ds i =
 s-replies-desc-valid : ∀ (ds : WStore) → Store-resolve ds → ∀ (i j : Nat) →
   j ∈ s-replies-desc ds i →
   ∃[ a ] Nth (WStore.sposts ds) j ≡ just (a , just i) ∧ i ≢ j
-s-replies-desc-valid ds (_ , r₂ , _ , _ , _) i j m
+s-replies-desc-valid ds (_ , r₂ , _ , _ , _ , _) i j m
   with s-zip-filter-pos (s-desc-iota (length (WStore.sposts ds)))
                         (s-decisions ds i (s-desc-iota (length (WStore.sposts ds)))) j m
 ... | (k , eq , eqt)
@@ -1057,7 +1069,7 @@ s-post-at-nothing⇒row-nothing-sym ds i eq = s-post-at-iff-row ds i .proj₁ eq
 s-only-valid-sessions : ∀ (ds : WStore) → Store-resolve ds → ∀ (i u : Nat) →
   Nth (WStore.ssess ds) i ≡ just (u , false) →
   ∃[ acc ] s-account-at ds u ≡ just acc
-s-only-valid-sessions ds (_ , _ , r₃ , _ , _) i u eq
+s-only-valid-sessions ds (_ , _ , r₃ , _ , _ , _) i u eq
   with Nth-just (WStore.saccs ds) u (r₃ eq)
 ... | (name , acc) , equ =
   acc , subst (λ r → s-account-of r ≡ just acc) (sym equ) refl
@@ -1148,7 +1160,7 @@ s-newest-first-uniq ds = uniq-dedup-on _≟ₙ_ (WStore.stls ds)
 -- for it (spec `only-valid-posts`; ↔ `prop_newest_first_posts_exist`).
 s-only-valid-posts : ∀ (ds : WStore) → Store-resolve ds → ∀ {p : Nat} →
   p ∈ s-newest-first ds → s-post-at ds p ≢ nothing
-s-only-valid-posts ds (_ , _ , _ , _ , r₅) {p} m∈ =
+s-only-valid-posts ds (_ , _ , _ , _ , r₅ , _) {p} m∈ =
   s-post-at-row⇒present ds p
     (λ ¬row → nothing≢just
       (trans (sym ¬row)
@@ -1156,16 +1168,160 @@ s-only-valid-posts ds (_ , _ , _ , _ , r₅) {p} m∈ =
           (r₅ (proj₂ (s-∈⇒Nth-ₙ (WStore.stls ds)
             (dedup-from-⊆ _≟ₙ_ [] (WStore.stls ds) m∈))))))))
 --------------------------------------------------------------------------------
--- 7.7 Likes: empty until the `likes` table exists
+-- 7.7 Likes: the stored rows of the `likes` table
 --
--- `Post.likes` has no table yet, so `post-at` reports `[]` for every post
--- (see `backend/src/schema.rs`). The empty list is trivially duplicate-free,
--- which closes `no-duplicate-likes` for the current store; the lemma is
--- restated once a `likes` table lands and the accessor reads real rows.
+-- `Post.likes` is stored: one `likes` row per (post, liker) pair, keyed by
+-- `(post_id, username)`. `like-post` has no `user ∉ likes` precondition, so
+-- re-liking is idempotent and the primary key collapses duplicate rows —
+-- the model does the same with `dedup`, exactly the `INSERT OR IGNORE`
+-- collapse — and the deduplicated list is duplicate-free, which is
+-- `no-duplicate-likes`. Both columns are foreign keys, so a like exists
+-- only for a stored post by a registered account (↔
+-- `prop_likes_match_the_model`, `likes_primary_key_is_unique`, and
+-- `prop_duplicate_inserts_are_deduplicated`).
+--
+-- The Rust accessor presents the likers in ascending username order — a
+-- deterministic total order, the same tie-break pattern `newest_first`
+-- uses. The model below is order-agnostic, matching the spec's order-free
+-- `uniq` invariant (`return-post` only counts the likes); a sorted model
+-- would need a total order on String, which the spec does not require.
 --------------------------------------------------------------------------------
 
-s-likes : WStore → Nat → List String
-s-likes _ _ = []
+-- Membership gives a position: an element of the list resolves at some
+-- index, for any decidable type (the like rows are pairs of positions).
+s-∈⇒Nth : ∀ {a : Set} (≟ₖ : DecidableEquality a) (xs : List a) {x : a} →
+  x ∈ xs → ∃[ i ] Nth xs i ≡ just x
+s-∈⇒Nth ≟ₖ (y ∷ ys) {x} m∈ with ≟ₖ x y
+... | yes p    = zero , cong just (sym p)
+... | no x≢y with m∈
+...   | here       = ⊥-elim (x≢y refl)
+...   | there m′ with s-∈⇒Nth ≟ₖ ys m′
+...     | (i , eq) = suc i , eq
 
+-- One Bool per stored like row: `true` exactly at the rows whose post
+-- position is `i`.
+s-like-decisions : Nat → List (Nat × Nat) → List Bool
+s-like-decisions _ []       = []
+s-like-decisions i (x ∷ xs) = (proj₁ x ==ₙ i) ∷ s-like-decisions i xs
+
+-- Keep exactly the rows whose decision is `true`, in stored order.
+s-like-filter : List (Nat × Nat) → List Bool → List (Nat × Nat)
+s-like-filter []          _          = []
+s-like-filter _           []         = []
+s-like-filter (x ∷ xs) (true ∷ bs)  = x ∷ s-like-filter xs bs
+s-like-filter (x ∷ xs) (false ∷ bs) = s-like-filter xs bs
+
+-- The stored like rows whose post position is `i`, in stored order.
+s-like-rows : WStore → Nat → List (Nat × Nat)
+s-like-rows ds i =
+  s-like-filter (WStore.slikes ds) (s-like-decisions i (WStore.slikes ds))
+
+-- A kept row is kept at a position where the decision is `true`.
+s-like-filter-pos : ∀ (xs : List (Nat × Nat)) (bs : List Bool) (x : Nat × Nat) →
+  x ∈ s-like-filter xs bs →
+  ∃[ k ] Nth xs k ≡ just x ∧ Nth bs k ≡ just true
+s-like-filter-pos []          bs x ()
+s-like-filter-pos (x′ ∷ xs) [] x ()
+s-like-filter-pos (x′ ∷ xs) (true ∷ bs) .x′ here = zero , refl , refl
+s-like-filter-pos (x′ ∷ xs) (true ∷ bs) x (there m)
+  with s-like-filter-pos xs bs x m
+... | (k , eq , eqt) = suc k , eq , eqt
+s-like-filter-pos (x′ ∷ xs) (false ∷ bs) x m
+  with s-like-filter-pos xs bs x m
+... | (k , eq , eqt) = suc k , eq , eqt
+
+-- Conversely, a row whose decision is `true` is kept.
+s-like-filter-complete : ∀ (xs : List (Nat × Nat)) (bs : List Bool)
+  (k : Nat) (x : Nat × Nat) →
+  Nth xs k ≡ just x → Nth bs k ≡ just true → x ∈ s-like-filter xs bs
+s-like-filter-complete (_ ∷ _) (true ∷ _) zero _ refl _ = here
+s-like-filter-complete (x′ ∷ xs) (true ∷ bs) (suc k) x eq eqt =
+  there (s-like-filter-complete xs bs k x eq eqt)
+s-like-filter-complete (x′ ∷ xs) (false ∷ bs) zero x eq ()
+s-like-filter-complete (x′ ∷ xs) (false ∷ bs) (suc k) x eq eqt =
+  s-like-filter-complete xs bs k x eq eqt
+
+-- The decision at position `k` is the one for the row at `k`.
+s-like-decisions-nth : ∀ (i k : Nat) (xs : List (Nat × Nat)) (x : Nat × Nat) →
+  Nth xs k ≡ just x →
+  Nth (s-like-decisions i xs) k ≡ just (proj₁ x ==ₙ i)
+s-like-decisions-nth i zero (x′ ∷ _) .x′ refl = refl
+s-like-decisions-nth i (suc k) (_ ∷ xs) x eq = s-like-decisions-nth i k xs x eq
+s-like-decisions-nth i k [] x ()
+
+-- `x ∈ map f xs` means some input element maps to `x`, and conversely.
+s-map-∈ : ∀ {a b : Set} (f : a → b) (xs : List a) (y : b) →
+  y ∈ map f xs → ∃[ x ] x ∈ xs ∧ f x ≡ y
+s-map-∈ f (x ∷ xs) .(f x) here = x , here , refl
+s-map-∈ f (x ∷ xs) y (there m)
+  with s-map-∈ f xs y m
+... | (z , m′ , eq) = z , there m′ , eq
+
+s-∈-map : ∀ {a b : Set} (f : a → b) (xs : List a) (x : a) →
+  x ∈ xs → f x ∈ map f xs
+s-∈-map f (x′ ∷ _) .x′ here = here
+s-∈-map f (_ ∷ xs) x (there m) = there (s-∈-map f xs x m)
+
+-- `proj₁ x ≡ i` makes the decision `proj₁ x ==ₙ i` true.
+s-post⇒true : ∀ {x : Nat × Nat} {i : Nat} → proj₁ x ≡ i → proj₁ x ==ₙ i ≡ true
+s-post⇒true {x} {i} eq = subst (λ z → z ==ₙ i ≡ true) (sym eq) (==ₙ-refl i)
+
+-- The likers of post position `i`: the deduplicated usernames of the stored
+-- rows at `i`.
+s-likes : WStore → Nat → List String
+s-likes ds i =
+  dedup _≟ₛ_ (map (s-username-at ds ∘ proj₂) (s-like-rows ds i))
+
+-- The likers are duplicate-free (spec `no-duplicate-likes`).
 s-no-duplicate-likes : ∀ (ds : WStore) (i : Nat) → uniq (s-likes ds i)
-s-no-duplicate-likes _ _ = tt
+s-no-duplicate-likes ds i =
+  (uniq-dedup-on _≟ₛ_ (map (s-username-at ds ∘ proj₂) (s-like-rows ds i))) .proj₁
+
+-- Soundness: a listed username is the username of a stored like row whose
+-- post position is `i`.
+s-likes-∈-sound : ∀ (ds : WStore) (i : Nat) (u : String) →
+  u ∈ s-likes ds i →
+  ∃[ l ] l ∈ WStore.slikes ds ∧ proj₁ l ≡ i ∧ s-username-at ds (proj₂ l) ≡ u
+s-likes-∈-sound ds i u m∈
+  with dedup-from-⊆ _≟ₛ_ [] (map (s-username-at ds ∘ proj₂) (s-like-rows ds i)) m∈
+... | row∈map
+  with s-map-∈ (s-username-at ds ∘ proj₂) (s-like-rows ds i) u row∈map
+... | (l , l∈rows , eq)
+  with s-like-filter-pos (WStore.slikes ds)
+                         (s-like-decisions i (WStore.slikes ds)) l l∈rows
+... | (k , equ , eqt)
+  with s-like-decisions-nth i k (WStore.slikes ds) l equ
+... | dec =
+  l , Nth-∈ (WStore.slikes ds) k (Nth-< (WStore.slikes ds) k equ) equ
+    , ==ₙ-true⇒≡ (just-injective (trans (sym dec) eqt))
+    , eq
+
+-- Completeness: every stored like row at post position `i` contributes its
+-- username to the list.
+s-likes-∈-complete : ∀ (ds : WStore) (i : Nat) (l : Nat × Nat) →
+  l ∈ WStore.slikes ds → proj₁ l ≡ i →
+  s-username-at ds (proj₂ l) ∈ s-likes ds i
+s-likes-∈-complete ds i l l∈slikes post-eq
+  with s-∈⇒Nth (≟× _≟ₙ_ _≟ₙ_) (WStore.slikes ds) l∈slikes
+... | (k , equ) =
+  dedup-from-complete _≟ₛ_ []
+    (map (s-username-at ds ∘ proj₂) (s-like-rows ds i))
+    (s-username-at ds (proj₂ l)) ∈[]
+    (s-∈-map (s-username-at ds ∘ proj₂) (s-like-rows ds i) l
+      (s-like-filter-complete (WStore.slikes ds)
+        (s-like-decisions i (WStore.slikes ds))
+        k l equ
+        (trans (s-like-decisions-nth i k (WStore.slikes ds) l equ)
+               (cong just (s-post⇒true {x = l} post-eq)))))
+
+-- Soundness and completeness together: a username is listed exactly when a
+-- stored like row at position `i` carries it (spec `no-duplicate-likes`;
+-- ↔ `prop_likes_match_the_model`).
+s-likes-∈-iff-row : ∀ (ds : WStore) (i : Nat) →
+  (∀ {u : String} → u ∈ s-likes ds i →
+    ∃[ l ] l ∈ WStore.slikes ds ∧ proj₁ l ≡ i ∧ s-username-at ds (proj₂ l) ≡ u)
+  × (∀ {l : Nat × Nat} → l ∈ WStore.slikes ds → proj₁ l ≡ i →
+    s-username-at ds (proj₂ l) ∈ s-likes ds i)
+s-likes-∈-iff-row ds i =
+    ( λ {u} m → s-likes-∈-sound ds i u m )
+  , ( λ {l} → s-likes-∈-complete ds i l )

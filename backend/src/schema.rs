@@ -1,5 +1,5 @@
-//! Diesel schema, mirroring `migrations/20260101000000_create_core_tables/up.sql`
-//! one-for-one. Each table encodes a piece of `spec/Twitter.agda`:
+//! Diesel schema, mirroring the `migrations/` directory one-for-one. Each
+//! table encodes a piece of `spec/Twitter.agda`:
 //!
 //! * `accounts` — one row per registered account. `username` is the primary
 //!   key, so `World.create-account` can only succeed for a name that is not
@@ -30,10 +30,13 @@
 //!   newest-first ordering and `post_id` is a foreign key
 //!   (`only-valid-posts`).
 //!
-//! Note: `Post.likes` (spec `no-duplicate-likes`) has no table yet; a later
-//! migration will add a `likes` table with primary key `(post_id, username)`.
-//! The migration setup stays extensible for that. Until then `post-at`
-//! reports `[]`, whose `no-duplicate-likes` is proved as `s-no-duplicate-likes`.
+//! * `likes` — primary key `(post_id, username)`: `World.no-duplicate-likes`
+//!   (`uniq (Post.likes post)`), and `like-post` has no `user ∉ likes`
+//!   precondition, so re-liking is idempotent and duplicate rows collapse
+//!   like `INSERT OR IGNORE`. Both columns are foreign keys, so a like exists
+//!   only for a stored post by a registered account (`only-valid-posts`,
+//!   `only-valid-sessions` style). `post-at` reads them back ascending by
+//!   username, a deterministic total order; the spec invariant is order-free.
 
 diesel::table! {
 	accounts (username) {
@@ -76,7 +79,14 @@ diesel::table! {
 	}
 }
 
-diesel::allow_tables_to_appear_in_same_query!(accounts, posts, sessions, follows, timelines,);
+diesel::table! {
+	likes (post_id, username) {
+		post_id -> Integer,
+		username -> Text,
+	}
+}
+
+diesel::allow_tables_to_appear_in_same_query!(accounts, posts, sessions, follows, timelines, likes,);
 
 // One `joinable!` per table pair: each generates a `JoinTo` impl in both
 // directions, so a second one between the same tables would conflict.
@@ -88,3 +98,5 @@ diesel::joinable!(posts -> accounts (author));
 diesel::joinable!(sessions -> accounts (username));
 diesel::joinable!(follows -> accounts (follower));
 diesel::joinable!(timelines -> posts (post_id));
+diesel::joinable!(likes -> posts (post_id));
+diesel::joinable!(likes -> accounts (username));

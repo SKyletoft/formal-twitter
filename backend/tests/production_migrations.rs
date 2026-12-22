@@ -31,6 +31,14 @@ const PRODUCTION_INDEXES_DOWN: &str =
 	include_str!("../migrations/20260101010000_add_lookup_indexes/down.sql");
 const FIXTURE_INDEXES_DOWN: &str =
 	include_str!("../tests/migrations/20260101010000_add_lookup_indexes/down.sql");
+const PRODUCTION_LIKES_UP: &str =
+	include_str!("../migrations/20260101020000_create_likes_table/up.sql");
+const FIXTURE_LIKES_UP: &str =
+	include_str!("../tests/migrations/20260101020000_create_likes_table/up.sql");
+const PRODUCTION_LIKES_DOWN: &str =
+	include_str!("../migrations/20260101020000_create_likes_table/down.sql");
+const FIXTURE_LIKES_DOWN: &str =
+	include_str!("../tests/migrations/20260101020000_create_likes_table/down.sql");
 
 /// The production migrations must not drift from the fixture the schema
 /// tests pin down.
@@ -40,6 +48,8 @@ fn production_migrations_are_byte_identical_to_the_fixture() {
 	assert_eq!(PRODUCTION_DOWN, FIXTURE_DOWN);
 	assert_eq!(PRODUCTION_INDEXES_UP, FIXTURE_INDEXES_UP);
 	assert_eq!(PRODUCTION_INDEXES_DOWN, FIXTURE_INDEXES_DOWN);
+	assert_eq!(PRODUCTION_LIKES_UP, FIXTURE_LIKES_UP);
+	assert_eq!(PRODUCTION_LIKES_DOWN, FIXTURE_LIKES_DOWN);
 }
 
 struct TempDb {
@@ -118,13 +128,20 @@ fn production_connect_creates_all_tables() {
 	let db = TempDb::new("fresh");
 	let mut conn = connect(&db.path).unwrap();
 	let names = table_names(&mut conn);
-	for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+	for expected in [
+		"accounts",
+		"posts",
+		"sessions",
+		"follows",
+		"timelines",
+		"likes",
+	] {
 		assert!(
 			names.contains(&expected.to_string()),
 			"missing table {expected}"
 		);
 	}
-	assert_eq!(applied_migration_count(&mut conn), 2);
+	assert_eq!(applied_migration_count(&mut conn), 3);
 	let indexes: Vec<String> = sql_query(
 		"SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('posts_parent', 'timelines_seq') ORDER BY name",
 	)
@@ -163,11 +180,21 @@ fn production_connect_is_reentrant_and_preserves_data() {
 		sql_query("INSERT INTO follows (follower, followee) VALUES ('alice', 'alice')")
 			.execute(&mut conn)
 			.unwrap();
+		sql_query("INSERT INTO likes (post_id, username) VALUES (1, 'alice')")
+			.execute(&mut conn)
+			.unwrap();
 	}
 	let mut conn = connect(&db.path).unwrap();
-	assert_eq!(applied_migration_count(&mut conn), 2);
+	assert_eq!(applied_migration_count(&mut conn), 3);
 	let names = table_names(&mut conn);
-	for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+	for expected in [
+		"accounts",
+		"posts",
+		"sessions",
+		"follows",
+		"timelines",
+		"likes",
+	] {
 		assert!(names.contains(&expected.to_string()));
 	}
 	let accounts: Vec<AccountRow> =
@@ -194,7 +221,11 @@ fn production_connect_is_reentrant_and_preserves_data() {
 		.get_result::<CountRow>(&mut conn)
 		.unwrap()
 		.count;
-	assert_eq!((posts, sessions, follows), (1, 1, 1));
+	let likes: i64 = sql_query("SELECT COUNT(*) AS count FROM likes")
+		.get_result::<CountRow>(&mut conn)
+		.unwrap()
+		.count;
+	assert_eq!((posts, sessions, follows, likes), (1, 1, 1, 1));
 }
 
 /// The production `connect` enforces foreign keys (the pragma runs on every

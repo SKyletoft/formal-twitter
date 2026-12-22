@@ -1,5 +1,5 @@
 //! Schema-level tests for the Diesel schema and the migrations that create
-//! `accounts`, `posts`, `sessions`, `follows`, and `timelines`.
+//! `accounts`, `posts`, `sessions`, `follows`, `timelines`, and `likes`.
 //!
 //! The migration SQL under `tests/migrations/` is the fixture the production
 //! `backend/migrations/` directory must reproduce; these tests pin down the
@@ -11,6 +11,8 @@
 //!   ↔ foreign keys `sessions.username → accounts`, `posts.parent → posts`,
 //!   `timelines.post_id → posts`,
 //! * `World.no-duplicate-posts` ↔ `timelines.post_id` primary key,
+//! * `World.no-duplicate-likes` ↔ `likes (post_id, username)` primary key,
+//!   with both columns foreign keys to `posts` and `accounts`,
 //! * `World.create-account` / `failed-create-account` ↔ `accounts.username`
 //!   primary key,
 //! * `World.logout` (revoked sessions keep their row) ↔ `sessions.revoked`
@@ -75,6 +77,13 @@ diesel::table! {
 	timelines (post_id) {
 		post_id -> Integer,
 		seq -> Integer,
+	}
+}
+
+diesel::table! {
+	likes (post_id, username) {
+		post_id -> Integer,
+		username -> Text,
 	}
 }
 
@@ -215,6 +224,14 @@ struct TimelineRow {
 	seq: i32,
 }
 
+#[derive(QueryableByName, Debug, PartialEq, Eq)]
+struct LikeRow {
+	#[diesel(sql_type = Integer)]
+	post_id: i32,
+	#[diesel(sql_type = Text)]
+	username: String,
+}
+
 fn last_insert_rowid(conn: &mut SqliteConnection) -> i32 {
 	sql_query("SELECT last_insert_rowid() AS id")
 		.get_result::<LastIdRow>(conn)
@@ -245,6 +262,7 @@ struct Dump {
 	sessions: Vec<SessionRow>,
 	follows: Vec<FollowRow>,
 	timelines: Vec<TimelineRow>,
+	likes: Vec<LikeRow>,
 }
 
 fn dump_all(conn: &mut SqliteConnection) -> Dump {
@@ -268,12 +286,15 @@ fn dump_all(conn: &mut SqliteConnection) -> Dump {
 		timelines: sql_query("SELECT post_id, seq FROM timelines ORDER BY post_id")
 			.load::<TimelineRow>(conn)
 			.unwrap(),
+		likes: sql_query("SELECT post_id, username FROM likes ORDER BY post_id, username")
+			.load::<LikeRow>(conn)
+			.unwrap(),
 	}
 }
 
 /// Insert a dataset whose every reference is satisfied (posts only reference
-/// earlier posts, follows/timelines use `INSERT OR IGNORE` so duplicate keys
-/// collapse instead of failing). Returns the assigned post ids in order.
+/// earlier posts, follows/timelines/likes use `INSERT OR IGNORE` so duplicate
+/// keys collapse instead of failing). Returns the assigned post ids in order.
 fn insert_dataset(conn: &mut SqliteConnection, ds: &Dataset) -> Vec<i32> {
 	for (username, password, vis) in &ds.accounts {
 		sql_query("INSERT INTO accounts (username, password, default_visibility) VALUES (?, ?, ?)")
@@ -319,12 +340,19 @@ fn insert_dataset(conn: &mut SqliteConnection, ds: &Dataset) -> Vec<i32> {
 			.execute(conn)
 			.unwrap();
 	}
+	for (post, account) in &ds.likes {
+		sql_query("INSERT OR IGNORE INTO likes (post_id, username) VALUES (?, ?)")
+			.bind::<Integer, _>(post_ids[*post])
+			.bind::<Text, _>(&ds.accounts[*account].0)
+			.execute(conn)
+			.unwrap();
+	}
 	post_ids
 }
 
 /// Assert every stored row satisfies the schema invariants that the spec's
-/// `World` invariants require (foreign keys, no self-parenting, timelines
-/// referencing existing posts).
+/// `World` invariants require (foreign keys, no self-parenting, timelines and
+/// likes referencing existing posts).
 fn check_invariants(conn: &mut SqliteConnection) {
 	let dump = dump_all(conn);
 	let usernames: Vec<&str> = dump.accounts.iter().map(|a| a.username.as_str()).collect();
@@ -364,6 +392,16 @@ fn check_invariants(conn: &mut SqliteConnection) {
 			"timeline entry must reference an existing post"
 		);
 	}
+	for like in &dump.likes {
+		assert!(
+			post_ids.contains(&like.post_id),
+			"like must reference an existing post"
+		);
+		assert!(
+			usernames.contains(&like.username.as_str()),
+			"like must reference an existing account"
+		);
+	}
 }
 
 #[derive(Clone, Debug)]
@@ -382,6 +420,7 @@ struct Dataset {
 	sessions: Vec<(usize, i64)>,
 	follows: Vec<(usize, usize)>,
 	timelines: Vec<usize>,
+	likes: Vec<(usize, usize)>,
 }
 
 impl Arbitrary for Dataset {
@@ -436,12 +475,27 @@ impl Arbitrary for Dataset {
 		let timelines = (0..n_timelines)
 			.map(|_| usize::arbitrary(g) % n_posts)
 			.collect();
+		// Likes reference (post position, account position); duplicates are
+		// allowed and collapse on the `(post_id, username)` primary key.
+		let likes = if n_posts == 0 {
+			Vec::new()
+		} else {
+			(0..usize::arbitrary(g) % (n_posts + 1))
+				.map(|_| {
+					(
+						usize::arbitrary(g) % n_posts,
+						usize::arbitrary(g) % n_accounts,
+					)
+				})
+				.collect()
+		};
 		Dataset {
 			accounts,
 			posts,
 			sessions,
 			follows,
 			timelines,
+			likes,
 		}
 	}
 }
@@ -502,7 +556,14 @@ fn migrations_create_expected_tables() {
 	let db = TempDb::new("tables");
 	let mut conn = db.establish();
 	let names = table_names(&mut conn);
-	for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+	for expected in [
+		"accounts",
+		"posts",
+		"sessions",
+		"follows",
+		"timelines",
+		"likes",
+	] {
 		assert!(
 			names.contains(&expected.to_string()),
 			"missing table {expected}"
@@ -515,16 +576,23 @@ fn migrations_create_expected_tables() {
 fn migrations_are_reentrant() {
 	let db = TempDb::new("reentrant");
 	let mut conn = db.establish();
-	assert_eq!(applied_migration_count(&mut conn), 2);
+	assert_eq!(applied_migration_count(&mut conn), 3);
 	// running the migrations again on the same connection is a no-op
 	assert!(conn.run_pending_migrations(MIGRATIONS).unwrap().is_empty());
 	assert!(!conn.has_pending_migration(MIGRATIONS).unwrap());
 	drop(conn);
 	// and a fresh connection to the same file starts from the migrated state
 	let mut conn2 = db.establish();
-	assert_eq!(applied_migration_count(&mut conn2), 2);
+	assert_eq!(applied_migration_count(&mut conn2), 3);
 	assert!(conn2.run_pending_migrations(MIGRATIONS).unwrap().is_empty());
-	for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+	for expected in [
+		"accounts",
+		"posts",
+		"sessions",
+		"follows",
+		"timelines",
+		"likes",
+	] {
 		assert!(table_names(&mut conn2).contains(&expected.to_string()));
 	}
 }
@@ -560,13 +628,18 @@ fn restart_preserves_data() {
 		"INSERT INTO timelines (post_id, seq) VALUES (2, 1)",
 	)
 	.unwrap();
+	exec(
+		&mut conn,
+		"INSERT INTO likes (post_id, username) VALUES (2, 'alice')",
+	)
+	.unwrap();
 	let before = dump_all(&mut conn);
 	drop(conn);
 
 	let mut conn2 = db.establish();
 	let after = dump_all(&mut conn2);
 	assert_eq!(before, after);
-	assert_eq!(applied_migration_count(&mut conn2), 2);
+	assert_eq!(applied_migration_count(&mut conn2), 3);
 }
 
 #[test]
@@ -663,6 +736,29 @@ fn foreign_key_violations_are_rejected() {
 		"INSERT INTO timelines (post_id, seq) VALUES (1, 0)",
 	)
 	.unwrap();
+
+	// a like references a stored post and a registered account
+	assert!(
+		exec(
+			&mut conn,
+			"INSERT INTO likes (post_id, username) VALUES (99, 'alice')"
+		)
+		.is_err(),
+		"like with unknown post must be rejected"
+	);
+	assert!(
+		exec(
+			&mut conn,
+			"INSERT INTO likes (post_id, username) VALUES (1, 'nobody')"
+		)
+		.is_err(),
+		"like with unknown user must be rejected"
+	);
+	exec(
+		&mut conn,
+		"INSERT INTO likes (post_id, username) VALUES (1, 'alice')",
+	)
+	.unwrap();
 }
 
 #[test]
@@ -738,6 +834,29 @@ fn follow_primary_key_is_unique() {
 	);
 	assert!(err.is_err(), "duplicate follow pair must be rejected");
 	assert_eq!(dump_all(&mut conn).follows.len(), 1);
+}
+
+#[test]
+fn likes_primary_key_is_unique() {
+	let db = TempDb::new("uniq-likes");
+	let mut conn = db.establish();
+	insert_account(&mut conn, "alice", "pw", 0);
+	exec(
+		&mut conn,
+		"INSERT INTO posts (id, author, text, visibility, status, parent) VALUES (1, 'alice', 'x', 0, 0, NULL)",
+	)
+	.unwrap();
+	exec(
+		&mut conn,
+		"INSERT INTO likes (post_id, username) VALUES (1, 'alice')",
+	)
+	.unwrap();
+	let err = exec(
+		&mut conn,
+		"INSERT INTO likes (post_id, username) VALUES (1, 'alice')",
+	);
+	assert!(err.is_err(), "duplicate like pair must be rejected");
+	assert_eq!(dump_all(&mut conn).likes.len(), 1);
 }
 
 #[test]
@@ -1001,6 +1120,42 @@ fn roundtrip_timelines() {
 	assert_eq!(rows, vec![(1, 7)]);
 }
 
+#[test]
+fn roundtrip_likes() {
+	let db = TempDb::new("rt-likes");
+	let mut conn = db.establish();
+	for name in ["alice", "bob"] {
+		diesel::insert_into(accounts::table)
+			.values((
+				accounts::username.eq(name),
+				accounts::password.eq("pw"),
+				accounts::default_visibility.eq(0),
+			))
+			.execute(&mut conn)
+			.unwrap();
+	}
+	diesel::insert_into(posts::table)
+		.values((
+			posts::id.eq(1),
+			posts::author.eq("alice"),
+			posts::text.eq("hello"),
+			posts::visibility.eq(0),
+			posts::status.eq(0),
+			posts::parent.eq(None::<i32>),
+		))
+		.execute(&mut conn)
+		.unwrap();
+	diesel::insert_into(likes::table)
+		.values((likes::post_id.eq(1), likes::username.eq("bob")))
+		.execute(&mut conn)
+		.unwrap();
+	let rows: Vec<(i32, String)> = likes::table
+		.select((likes::post_id, likes::username))
+		.load(&mut conn)
+		.unwrap();
+	assert_eq!(rows, vec![(1, "bob".to_string())]);
+}
+
 // ---------------------------------------------------------------------------
 // QuickCheck properties (each has a matching proof in ImplProofs.agda)
 // ---------------------------------------------------------------------------
@@ -1014,11 +1169,11 @@ quickcheck! {
 		let db = TempDb::new("reentrant-qc");
 		for _ in 0..n {
 			let mut conn = db.establish();
-			assert_eq!(applied_migration_count(&mut conn), 2);
+			assert_eq!(applied_migration_count(&mut conn), 3);
 		}
 		let mut conn = db.establish();
 		let names = table_names(&mut conn);
-		for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+		for expected in ["accounts", "posts", "sessions", "follows", "timelines", "likes"] {
 			assert!(names.contains(&expected.to_string()));
 		}
 		let dump = dump_all(&mut conn);
@@ -1027,6 +1182,7 @@ quickcheck! {
 			&& dump.sessions.is_empty()
 			&& dump.follows.is_empty()
 			&& dump.timelines.is_empty()
+			&& dump.likes.is_empty()
 	}
 
 	/// Restarting from an existing database preserves every stored row.
@@ -1053,13 +1209,13 @@ quickcheck! {
 		true
 	}
 
-	/// Duplicate follow pairs and timeline entries collapse to unique keys,
-	/// with one stored row per distinct key.
+	/// Duplicate follow pairs, timeline entries, and like rows collapse to
+	/// unique keys, with one stored row per distinct key.
 	/// Proof: `uniq-dedup-on` in ImplProofs.agda.
 	fn prop_duplicate_inserts_are_deduplicated(ds: Dataset) -> bool {
 		let db = TempDb::new("dedup-qc");
 		let mut conn = db.establish();
-		insert_dataset(&mut conn, &ds);
+		let post_ids = insert_dataset(&mut conn, &ds);
 		let dump = dump_all(&mut conn);
 
 		let mut seen_pairs: Vec<(&str, &str)> = Vec::new();
@@ -1077,6 +1233,14 @@ quickcheck! {
 			}
 			seen_pids.push(timeline.post_id);
 		}
+		let mut seen_likes: Vec<(i32, &str)> = Vec::new();
+		for like in &dump.likes {
+			let key = (like.post_id, like.username.as_str());
+			if seen_likes.contains(&key) {
+				return false;
+			}
+			seen_likes.push(key);
+		}
 
 		let distinct_follows: std::collections::BTreeSet<(&str, &str)> = ds
 			.follows
@@ -1090,8 +1254,14 @@ quickcheck! {
 			.collect();
 		let distinct_timelines: std::collections::BTreeSet<usize> =
 			ds.timelines.iter().copied().collect();
+		let distinct_likes: std::collections::BTreeSet<(i32, &str)> = ds
+			.likes
+			.iter()
+			.map(|(p, a)| (post_ids[*p], ds.accounts[*a].0.as_str()))
+			.collect();
 		dump.follows.len() == distinct_follows.len()
 			&& dump.timelines.len() == distinct_timelines.len()
+			&& dump.likes.len() == distinct_likes.len()
 	}
 
 	/// A session id is used exactly when its row is present: used ids have a

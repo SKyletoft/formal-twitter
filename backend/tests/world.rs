@@ -86,9 +86,9 @@ struct PostSpec {
 }
 
 /// A generated store: accounts, posts (a parent is always an earlier post),
-/// sessions, follow edges and timeline entries. Follow edges and timeline
-/// entries may repeat — the primary keys collapse them, like `add-follower`
-/// and `no-duplicate-posts`.
+/// sessions, follow edges, timeline entries and likes. Follow edges, timeline
+/// entries and likes may repeat — the primary keys collapse them, like
+/// `add-follower`, `no-duplicate-posts`, and `no-duplicate-likes`.
 #[derive(Clone, Debug)]
 struct WorldModel {
 	accounts: Vec<(String, String, i32)>,
@@ -96,6 +96,7 @@ struct WorldModel {
 	sessions: Vec<(usize, i32)>,
 	follows: Vec<(usize, usize)>,
 	timelines: Vec<usize>,
+	likes: Vec<(usize, usize)>,
 }
 
 impl Arbitrary for WorldModel {
@@ -152,12 +153,27 @@ impl Arbitrary for WorldModel {
 				.map(|_| usize::arbitrary(g) % n_posts)
 				.collect()
 		};
+		// Likes reference (post position, account position); duplicates are
+		// allowed and collapse on the `(post_id, username)` primary key.
+		let likes = if n_posts == 0 {
+			Vec::new()
+		} else {
+			(0..usize::arbitrary(g) % (n_posts + 1))
+				.map(|_| {
+					(
+						usize::arbitrary(g) % n_posts,
+						usize::arbitrary(g) % n_accounts,
+					)
+				})
+				.collect()
+		};
 		WorldModel {
 			accounts,
 			posts,
 			sessions,
 			follows,
 			timelines,
+			likes,
 		}
 	}
 }
@@ -215,18 +231,33 @@ fn store(conn: &mut SqliteConnection, ds: &WorldModel) {
 			.execute(conn)
 			.expect("the model only stores valid timeline entries");
 	}
+	for (post, account) in &ds.likes {
+		sql_query("INSERT OR IGNORE INTO likes (post_id, username) VALUES (?, ?)")
+			.bind::<Integer, _>(*post as i32)
+			.bind::<Text, _>(&ds.accounts[*account].0)
+			.execute(conn)
+			.expect("the model only stores valid likes");
+	}
 }
 
-/// The post the model says `post-at i` must return, replies included —
-/// newest first, the order `successful-reply` builds them in.
+/// The post the model says `post-at i` must return, replies and likes
+/// included — replies newest first (the order `successful-reply` builds them
+/// in), likes ascending by username (the order the accessor reads them
+/// back in, duplicates collapsed).
 fn model_post(ds: &WorldModel, i: usize) -> Post {
 	let p = &ds.posts[i];
+	let likers: std::collections::BTreeSet<String> = ds
+		.likes
+		.iter()
+		.filter(|(post, _)| *post == i)
+		.map(|(_, account)| ds.accounts[*account].0.clone())
+		.collect();
 	Post {
 		author: ds.accounts[p.author].0.clone(),
 		text: p.text.clone(),
 		visibility: visibility(p.visibility),
 		status: status(p.status),
-		likes: Vec::new(),
+		likes: likers.into_iter().collect(),
 		replies: ds
 			.posts
 			.iter()
@@ -379,20 +410,57 @@ quickcheck! {
 		true
 	}
 
-	/// `Post.likes` is empty for every post, so it has no duplicates
-	/// (`no-duplicate-likes`) until the `likes` table exists.
-	/// Proof: `s-no-duplicate-likes` in ImplProofs.agda.
-	fn prop_likes_are_empty_and_unique(ds: WorldModel) -> bool {
+	/// `Post.likes` lists exactly the likers of a post: every listed username
+	/// has a stored like row (soundness), every stored row's username is
+	/// listed (completeness), the list has no duplicates
+	/// (`no-duplicate-likes`), and it is ascending by username — the
+	/// accessor's deterministic total order. The Agda model is order-free
+	/// (the spec's `uniq` is), so the proofs state the membership equivalence
+	/// and the uniqueness; the ordering clause pins the accessor's
+	/// `ORDER BY username ASC`.
+	/// Proof: `s-likes-∈-iff-row` and `s-no-duplicate-likes` in
+	/// ImplProofs.agda.
+	fn prop_likes_match_the_model(ds: WorldModel) -> bool {
 		let db = TempDb::new("likes");
 		let mut conn = connect(&db.path).unwrap();
 		store(&mut conn, &ds);
 		let mut world = World::new(&mut conn);
-		(0..ds.posts.len() as i32).all(|pid| {
-			world
-				.post_at(pid)
-				.map(|p| p.likes.is_empty())
-				.unwrap_or(true)
-		})
+		for i in 0..ds.posts.len() {
+			let Some(likes) = world.post_at(i as i32).map(|p| p.likes) else {
+				return false;
+			};
+			let likers: Vec<String> = ds
+				.likes
+				.iter()
+				.filter(|(post, _)| *post == i)
+				.map(|(_, account)| ds.accounts[*account].0.clone())
+				.collect();
+			// Soundness: every listed username liked the post.
+			let sound = likes.iter().all(|u| likers.contains(u));
+			// Completeness: every stored like is listed.
+			let complete = likers.iter().all(|u| likes.contains(u));
+			// No duplicates (`no-duplicate-likes`).
+			let mut sorted = likes.clone();
+			sorted.sort_unstable();
+			let n = sorted.len();
+			sorted.dedup();
+			let unique = sorted.len() == n;
+			// Ascending by username: the accessor's total order.
+			let mut asc = likes.clone();
+			asc.sort_unstable();
+			let ordered = asc == likes;
+			if !sound || !complete || !unique || !ordered {
+				return false;
+			}
+		}
+		// `World::likes` agrees with `post-at`'s `likes` field, and an unused
+		// id has no post and no likes.
+		let agree = (0..ds.posts.len() as i32)
+			.all(|pid| world.post_at(pid).map(|p| p.likes) == Some(world.likes(pid)));
+		let unused = (0..3).all(|k| {
+			world.likes(ds.posts.len() as i32 + k).is_empty()
+		});
+		agree && unused
 	}
 
 	/// `follows` holds exactly for the stored edges: duplicate follow commands

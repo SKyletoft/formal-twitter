@@ -7,6 +7,7 @@
 //! | `session-at`        | [`World::session_at`]         | `sessions`    |
 //! | `post-at`           | [`World::post_at`]            | `posts`       |
 //! | `follows`           | [`World::follows`]            | `follows`     |
+//! | `Post.likes`        | [`World::likes`]              | `likes`       |
 //! | `newest-first`      | [`World::newest_first`]       | `timelines`   |
 //! | `used-post-ids`     | [`World::used_post_ids`]      | `posts`       |
 //! | `used-session-ids`  | [`World::used_session_ids`]   | `sessions`    |
@@ -27,9 +28,11 @@
 //!   never its own parent; `no-duplicate-replies` is proved as
 //!   `s-replies-desc-uniq` in `ImplProofs.agda` and checked by
 //!   `prop_post_at_lists_its_replies`.
-//! * `Post.likes` is always `[]`. `Post.likes` (and `no-duplicate-likes`) has
-//!   no table yet — see the note in [`crate::schema`] — so the accessor
-//!   reports no likes rather than inventing state.
+//! * `Post.likes` lists the likers of a post ascending by username, a
+//!   deterministic total order (the spec's `no-duplicate-likes` is order-free;
+//!   `return-post` only counts them). The `(post_id, username)` primary key
+//!   gives `no-duplicate-likes`, and `like-post` has no `user ∉ likes`
+//!   precondition, so a repeated like collapses idempotently.
 //! * `follows` is total (`Bool`), mirroring `World.follows` as a relation
 //!   updated by `add-follower`/`remove-follower`; the `(follower, followee)`
 //!   primary key makes it a set, so duplicate `follow` commands collapse.
@@ -48,7 +51,7 @@ use diesel::{
 	sqlite::SqliteConnection,
 };
 
-use crate::schema::{accounts, follows, posts, sessions, timelines};
+use crate::schema::{accounts, follows, likes, posts, sessions, timelines};
 
 /// `spec/Twitter.agda` `Visibility`: `everyone` or `followers-only`.
 /// Stored as `0`/`1` with `CHECK (… IN (0, 1))`.
@@ -72,10 +75,9 @@ pub struct Account {
 	pub default_visibility: Visibility,
 }
 
-/// `spec/Twitter.agda` `Post`. `likes` is always empty until the `likes`
-/// table exists (see the module docs); `replies` is derived from
-/// `posts.parent`, newest first (descending id), the order
-/// `successful-reply` builds them in.
+/// `spec/Twitter.agda` `Post`. `likes` lists the likers ascending by
+/// username; `replies` is derived from `posts.parent`, newest first
+/// (descending id), the order `successful-reply` builds them in.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Post {
 	pub author: String,
@@ -237,7 +239,7 @@ impl<'c> World<'c> {
 			text,
 			visibility,
 			status,
-			likes: Vec::new(),
+			likes: self.likes_of(pid),
 			replies: self.replies_of(pid),
 			parent,
 		})
@@ -255,6 +257,25 @@ impl<'c> World<'c> {
 			.select(posts::id)
 			.load(self.conn)
 			.expect("the posts table satisfies its schema constraints")
+	}
+
+	/// `Post.likes`: the usernames that liked `pid`, ascending. The
+	/// `(post_id, username)` primary key makes the list duplicate-free
+	/// (`no-duplicate-likes`); a post nobody liked has none, and a deleted
+	/// post keeps its likes (`delete-post` keeps the row).
+	pub fn likes(&mut self, pid: i32) -> Vec<String> {
+		self.likes_of(pid)
+	}
+
+	/// The stored likers of `pid` in ascending username order — a total order,
+	/// the same tie-break pattern `newest_first` uses for its `seq` ties.
+	fn likes_of(&mut self, pid: i32) -> Vec<String> {
+		likes::table
+			.filter(likes::post_id.eq(pid))
+			.order(likes::username.asc())
+			.select(likes::username)
+			.load(self.conn)
+			.expect("the likes table satisfies its schema constraints")
 	}
 
 	/// `follows follower followee`: whether the stored follow relation holds.
@@ -307,7 +328,7 @@ impl<'c> World<'c> {
 mod tests {
 	use diesel::prelude::*;
 	use diesel::sql_query;
-	use diesel::sql_types::Text;
+	use diesel::sql_types::{Integer, Text};
 	use diesel::sqlite::SqliteConnection;
 
 	use super::{Account, Post, PostStatus, SessionStatus, Visibility, World};
@@ -410,6 +431,17 @@ mod tests {
 			.bind::<Text, _>(followee)
 			.execute(conn)
 			.expect("following satisfies the schema");
+	}
+
+	/// `like-post` is idempotent (`Post.likes` is a set, so a repeated like
+	/// collapses), hence the helper ignores a duplicate key just like the
+	/// `(post_id, username)` primary key does.
+	fn like(conn: &mut SqliteConnection, post_id: i32, username: &str) {
+		sql_query("INSERT OR IGNORE INTO likes (post_id, username) VALUES (?, ?)")
+			.bind::<Integer, _>(post_id)
+			.bind::<Text, _>(username)
+			.execute(conn)
+			.expect("liking a post satisfies the schema");
 	}
 
 	fn add_to_timeline(conn: &mut SqliteConnection, post_id: i32, seq: i32) {
@@ -644,6 +676,78 @@ mod tests {
 		follow(&mut conn, "alice", "bob");
 		let mut world = World::new(&mut conn);
 		assert!(world.follows("alice", "bob"));
+	}
+
+	/// `post-at` reports the stored likes ascending by username; a repeated
+	/// like collapses (the primary key is `(post_id, username)`), a post
+	/// nobody liked has none, and a deleted tombstone keeps its likes.
+	/// Proof: `s-likes-∈-iff-row` and `s-no-duplicate-likes` in
+	/// ImplProofs.agda.
+	#[test]
+	fn post_at_reports_stored_likes() {
+		let db = TempDb::new("likes");
+		let mut conn = connect(&db.path).unwrap();
+		for name in ["carol", "alice", "bob"] {
+			register(&mut conn, name, "pw", Visibility::Everyone);
+		}
+		let liked = publish(
+			&mut conn,
+			"alice",
+			"hello",
+			Visibility::Everyone,
+			PostStatus::Live,
+			None,
+		);
+		let tombstone = publish(
+			&mut conn,
+			"alice",
+			"gone",
+			Visibility::Everyone,
+			PostStatus::Deleted,
+			None,
+		);
+		let unliked = publish(
+			&mut conn,
+			"alice",
+			"quiet",
+			Visibility::Everyone,
+			PostStatus::Live,
+			None,
+		);
+		// Stored in an order that differs from the read-back order.
+		like(&mut conn, liked, "carol");
+		like(&mut conn, liked, "alice");
+		like(&mut conn, liked, "bob");
+		// A repeated like collapses: the likers are a set.
+		like(&mut conn, liked, "carol");
+		like(&mut conn, tombstone, "bob");
+		let mut world = World::new(&mut conn);
+		assert_eq!(
+			world.likes(liked),
+			vec!["alice".to_string(), "bob".to_string(), "carol".to_string(),]
+		);
+		assert_eq!(
+			world.post_at(liked).map(|p| p.likes),
+			Some(vec![
+				"alice".to_string(),
+				"bob".to_string(),
+				"carol".to_string(),
+			])
+		);
+		// No duplicates (`no-duplicate-likes`), and ascending by username.
+		let likes = world.likes(liked);
+		let mut sorted = likes.clone();
+		sorted.sort_unstable();
+		sorted.dedup();
+		assert_eq!(sorted, likes);
+		// A post nobody liked has no likes.
+		assert!(world.likes(unliked).is_empty());
+		// A deleted post keeps its likes.
+		assert_eq!(world.likes(tombstone), vec!["bob".to_string()]);
+		// An id that was never used has no post, and no likes either.
+		assert_eq!(world.post_at(unliked + 1), None);
+		assert!(world.likes(unliked + 1).is_empty());
+		assert!(world.likes(0).is_empty());
 	}
 
 	/// `newest-first` returns the timeline ordered by `seq` descending, with

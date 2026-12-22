@@ -134,14 +134,21 @@ mod tests {
 		let db = TempDb::new("fresh");
 		let mut conn = connect(&db.path).unwrap();
 		let names = table_names(&mut conn);
-		for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+		for expected in [
+			"accounts",
+			"posts",
+			"sessions",
+			"follows",
+			"timelines",
+			"likes",
+		] {
 			assert!(
 				names.contains(&expected.to_string()),
 				"missing table {expected}"
 			);
 		}
 		assert!(names.contains(&"__diesel_schema_migrations".to_string()));
-		assert_eq!(applied_migration_count(&mut conn), 2);
+		assert_eq!(applied_migration_count(&mut conn), 3);
 		assert!(!conn.has_pending_migration(EMBEDDED_MIGRATIONS).unwrap());
 	}
 
@@ -166,10 +173,17 @@ mod tests {
 		}
 		for _ in 0..3 {
 			let mut conn = connect(&db.path).unwrap();
-			assert_eq!(applied_migration_count(&mut conn), 2);
+			assert_eq!(applied_migration_count(&mut conn), 3);
 			assert!(!conn.has_pending_migration(EMBEDDED_MIGRATIONS).unwrap());
 			let names = table_names(&mut conn);
-			for expected in ["accounts", "posts", "sessions", "follows", "timelines"] {
+			for expected in [
+				"accounts",
+				"posts",
+				"sessions",
+				"follows",
+				"timelines",
+				"likes",
+			] {
 				assert!(names.contains(&expected.to_string()));
 			}
 			let rows: Vec<AuthorTextRow> = sql_query(
