@@ -1342,6 +1342,40 @@ async fn follow_user_denies_unregistered_followee() {
 }
 
 #[rocket::async_test]
+async fn following_an_unregistered_name_is_denied_until_it_registers() {
+	let flow = Flow::new("follow-then-register").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+	let before = flow.state();
+
+	// `t-follow-deviation`: following a name the account table does not hold
+	// is `Denied` — the schema's foreign keys, while the spec's `follow-user`
+	// has no existence premise — and no row is stored. Proof:
+	// `t-follow-deviation`, `wf-follow-unregistered-inert` (section 14).
+	let (status, json) = flow.follow(alice, "nobody").await;
+	assert_eq!((status, json), denied(), "unregistered followee");
+	assert_eq!(flow.state(), before);
+
+	// The denial is decided by the account table *now*, not by a snapshot
+	// taken when the session was issued: once `nobody` registers, the same
+	// follow succeeds and stores the edge. Proof: `t-register-fresh` for the
+	// registration, `t-follow` for the follow (its only premise is a valid
+	// session), `wf-follow-success` for the post-state.
+	flow.signup("nobody", "pw").await;
+	let (status, json) = flow.follow(alice, "nobody").await;
+	assert_eq!((status, json), ok(), "follow after registration");
+	let state = flow.state();
+	assert_eq!(
+		state.follows,
+		BTreeSet::from([("alice".to_string(), "nobody".to_string())])
+	);
+	// The registration stored `nobody` with the `everyone` default
+	// (`create-account`), and nothing else changed. Proof: `t-register-fresh`.
+	assert_eq!(state.accounts.get("nobody").map(|(_, vis)| *vis), Some(0));
+	assert_eq!(state.accounts.len(), before.accounts.len() + 1);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
 async fn unfollow_user_removes_the_edge() {
 	let flow = Flow::new("unfollow").await;
 	let alice = login_with(&flow, "alice", "pw").await;

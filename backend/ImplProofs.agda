@@ -4973,3 +4973,204 @@ wst-after-logout-inert S rest sid u vis cmd hsess hsid hvalid hextract =
                (cong (λ s → (s , tr-expired))
                      (sym (cong proj₁
                        (wf-logout-post S rest sid u vis hsess hsid hvalid)))))
+--------------------------------------------------------------------------------
+-- 18. The unknown-users flow over the wire: duplicate signup and unknown
+--     follow / unfollow targets
+--
+-- `tests/unknown_users_flow.rs` drives six endpoints over the local Rocket
+-- client against a database *file*: `signup`, `login`, `logout`,
+-- `follow-user`, `unfollow-user` and `post-tweet`.  The angle is the name the
+-- account table does not hold: a duplicate `signup`, a `follow` and an
+-- `unfollow` aimed at a never-registered name, and the precedence between
+-- those failures and an expired session (`failed-access` decides first, so a
+-- follow of an unknown name over a revoked id answers `expired`).  The wire
+-- half of the pipeline is section 10 (`wd-signup`, `wd-login`, `wd-logout`,
+-- `wd-follow`, `wd-unfollow`, `wd-post-tweet`), the single-step equations are
+-- section 8.6 (`t-register-duplicate`, `t-follow-deviation`, `t-unfollow`,
+-- `t-access-inert`, `t-publish-post`), and the sequence-level follow facts are
+-- section 14.
+--
+-- The flow's six endpoints are six of the seven constructors of `WFFollow`
+-- (section 14.1 — only `wff-get`, the read, is absent), so the flow's sequence
+-- is `wff-seq` and section 14's lemmas apply verbatim:
+-- `wf-follow-unregistered-inert`, `wf-follow-expired-inert`,
+-- `wf-unfollow-expired-inert`, `wf-follow-success`, `wf-unfollow-success`.
+-- This section states what the unknown-users angle adds on top:
+--
+--   * the duplicate signup's inertness over this flow's sequence
+--     (`wff-signup-failed-inert`): `failed-create-account` leaves the whole
+--     world — accounts, sessions, posts, edges, timelines and both counters —
+--     untouched, so a duplicate `signup` mid-flow changes nothing the rest of
+--     the flow reads.  This is the §11 `wf-signup-failed-inert` fact (stated
+--     there over the auth flow's `wf-seq`) restated over `wff-seq`; the
+--     properties run the same check on the stored rows after every step.
+--   * the two id invariants carried across *every* step of the flow.  The
+--     properties check, after every step that issues, that the issued session
+--     or post id was unused before the step: `wf-fresh` (§11) and
+--     `wf-fresh-pid` (§12) on the post-state, with `wf-login-issues-unused`
+--     (§11) and `wf-publish-issues-unused` (§12) as the "was unused" half.
+--     The preservation lemmas of sections 11 and 12 cover the auth and tweet
+--     flows' steps, but not this flow's full set: `wf-fresh` was not proved
+--     for `follow`, `unfollow` or `publish`, and `wf-fresh-pid` was not proved
+--     for `logout` or `unfollow`.  The three session-id preservation lemmas
+--     (`wf-fresh-follow-sess`, `wf-fresh-unfollow-sess`,
+--     `wf-fresh-publish-sess`) and the two post-id ones (`wf-fresh-revoke-pid`,
+--     `wf-fresh-unfollow-pid`) close those gaps — each step leaves the ids and
+--     the counter of the invariant alone on every branch — and the two
+--     composition lemmas (`wf-fresh-wff`, `wf-fresh-pid-wff`) fold them, with
+--     the sections 11 and 12 lemmas, into "every step of this flow keeps each
+--     invariant".  The seventh constructor `wff-get` is covered too: the read
+--     never writes the session (`wf-fresh-read-anon-sess`,
+--     `wf-fresh-read-auth-sess`), and the section 12 read lemmas cover it for
+--     the post ids.
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 18.1 A duplicate signup leaves the world untouched, over the sequence
+
+-- `failed-create-account`: the second `signup` of a held name is the schema's
+-- unique violation, and it stores nothing — not even a counter bump.  Over
+-- this flow's sequence, the store the rest of the flow starts from is the one
+-- the failed step saw, so the properties' "the stored world equals the
+-- modelled one after every step" check holds across a duplicate.
+wff-signup-failed-inert :
+  ∀ S cs u pw c →
+  accs-lookup (ts-accs S) u ≡ just c →
+  proj₁ (wff-seq S (wff-signup u pw ∷ cs)) ≡ proj₁ (wff-seq S cs)
+wff-signup-failed-inert S cs u pw c h
+  with accs-lookup (ts-accs S) u | h
+... | just cc | refl = refl
+
+-- 18.2 The id invariants survive the flow's steps
+--
+-- Each lemma below says that the step leaves the ids and the counter of the
+-- invariant alone, on every branch — including the `failed-access` and the
+-- unregistered-followee branches, which leave the whole world untouched — so
+-- the invariant carries over unchanged.
+
+-- `follow-user`: the success branch writes `ts-fols` only, and the other two
+-- branches store nothing.
+wf-fresh-follow-sess :
+  ∀ S sid followee →
+  wf-fresh S → wf-fresh (proj₁ (t-step S (tc-follow sid followee)))
+wf-fresh-follow-sess S sid followee hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , vis)
+  with accs-lookup (ts-accs S) followee
+... | nothing = hf
+... | just _ = hf
+
+-- `unfollow-user`: both branches write `ts-fols` only (the expired branch
+-- stores nothing).
+wf-fresh-unfollow-sess :
+  ∀ S sid followee →
+  wf-fresh S → wf-fresh (proj₁ (t-step S (tc-unfollow sid followee)))
+wf-fresh-unfollow-sess S sid followee hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , vis) = hf
+
+-- `publish`: every branch writes `ts-posts`, `ts-tls` and `ts-npid` only —
+-- the session rows and the session counter are the ones the step saw.
+wf-fresh-publish-sess :
+  ∀ S sid txt parent →
+  wf-fresh S → wf-fresh (proj₁ (t-step S (tc-publish sid txt parent)))
+wf-fresh-publish-sess S sid txt parent hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , dv)
+  with parent
+... | nothing = hf
+... | just ppid
+  with t-can-read? S u ppid
+... | false = hf
+... | true
+  with t-post-at S ppid
+... | nothing = hf
+... | just ppost = hf
+
+-- `logout`: both branches flip the session row's flag only — `ts-posts` and
+-- `ts-npid` are the ones the step saw.
+wf-fresh-revoke-pid :
+  ∀ S sid →
+  wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-revoke sid)))
+wf-fresh-revoke-pid S sid hf
+  with t-valid? S sid
+... | nothing = hf
+... | just _ = hf
+
+-- `unfollow-user` again, for the other invariant: the same "writes `ts-fols`
+-- only" fact.
+wf-fresh-unfollow-pid :
+  ∀ S sid followee →
+  wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-unfollow sid followee)))
+wf-fresh-unfollow-pid S sid followee hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , vis) = hf
+
+-- The two reads, for the session invariant: the read is the seventh
+-- `WFFollow` constructor (`wff-get`), the one step the test file does not
+-- drive, but the composition below covers it.  The anonymous read leaves the
+-- store at `S` on every branch (`t-read-anon`), and the logged-in read leaves
+-- it at `S` on every branch (the `tc-read-post` clauses of `t-step`), so
+-- `wf-fresh` carries over.
+wf-fresh-read-anon-sess :
+  ∀ S pid →
+  wf-fresh S → wf-fresh (proj₁ (t-step S (tc-read-post nothing pid)))
+wf-fresh-read-anon-sess S pid hf
+  with t-post-at S pid
+... | nothing = hf
+... | just p
+  with t-is-public-post? p
+... | true = hf
+... | false = hf
+
+wf-fresh-read-auth-sess :
+  ∀ S sid pid →
+  wf-fresh S → wf-fresh (proj₁ (t-step S (tc-read-post (just sid) pid)))
+wf-fresh-read-auth-sess S sid pid hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = hf
+... | just p
+  with t-can-read-post? S u p
+... | false = hf
+... | true = hf
+
+-- 18.3 Every step of the flow keeps each invariant
+--
+-- The composition the properties' freshness check runs: each of the seven
+-- constructors of `WFFollow`, discharged by the section 11 or 12 lemma for its
+-- command (signup, login, the two reads) or by the section 18.2 lemma above
+-- (logout, follow, unfollow, publish).  The read is the one step the test
+-- file does not drive, but it is a `WFFollow` constructor, so the composition
+-- covers it too, via the two read lemmas of section 18.2.
+
+wf-fresh-wff :
+  ∀ S a → wf-fresh S → wf-fresh (proj₁ (t-step S (wff-command a)))
+wf-fresh-wff S (wff-signup u pw) hf     = wf-fresh-register S u pw hf
+wf-fresh-wff S (wff-login u pw) hf      = wf-fresh-auth S u pw hf
+wf-fresh-wff S (wff-logout sid) hf      = wf-fresh-revoke S sid hf
+wf-fresh-wff S (wff-follow sid f) hf    = wf-fresh-follow-sess S sid f hf
+wf-fresh-wff S (wff-unfollow sid f) hf  = wf-fresh-unfollow-sess S sid f hf
+wf-fresh-wff S (wff-publish sid txt) hf = wf-fresh-publish-sess S sid txt nothing hf
+wf-fresh-wff S (wff-get msid pid) hf
+  with msid
+... | nothing = wf-fresh-read-anon-sess S pid hf
+... | just sid = wf-fresh-read-auth-sess S sid pid hf
+
+wf-fresh-pid-wff :
+  ∀ S a → wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (wff-command a)))
+wf-fresh-pid-wff S (wff-signup u pw) hf        = wf-fresh-signup S u pw hf
+wf-fresh-pid-wff S (wff-login u pw) hf         = wf-fresh-pid-auth S u pw hf
+wf-fresh-pid-wff S (wff-logout sid) hf         = wf-fresh-revoke-pid S sid hf
+wf-fresh-pid-wff S (wff-follow sid f) hf       = wf-fresh-follow S sid f hf
+wf-fresh-pid-wff S (wff-unfollow sid f) hf     = wf-fresh-unfollow-pid S sid f hf
+wf-fresh-pid-wff S (wff-publish sid txt) hf    = wf-fresh-publish S sid txt nothing hf
+wf-fresh-pid-wff S (wff-get nothing pid) hf    = wf-fresh-read-anon S pid hf
+wf-fresh-pid-wff S (wff-get (just sid) pid) hf = wf-fresh-read-auth S sid pid hf

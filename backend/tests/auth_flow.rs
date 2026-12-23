@@ -1056,6 +1056,46 @@ async fn the_flow_survives_closing_and_reopening_the_database() {
 }
 
 #[rocket::async_test]
+async fn a_duplicate_signup_still_fails_after_the_database_is_reopened() {
+	let flow = Flow::new("signup-restart").await;
+	flow.signup("alice", "pw").await;
+	let stored = flow.state();
+
+	// Close the instance and serve the same file again: the reopened
+	// database holds exactly what the flow stored. Proof: the reentrancy
+	// contract (`boot-dbⁿ-idem`, `boot-preserves-data`, section 1).
+	let flow = flow.restart().await;
+	assert_eq!(flow.state(), stored);
+
+	// `failed-create-account` on the reopened database: the duplicate still
+	// answers `signup-failed` — the account table the second instance reads
+	// is the one the flow left behind, so the premise `username ∈ accounts`
+	// holds across the restart, and nothing is stored. Proof:
+	// `t-register-duplicate`, `wf-signup-failed-inert`.
+	let (status, json) = flow.signup("alice", "other").await;
+	assert_eq!(
+		(status, json),
+		(
+			Status::BadRequest,
+			Some(serde_json::json!({ "error": "signup_failed" }))
+		),
+		"duplicate signup after restart"
+	);
+	assert_eq!(flow.state(), stored);
+
+	// A name the flow never used is still fresh after the restart. Proof:
+	// `t-register-fresh`.
+	let (status, json) = flow.signup("bob", "pw").await;
+	assert_eq!(
+		(status, json),
+		(Status::Ok, None),
+		"fresh signup after restart"
+	);
+	assert_eq!(flow.state().accounts.len(), 2);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
 async fn a_malformed_logout_body_is_rejected() {
 	let flow = Flow::new("bad-body").await;
 	// Transport contracts, not spec `∀`s: `to-request` only emits a logout
