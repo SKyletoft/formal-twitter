@@ -1,21 +1,25 @@
 open import Agda.Builtin.Bool                         using (Bool; true; false)
 open import Agda.Builtin.Maybe                        using (Maybe; just; nothing)
 open import Agda.Builtin.Nat                          using (Nat; zero; suc)
-open import Agda.Builtin.Sigma                        using (_,_)
+open import Agda.Builtin.Sigma                        using (Σ; _,_)
 
+open import Data.Digit                                using (Digit; toDigits; fromDigits)
 open import Data.Empty                                using (⊥; ⊥-elim)
-open import Data.List                                 using (List; []; _∷_; _++_; length; map)
-open import Data.Nat                                  using (_<_; z≤n; s≤s; s<s⁻¹; pred)
+open import Data.Fin.Base                             using (Fin; toℕ)
+open import Data.List                                 using (List; []; _∷_; _++_; length;
+                                                             map; reverse; foldl)
+open import Data.Nat                                  using (_+_; _*_; _<_; _≤_; z≤n; s≤s; s<s⁻¹; pred)
 open import Data.Nat.Properties                       using (<-trans; <-irrefl;
                                                              n<1+n; m≤n⇒m≤1+n;
-                                                             m<1+n⇒m<n∨m≡n)
+                                                             m<1+n⇒m<n∨m≡n;
+                                                             m≤n⇒m<n∨m≡n; 1+n≢0; _<?_)
                                           renaming (_≟_ to _≟ₙ_)
 open import Data.Product                              using (proj₁; proj₂; ∃-syntax)
 open import Data.String                               using (String)
                                           renaming (_≟_ to _≟ₛ_)
 open import Data.Sum                                  using (_⊎_; inj₁; inj₂)
-open import Data.Unit                                 using (tt)
-open import Function                                  using (_∘_; _$_)
+open import Data.Unit                                 using (tt; ⊤)
+open import Function                                  using (_∘_; _$_; flip)
 open import Relation.Binary.Definitions               using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality     using (_≡_; _≢_; refl; sym; trans; subst; cong; cong₂)
 open import Relation.Nullary.Decidable.Core          using (Dec; yes; no)
@@ -2245,3 +2249,870 @@ t-read-post-anonymous-denied S pid p hpa hip
 ... | just p' | refl
   with t-is-public-post? p | hip
 ... | false | refl = refl
+--------------------------------------------------------------------------------
+-- 9. Request parsing: decoding the body of `to-request`
+--
+-- The spec fixes the wire format (`Interface.agda`: the body lines joined by
+-- `unlines-crlf`, a CRLF after every line, numeric fields in canonical
+-- decimal).  This section models the backend's body parser: split the body
+-- on CRLF pairs, drop the trailing empty line the format's final CRLF
+-- produces, and decode the per-endpoint fields.  The property tests in
+-- `tests/request_parsing.rs` check the same equations over generated data;
+-- every lemma here is postulate-free.
+--
+-- The wire model is a list of characters: decimal digits (`dig`), CR, LF and
+-- any other character (`ax`).  `parse_nat` is modelled by the bounded decode
+-- `decode≤ BOUND` (the backend's `i32` narrowing); the endpoint parsers
+-- mirror the per-route field extraction of the reference parser.
+--------------------------------------------------------------------------------
+
+-- 9.1 Character model and numeric decoding
+
+data Ch : Set where
+  dig : Fin 10 → Ch
+  cr  : Ch
+  lf  : Ch
+  ax  : Ch
+
+-- CR/LF-freeness: a line the splitter never breaks
+pure : List Ch → Set
+pure []       = ⊤
+pure (cr ∷ _) = ⊥
+pure (lf ∷ _) = ⊥
+pure (_ ∷ xs) = pure xs
+
+-- every line of a line list is CR/LF-free
+data AllPure : List (List Ch) → Set where
+  ap-nil  : AllPure []
+  ap-cons : ∀ {x xs} → pure x → AllPure xs → AllPure (x ∷ xs)
+
+-- `parse_nat`'s bound: the backend narrows the spec's `Nat` to `i32`, so
+-- every value at or above 2^31 is rejected as `BadNumber`
+BOUND : Nat
+BOUND = 2147483648
+
+-- the canonical decimal digits of a nat (the spec's postulated `show`)
+td : Nat → List (Digit 10)
+td n = proj₁ (toDigits 10 {base≥2 = tt} n)
+
+-- `toDigits` never produces the empty digit list (its second witness)
+td-ne : ∀ n → td n ≢ []
+td-ne zero    ()
+td-ne (suc m) eq =
+  1+n≢0 (sym (trans (sym (cong fromDigits eq))
+                     (proj₂ (toDigits 10 {base≥2 = tt} (suc m)))))
+
+-- all-digit test and the value of a digit string
+all-dig? : List Ch → Bool
+all-dig? []           = true
+all-dig? (dig _ ∷ xs) = all-dig? xs
+all-dig? (_ ∷ _)      = false
+
+val : List Ch → Nat
+val []           = zero
+val (dig d ∷ ds) = toℕ d + val ds * 10
+val (_ ∷ _)      = zero
+
+-- the canonical rendering: `render n` is the digit string of `n`
+render : Nat → List Ch
+render n = map dig (td n)
+
+-- `val` inverts `render` on digit lists
+val-map-dig : ∀ ds → val (map dig ds) ≡ fromDigits ds
+val-map-dig []       = refl
+val-map-dig (d ∷ ds)
+  rewrite val-map-dig ds = refl
+
+val-render : ∀ n → val (render n) ≡ n
+val-render n = trans (val-map-dig (td n)) (proj₂ (toDigits 10 {base≥2 = tt} n))
+
+-- `decode` is the unbounded core of `parse_nat`: reject the empty and the
+-- non-digit strings, otherwise take the value
+decode : List Ch → Maybe Nat
+decode []       = nothing
+decode (x ∷ xs)
+  with all-dig? (x ∷ xs)
+... | true  = just (val (x ∷ xs))
+... | false = nothing
+
+all-dig?-map : ∀ ds → all-dig? (map dig ds) ≡ true
+all-dig?-map []       = refl
+all-dig?-map (d ∷ ds) = all-dig?-map ds
+
+-- on an all-digit cons, `decode` returns the value
+decode-cons-all-dig : ∀ {x xs} → all-dig? (x ∷ xs) ≡ true →
+                      decode (x ∷ xs) ≡ just (val (x ∷ xs))
+decode-cons-all-dig {x} {xs} h
+  with all-dig? (x ∷ xs) | h
+... | true | refl = refl
+
+-- on a non-empty digit list, `decode` returns the digits' value
+decode-map-dig-cons : ∀ d rest → decode (map dig (d ∷ rest)) ≡ just (fromDigits (d ∷ rest))
+decode-map-dig-cons d rest
+  rewrite decode-cons-all-dig {dig d} {map dig rest} (all-dig?-map (d ∷ rest))
+        | val-map-dig rest
+  = refl
+
+decode-map-dig-ne : ∀ {ds} → ds ≢ [] → decode (map dig ds) ≡ just (fromDigits ds)
+decode-map-dig-ne {[]}       neq = ⊥-elim (neq refl)
+decode-map-dig-ne {d ∷ rest} neq = decode-map-dig-cons d rest
+
+-- the round trip: decoding the rendering recovers the nat
+-- (`prop_parse_nat_roundtrip`)
+decode-render : ∀ n → decode (render n) ≡ just n
+decode-render n =
+  trans (decode-map-dig-ne (td-ne n))
+        (cong just (proj₂ (toDigits 10 {base≥2 = tt} n)))
+
+-- the rendering is injective (`prop_render_injective`)
+render-injective : ∀ n m → render n ≡ render m → n ≡ m
+render-injective n m eq =
+  trans (sym (val-render n)) (trans (cong val eq) (val-render m))
+
+-- the empty string is rejected (`decode-empty-nothing`)
+decode-empty-nothing : decode [] ≡ nothing
+decode-empty-nothing = refl
+
+-- every non-digit string is rejected (`decode-rejects-non-digit`,
+-- `prop_parse_nat_rejects_noncanonical`)
+decode-rejects-non-digit : ∀ {ds} → all-dig? ds ≡ false → decode ds ≡ nothing
+decode-rejects-non-digit {[]} ()
+decode-rejects-non-digit {x ∷ xs} h
+  with all-dig? (x ∷ xs) | h
+... | false | refl = refl
+
+-- the bounded decode: the `i32` narrowing of `parse_nat`
+b≤n∧n<b : ∀ {b n} → b ≤ n → n < b → ⊥
+b≤n∧n<b {b} {n} h n<b with m≤n⇒m<n∨m≡n h
+... | inj₁ b<n = <-irrefl refl (<-trans n<b b<n)
+... | inj₂ b≡n = <-irrefl refl (subst (n <_) b≡n n<b)
+
+decode≤just : Nat → Nat → Maybe Nat
+decode≤just b v with v <? b
+... | yes _ = just v
+... | no  _ = nothing
+
+decode≤ : Nat → List Ch → Maybe Nat
+decode≤ b ds
+  with decode ds
+... | nothing = nothing
+... | just v  = decode≤just b v
+
+-- an in-range value decodes to itself under the bound
+decode≤just-< : ∀ {b v} → v < b → decode≤just b v ≡ just v
+decode≤just-< {b} {v} h
+  with v <? b
+... | yes _ = refl
+... | no  f = ⊥-elim (f h)
+
+decode≤-render : ∀ b n → decode≤ b (render n) ≡ decode≤just b n
+decode≤-render b n
+  with decode (render n) | decode-render n
+... | just v | refl = refl
+
+-- overflow is rejected (`decode≤-overflow`,
+-- `prop_parse_nat_rejects_overflow`)
+decode≤-overflow : ∀ b n → b ≤ n → decode≤ b (render n) ≡ nothing
+decode≤-overflow b n h
+  rewrite decode≤-render b n
+  with n <? b
+... | yes n<b = ⊥-elim (b≤n∧n<b h n<b)
+... | no  _   = refl
+
+-- `parse_nat` proper: the bounded decode of one line
+parseNat : List Ch → Maybe Nat
+parseNat = decode≤ BOUND
+
+-- the bounded round trip for in-range nats
+decodeNat-render : ∀ {n} → n < BOUND → parseNat (render n) ≡ just n
+decodeNat-render {n} h
+  rewrite decode≤-render BOUND n
+        | decode≤just-< {BOUND} {n} h
+  = refl
+
+-- rendered strings are CR/LF-free (used by the splitting lemmas below)
+map-dig-pure : ∀ ds → pure (map dig ds)
+map-dig-pure []       = tt
+map-dig-pure (d ∷ ds) = map-dig-pure ds
+
+render-pure : ∀ n → pure (render n)
+render-pure n = map-dig-pure (td n)
+
+-- 9.2 CRLF joining and splitting
+
+-- append helpers (local, to keep the section self-contained)
+++-identity-r : ∀ {A : Set} {xs : List A} → xs ++ [] ≡ xs
+++-identity-r {xs = []}     = refl
+++-identity-r {xs = x ∷ xs} = cong (x ∷_) (++-identity-r {xs = xs})
+
+++-assoc : ∀ {A : Set} {xs ys zs : List A} → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+++-assoc {xs = []}     = refl
+++-assoc {xs = x ∷ xs} = cong (x ∷_) (++-assoc {xs = xs})
+
+-- foldl characterisation of reverse, and its laws
+rev-foldl : ∀ {A : Set} (acc : List A) (ys : List A) → foldl (flip _∷_) acc ys ≡ reverse ys ++ acc
+rev-foldl acc []       = refl
+rev-foldl acc (y ∷ ys)
+  rewrite rev-foldl (y ∷ acc) ys
+        | rev-foldl (y ∷ []) ys
+        | ++-assoc {xs = reverse ys} {ys = y ∷ []} {zs = acc}
+  = refl
+
+rev-cons : ∀ {A : Set} (x : A) (xs : List A) → reverse (x ∷ xs) ≡ reverse xs ++ x ∷ []
+rev-cons x xs = rev-foldl (x ∷ []) xs
+
+rev-app : ∀ {A : Set} (xs ys : List A) → reverse (xs ++ ys) ≡ reverse ys ++ reverse xs
+rev-app [] ys       rewrite ++-identity-r {xs = reverse ys} = refl
+rev-app (x ∷ xs) ys
+  rewrite rev-cons x (xs ++ ys)
+        | rev-app xs ys
+        | rev-cons x xs
+        | ++-assoc {xs = reverse ys} {ys = reverse xs} {zs = x ∷ []}
+  = refl
+
+rev-reverse : ∀ {A : Set} (xs : List A) → reverse (reverse xs) ≡ xs
+rev-reverse []       = refl
+rev-reverse (x ∷ xs)
+  rewrite rev-cons x xs
+        | rev-app (reverse xs) (x ∷ [])
+        | rev-cons x []
+        | rev-reverse xs
+  = refl
+
+-- the CRLF separator
+sep : List Ch
+sep = cr ∷ lf ∷ []
+
+-- `unlines-crlf` of a non-empty line list: a CRLF after every line, i.e.
+-- `joinCRL xs ++ sep`
+joinCRL : List (List Ch) → List Ch
+joinCRL []           = []
+joinCRL (x ∷ [])     = x
+joinCRL (x ∷ y ∷ ys) = x ++ sep ++ joinCRL (y ∷ ys)
+
+-- the accumulator splitter and its forward segment function: `G s acc` are
+-- the CRLF-separated segments of `reverse acc ++ s`, trailing partial
+-- segment last
+go : List Ch → List Ch → List (List Ch) → List (List Ch)
+go []       cur done = reverse done ++ (reverse cur ∷ [])
+go (cr ∷ lf ∷ rest) cur done = go rest [] ((reverse cur) ∷ done)
+go (x ∷ rest) cur done = go rest (x ∷ cur) done
+
+splitCRL : List Ch → List (List Ch)
+splitCRL s = go s [] []
+
+G : List Ch → List Ch → List (List Ch)
+G []               acc    = reverse acc ∷ []
+G (cr ∷ lf ∷ rest) acc    = reverse acc ∷ G rest []
+G (x ∷ rest)       acc    = G rest (x ∷ acc)
+
+-- `go` computes `G`, up to the (reversed) accumulated done list.  The
+-- clauses are per constructor of the head character: with the CRLF clause
+-- overlapping the cons clause, `go (x ∷ rest)` with `x` a variable is
+-- stuck, and `rewrite` only matches after literal-head reduction.
+go-correct : ∀ s cur done → go s cur done ≡ reverse done ++ G s cur
+go-correct []             cur done = refl
+go-correct (cr ∷ lf ∷ rest) cur done
+  rewrite go-correct rest [] ((reverse cur) ∷ done)
+        | rev-cons (reverse cur) done
+        | ++-assoc {xs = reverse done} {ys = reverse cur ∷ []} {zs = G rest []}
+  = refl
+go-correct (cr ∷ [])       cur done
+  rewrite go-correct [] (cr ∷ cur) done
+  = refl
+go-correct (cr ∷ dig d ∷ rest) cur done
+  rewrite go-correct rest (dig d ∷ cr ∷ cur) done
+  = refl
+go-correct (cr ∷ cr ∷ rest) cur done
+  rewrite go-correct (cr ∷ rest) (cr ∷ cur) done
+  = refl
+go-correct (cr ∷ ax ∷ rest) cur done
+  rewrite go-correct rest (ax ∷ cr ∷ cur) done
+  = refl
+go-correct (dig d ∷ rest)  cur done
+  rewrite go-correct rest (dig d ∷ cur) done
+  = refl
+go-correct (lf ∷ rest)     cur done
+  rewrite go-correct rest (lf ∷ cur) done
+  = refl
+go-correct (ax ∷ rest)     cur done
+  rewrite go-correct rest (ax ∷ cur) done
+  = refl
+
+-- `G` never returns the empty segment list
+G-ne : ∀ s acc → G s acc ≢ []
+G-ne []               acc    ()
+G-ne (cr ∷ lf ∷ rest)   acc  ()
+G-ne (cr ∷ [])           acc  ()
+G-ne (cr ∷ dig d ∷ rest) acc  x = G-ne rest (dig d ∷ cr ∷ acc) x
+G-ne (cr ∷ cr ∷ rest)    acc  x = G-ne (cr ∷ rest) (cr ∷ acc) x
+G-ne (cr ∷ ax ∷ rest)   acc  x = G-ne rest (ax ∷ cr ∷ acc) x
+G-ne (dig d ∷ rest) acc  x = G-ne rest (dig d ∷ acc) x
+G-ne (lf ∷ rest)     acc  x = G-ne rest (lf ∷ acc) x
+G-ne (ax ∷ rest)     acc  x = G-ne rest (ax ∷ acc) x
+
+-- `joinCRL` of a non-empty segment list: head, separator, tail
+joinCRL-cons-ne : ∀ (x : List Ch) {ys} → ys ≢ [] → joinCRL (x ∷ ys) ≡ x ++ sep ++ joinCRL ys
+joinCRL-cons-ne x {[]}       ne = ⊥-elim (ne refl)
+joinCRL-cons-ne x {y ∷ ys}   _  = refl
+
+-- `joinCRL` inverts `G`: joining the segments of (reverse acc ++ s)
+-- recovers it
+JG : ∀ s acc → joinCRL (G s acc) ≡ reverse acc ++ s
+JG []             acc
+  rewrite ++-identity-r {xs = reverse acc}
+  = refl
+JG (cr ∷ lf ∷ rest) acc
+  rewrite joinCRL-cons-ne (reverse acc) (G-ne rest [])
+        | JG rest []
+  = refl
+JG (cr ∷ [])       acc
+  rewrite rev-cons cr acc
+  = refl
+JG (cr ∷ dig d ∷ rest) acc
+  rewrite JG rest (dig d ∷ cr ∷ acc)
+        | rev-cons (dig d) (cr ∷ acc)
+        | rev-cons cr acc
+        | ++-assoc {xs = reverse acc ++ cr ∷ []} {ys = dig d ∷ []} {zs = rest}
+        | ++-assoc {xs = reverse acc} {ys = cr ∷ []} {zs = dig d ∷ rest}
+  = refl
+JG (cr ∷ cr ∷ rest) acc
+  rewrite JG (cr ∷ rest) (cr ∷ acc)
+        | rev-cons cr acc
+        | ++-assoc {xs = reverse acc} {ys = cr ∷ []} {zs = cr ∷ rest}
+  = refl
+JG (cr ∷ ax ∷ rest) acc
+  rewrite JG rest (ax ∷ cr ∷ acc)
+        | rev-cons ax (cr ∷ acc)
+        | rev-cons cr acc
+        | ++-assoc {xs = reverse acc ++ cr ∷ []} {ys = ax ∷ []} {zs = rest}
+        | ++-assoc {xs = reverse acc} {ys = cr ∷ []} {zs = ax ∷ rest}
+  = refl
+JG (dig d ∷ rest)  acc
+  rewrite JG rest (dig d ∷ acc)
+        | rev-cons (dig d) acc
+        | ++-assoc {xs = reverse acc} {ys = dig d ∷ []} {zs = rest}
+  = refl
+JG (lf ∷ rest)     acc
+  rewrite JG rest (lf ∷ acc)
+        | rev-cons lf acc
+        | ++-assoc {xs = reverse acc} {ys = lf ∷ []} {zs = rest}
+  = refl
+JG (ax ∷ rest)     acc
+  rewrite JG rest (ax ∷ acc)
+        | rev-cons ax acc
+        | ++-assoc {xs = reverse acc} {ys = ax ∷ []} {zs = rest}
+  = refl
+
+-- consuming a CR/LF-free prefix does not split (per head constructor: the
+-- CRLF clause of `G` makes a variable head stuck)
+G-consume : ∀ {a} → pure a → ∀ acc b → G (a ++ b) acc ≡ G b (reverse a ++ acc)
+G-consume {[]}         _  acc b = refl
+G-consume {cr ∷ a'}    () acc b
+G-consume {lf ∷ a'}    () acc b
+G-consume {dig d ∷ a'} px acc b
+  rewrite G-consume {a'} px (dig d ∷ acc) b
+        | rev-cons (dig d) a'
+        | ++-assoc {xs = reverse a'} {ys = dig d ∷ []} {zs = acc}
+  = refl
+G-consume {ax ∷ a'}    px acc b
+  rewrite G-consume {a'} px (ax ∷ acc) b
+        | rev-cons ax a'
+        | ++-assoc {xs = reverse a'} {ys = ax ∷ []} {zs = acc}
+  = refl
+
+-- the CRLF pair straddling a suffix boundary
+G-sep-app : ∀ (J : List Ch) acc → G ((sep ++ J) ++ sep) acc ≡ reverse acc ∷ G (J ++ sep) []
+G-sep-app J acc = refl
+
+-- `G` on a joined NON-EMPTY list of CR/LF-free lines (a CRLF after every
+-- line): the lines plus the trailing empty segment the final CRLF produces.
+-- The empty list is a different model case: `unlines-crlf [] = ""`, not
+-- `sep`.
+G-ucrlf : ∀ {h t} → pure h → AllPure t → G (joinCRL (h ∷ t) ++ sep) [] ≡ (h ∷ t) ++ [] ∷ []
+G-ucrlf {h} {[]}    ph ap-nil
+  rewrite G-consume {h} ph [] sep
+        | ++-identity-r {xs = reverse h}
+        | rev-reverse h
+  = refl
+G-ucrlf {h} {h' ∷ t} ph (ap-cons ph' pt)
+  rewrite ++-assoc {xs = h} {ys = sep ++ joinCRL (h' ∷ t)} {zs = sep}
+        | G-consume {h} ph [] ((sep ++ joinCRL (h' ∷ t)) ++ sep)
+        | ++-identity-r {xs = reverse h}
+        | G-sep-app (joinCRL (h' ∷ t)) (reverse h)
+        | rev-reverse h
+        | G-ucrlf {h'} {t} ph' pt
+  = refl
+
+-- `splitCRL` (unlines-crlf of a non-empty line list) recovers the line list
+-- plus the trailing empty line (`prop_split_unlines_crlf`)
+splitCRL-ucrlf : ∀ {h t} → pure h → AllPure t → splitCRL (joinCRL (h ∷ t) ++ sep) ≡ (h ∷ t) ++ [] ∷ []
+splitCRL-ucrlf {h} {t} ph pt
+  rewrite go-correct (joinCRL (h ∷ t) ++ sep) [] []
+        | G-ucrlf {h} {t} ph pt
+  = refl
+
+-- the empty list splits the empty string into one empty segment
+splitCRL-nil : splitCRL [] ≡ [] ∷ []
+splitCRL-nil = refl
+
+-- `joinCRL` inverts `splitCRL`: splitting and rejoining recovers the string
+-- (`prop_join_split_identity`)
+joinCRL-splitCRL : ∀ s → joinCRL (splitCRL s) ≡ s
+joinCRL-splitCRL s
+  rewrite go-correct s [] []
+        | JG s []
+  = refl
+
+-- consuming a CR/LF-free prefix with `go` accumulates it into `cur`
+go-pure : ∀ {p} cur done → pure p → go p cur done ≡ go [] (reverse p ++ cur) done
+go-pure {[]}        cur done _  = refl
+go-pure {dig d ∷ p} cur done px
+  rewrite go-pure {p} (dig d ∷ cur) done px
+        | rev-cons (dig d) p
+        | ++-assoc {xs = reverse p} {ys = dig d ∷ []} {zs = cur}
+  = refl
+go-pure {ax ∷ p}    cur done px
+  rewrite go-pure {p} (ax ∷ cur) done px
+        | rev-cons ax p
+        | ++-assoc {xs = reverse p} {ys = ax ∷ []} {zs = cur}
+  = refl
+go-pure {cr ∷ p}    cur done px = ⊥-elim px
+go-pure {lf ∷ p}    cur done px = ⊥-elim px
+
+-- a CR/LF-free line splits into itself
+splitCRL-pure : ∀ {p} → pure p → splitCRL p ≡ p ∷ []
+splitCRL-pure {p} pp
+  rewrite go-pure {p} [] [] pp
+        | ++-identity-r {xs = reverse p}
+        | rev-reverse p
+  = refl
+
+-- `G` through a CRLF pair in the middle: the segments of `s` (under `acc`),
+-- then those of `q`.  Induction on `s`; the `cr ∷ cr` case reduces to the
+-- tail `cr ∷ s''`.
+split-mid-G : ∀ s q acc → G (s ++ sep ++ q) acc ≡ G s acc ++ G q []
+split-mid-G []       q acc = refl
+split-mid-G (dig d ∷ s') q acc
+  rewrite split-mid-G s' q (dig d ∷ acc)
+  = refl
+split-mid-G (lf ∷ s') q acc
+  rewrite split-mid-G s' q (lf ∷ acc)
+  = refl
+split-mid-G (ax ∷ s') q acc
+  rewrite split-mid-G s' q (ax ∷ acc)
+  = refl
+split-mid-G (cr ∷ [])       q acc = refl
+split-mid-G (cr ∷ lf ∷ s'') q acc
+  rewrite split-mid-G s'' q []
+  = refl
+split-mid-G (cr ∷ dig d ∷ s'') q acc
+  rewrite split-mid-G s'' q (dig d ∷ cr ∷ acc)
+  = refl
+split-mid-G (cr ∷ ax ∷ s'') q acc
+  rewrite split-mid-G s'' q (ax ∷ cr ∷ acc)
+  = refl
+split-mid-G (cr ∷ cr ∷ s'') q acc
+  rewrite split-mid-G (cr ∷ s'') q (cr ∷ acc)
+  = refl
+
+-- splitting through a CRLF pair: the segments of `s`, then those of `q`
+split-mid : ∀ s q → splitCRL (s ++ sep ++ q) ≡ splitCRL s ++ splitCRL q
+split-mid s q
+  rewrite go-correct (s ++ sep ++ q) [] []
+        | go-correct s [] []
+        | go-correct q [] []
+        | split-mid-G s q []
+  = refl
+
+-- a CR/LF-free prefix splits off as its own segment
+split-prefix : ∀ {p q} → pure p → splitCRL (p ++ sep ++ q) ≡ p ∷ splitCRL q
+split-prefix {p} {q} pp
+  = trans (split-mid p q) (cong₂ _++_ (splitCRL-pure pp) refl)
+
+-- a trailing CRLF produces one trailing empty segment
+split-sep : ∀ s → splitCRL (s ++ sep) ≡ splitCRL s ++ [] ∷ []
+split-sep s
+  = trans (split-mid s []) (cong₂ _++_ refl splitCRL-nil)
+
+-- `splitCRL` never returns the empty list
+splitCRL-ne : ∀ s → splitCRL s ≢ []
+splitCRL-ne s eq = G-ne s [] (trans (sym (go-correct s [] [])) eq)
+
+-- `go`-form versions of the splitting lemmas: after a `rewrite` step the goal
+-- is normalized, which unfolds `splitCRL` away, so the equations used in the
+-- round-trip chains must match the goal in `go` form
+go-pure-seg : ∀ {p} → pure p → go p [] [] ≡ p ∷ []
+go-pure-seg {p} pp = splitCRL-pure pp
+
+go-prefix-seg : ∀ {p q} → pure p → go (p ++ sep ++ q) [] [] ≡ p ∷ go q [] []
+go-prefix-seg {p} {q} pp = split-prefix {p} {q} pp
+
+go-mid-seg : ∀ s q → go (s ++ sep ++ q) [] [] ≡ go s [] [] ++ go q [] []
+go-mid-seg s q = split-mid s q
+
+joinCRL-go : ∀ s → joinCRL (go s [] []) ≡ s
+joinCRL-go s = joinCRL-splitCRL s
+
+-- the parser's view of a body: split on CRLF, drop the trailing empty line
+-- the format's final CRLF produces
+lastSeg? : List (List Ch) → Maybe (List Ch)
+lastSeg? []          = nothing
+lastSeg? (xs ∷ [])   = just xs
+lastSeg? (_ ∷ x ∷ r) = lastSeg? (x ∷ r)
+
+initSeg : List (List Ch) → List (List Ch)
+initSeg []           = []
+initSeg (xs ∷ [])    = []
+initSeg (xs ∷ x ∷ r) = xs ∷ initSeg (x ∷ r)
+
+dropEmptyLast : List (List Ch) → List (List Ch)
+dropEmptyLast xs with lastSeg? xs
+... | nothing      = []
+... | just []      = initSeg xs
+... | just (y ∷ _) = xs
+
+wireLines : List Ch → List (List Ch)
+wireLines s = dropEmptyLast (splitCRL s)
+
+-- the last segment of a snoc list
+lastSeg?-snoc : ∀ ys y → lastSeg? (ys ++ y ∷ []) ≡ just y
+lastSeg?-snoc []       y = refl
+lastSeg?-snoc (x ∷ xs) y
+  with xs
+... | []       = refl
+... | x' ∷ xs' = lastSeg?-snoc (x' ∷ xs') y
+
+-- `initSeg` of a snoc list
+initSeg-snoc : ∀ ys y → initSeg (ys ++ y ∷ []) ≡ ys
+initSeg-snoc []       y = refl
+initSeg-snoc (x ∷ xs) y
+  with xs
+... | []       = refl
+... | x' ∷ xs' = cong (x ∷_) (initSeg-snoc (x' ∷ xs') y)
+
+-- dropping the trailing empty line of `ys ++ [[]]` recovers `ys`
+dropEmptyLast-app : ∀ ys → dropEmptyLast (ys ++ [] ∷ []) ≡ ys
+dropEmptyLast-app ys
+  rewrite lastSeg?-snoc ys []
+        | initSeg-snoc ys []
+  = refl
+
+-- a wire body (one that ends in the format's final CRLF) splits into the
+-- body without that CRLF
+wireLines-suffix : ∀ s → wireLines (s ++ sep) ≡ splitCRL s
+wireLines-suffix s
+  = trans (cong dropEmptyLast (split-sep s)) (dropEmptyLast-app (splitCRL s))
+
+-- 9.3 Endpoint parsers and round trips
+--
+-- Each endpoint decodes its wire lines into fields.  Numeric fields go
+-- through `parseNat` (the bounded decode), free text is the remainder
+-- rejoined with CRLF (recovered by `joinCRL-splitCRL`), and `post-reply`
+-- takes the tweet id from the last line.  The `rt-*` lemmas are the round
+-- trip: parsing the body `to-request` produces recovers every field
+-- (`prop_action_roundtrip`).
+
+-- exactly one numeric line: logout
+parseNum1 : List (List Ch) → Maybe Nat
+parseNum1 []          = nothing
+parseNum1 (xs ∷ [])   = parseNat xs
+parseNum1 (_ ∷ _ ∷ _) = nothing
+
+-- exactly two numeric lines: delete-tweet, like-tweet, unlike-tweet,
+-- private-timeline
+parseNum2 : List (List Ch) → Maybe (Σ Nat (λ _ → Nat))
+parseNum2 (xs ∷ ys ∷ [])
+  with parseNat xs | parseNat ys
+... | just x | just y = just (x , y)
+... | _       | _       = nothing
+parseNum2 _             = nothing
+
+-- one or two numeric lines, the token optional: get-tweet, global-timeline
+parseOptTok : List (List Ch) → Maybe (Σ (Maybe Nat) (λ _ → Nat))
+parseOptTok (xs ∷ [])
+  with parseNat xs
+... | just n  = just (nothing , n)
+... | nothing = nothing
+parseOptTok (xs ∷ ys ∷ [])
+  with parseNat xs | parseNat ys
+... | just x | just y = just (just x , y)
+... | _       | _       = nothing
+parseOptTok _           = nothing
+
+-- token line + free-text remainder: post-tweet, follow-user, unfollow-user
+parseTokText : List (List Ch) → Maybe (Σ Nat (λ _ → List Ch))
+parseTokText []          = nothing
+parseTokText (xs ∷ rest)
+  with parseNat xs
+... | just n  = just (n , joinCRL rest)
+... | nothing = nothing
+
+-- everything but the last line (as segments), plus the last line decoded
+parseNumText : List (List Ch) → Maybe (Σ (List (List Ch)) (λ _ → Nat))
+parseNumText []        = nothing
+parseNumText (xs ∷ [])
+  with parseNat xs
+... | just n  = just ([] , n)
+... | nothing = nothing
+parseNumText (xs ∷ ys ∷ rest)
+  with parseNumText (ys ∷ rest)
+... | just (segs , n) = just (xs ∷ segs , n)
+... | nothing         = nothing
+
+-- token line + free-text remainder + trailing numeric line: post-reply.
+-- The remainder is examined first (as in the Rust parser, which checks the
+-- line count before decoding the token), so a one-line body reduces to
+-- `nothing` without knowing the token line
+parseTokTextNum : List (List Ch) → Maybe (Σ Nat (λ _ → Σ (List Ch) (λ _ → Nat)))
+parseTokTextNum []          = nothing
+parseTokTextNum (xs ∷ rest)
+  with parseNumText rest | parseNat xs
+... | just (segs , n) | just x = just (x , (joinCRL segs , n))
+... | _               | _       = nothing
+
+-- username line + password remainder: login, signup
+parseUserPass : List (List Ch) → Maybe (Σ (List Ch) (λ _ → List Ch))
+parseUserPass []          = nothing
+parseUserPass (xs ∷ rest) = just (xs , joinCRL rest)
+
+-- the wrong-field-count rejections (the error side of the round trip)
+parseNum1-empty-nothing : parseNum1 [] ≡ nothing
+parseNum1-empty-nothing = refl
+
+-- logout takes exactly one line: a second line is rejected, not silently
+-- dropped (the parser checks the line count before decoding the token)
+parseNum1-wrong-count : ∀ xs ys r → parseNum1 (xs ∷ ys ∷ r) ≡ nothing
+parseNum1-wrong-count _ _ _ = refl
+
+parseNum2-empty-nothing : parseNum2 [] ≡ nothing
+parseNum2-empty-nothing = refl
+
+-- post-reply needs two lines: one line is rejected
+parseTokTextNum-empty-nothing : ∀ {xs} → parseTokTextNum (xs ∷ []) ≡ nothing
+parseTokTextNum-empty-nothing {xs} = refl
+
+-- delete-tweet expects exactly two lines: three or more are rejected.  The
+-- statement needs the third segment to be cons-headed: with a neutral third
+-- segment the "exactly two" clause forces a case split on it and the result
+-- is stuck
+parseNum2-wrong-count : ∀ xs ys zs r → parseNum2 (xs ∷ ys ∷ zs ∷ r) ≡ nothing
+parseNum2-wrong-count xs ys zs r = refl
+
+-- get-tweet expects one or two lines: three are rejected
+parseOptTok-wrong-count : ∀ xs ys zs r → parseOptTok (xs ∷ ys ∷ zs ∷ r) ≡ nothing
+parseOptTok-wrong-count xs ys zs r = refl
+
+-- on a non-empty segment list, `parseNumText` takes everything but the last
+-- line as the text
+parseNumText-snoc : ∀ {ls} (u : List Ch) (n : Nat) → ls ≢ [] →
+                    parseNat u ≡ just n →
+                    parseNumText (ls ++ u ∷ []) ≡ just (ls , n)
+parseNumText-snoc {[]}     u n neq _ = ⊥-elim (neq refl)
+parseNumText-snoc {x ∷ []}  u n _ h
+  rewrite h = refl
+parseNumText-snoc {x ∷ y ∷ ls'} u n neq h
+  rewrite parseNumText-snoc {y ∷ ls'} u n (λ ()) h
+        = refl
+
+-- concrete-input instantiations of the parsers.  The round-trip chains below
+-- compose these with the splitting lemmas via `trans`/`cong`: the `rewrite`
+-- tactic normalizes the goal between steps, which unfolds `render`/`td`
+-- inside it and breaks equation matching, while typechecking unifies up to
+-- full delta
+parseNum2-just : ∀ xs ys x y → parseNat xs ≡ just x → parseNat ys ≡ just y →
+                 parseNum2 (xs ∷ ys ∷ []) ≡ just (x , y)
+parseNum2-just xs ys x y hx hy
+  rewrite hx | hy = refl
+
+parseOptTok-just1 : ∀ xs x → parseNat xs ≡ just x →
+                    parseOptTok (xs ∷ []) ≡ just (nothing , x)
+parseOptTok-just1 xs x hx
+  rewrite hx = refl
+
+parseOptTok-just2 : ∀ xs ys x y → parseNat xs ≡ just x → parseNat ys ≡ just y →
+                    parseOptTok (xs ∷ ys ∷ []) ≡ just (just x , y)
+parseOptTok-just2 xs ys x y hx hy
+  rewrite hx | hy = refl
+
+parseTokText-just : ∀ xs rest x → parseNat xs ≡ just x →
+                    parseTokText (xs ∷ rest) ≡ just (x , joinCRL rest)
+parseTokText-just xs rest x hx
+  rewrite hx = refl
+
+parseTokTextNum-just : ∀ xs rest x segs n →
+  parseNumText rest ≡ just (segs , n) → parseNat xs ≡ just x →
+  parseTokTextNum (xs ∷ rest) ≡ just (x , (joinCRL segs , n))
+parseTokTextNum-just xs rest x segs n hrest hx
+  rewrite hrest | hx = refl
+
+-- logout: one numeric line (`rt-num1`)
+rt-num1 : ∀ {n} → n < BOUND →
+  parseNum1 (wireLines (joinCRL (render n ∷ []) ++ sep)) ≡ just n
+rt-num1 {n} h
+  = trans (cong parseNum1 (wireLines-suffix (render n)))
+          (trans (cong parseNum1 (go-pure-seg {render n} (render-pure n)))
+                 (decodeNat-render {n} h))
+
+-- delete-tweet/like/unlike/private-timeline: two numeric lines (`rt-num2`)
+rt-num2 : ∀ {tk n} → tk < BOUND → n < BOUND →
+  parseNum2 (wireLines (joinCRL (render tk ∷ render n ∷ []) ++ sep)) ≡ just (tk , n)
+rt-num2 {tk} {n} htk hn
+  = trans (cong parseNum2 (wireLines-suffix (render tk ++ sep ++ render n)))
+          (trans (cong parseNum2 (go-prefix-seg {p = render tk} {q = render n} (render-pure tk)))
+          (trans (cong (λ ls → parseNum2 (render tk ∷ ls)) (go-pure-seg {render n} (render-pure n)))
+                 (parseNum2-just (render tk) (render n) tk n
+                    (decodeNat-render {tk} htk) (decodeNat-render {n} hn))))
+
+-- follow-user/unfollow-user: token + username (`rt-tok-text`)
+rt-tok-text : ∀ {tk user} → tk < BOUND → pure user →
+  parseTokText (wireLines (joinCRL (render tk ∷ user ∷ []) ++ sep)) ≡ just (tk , user)
+rt-tok-text {tk} {user} htk huser
+  = trans (cong parseTokText (wireLines-suffix (render tk ++ sep ++ user)))
+          (trans (cong parseTokText (go-prefix-seg {p = render tk} {q = user} (render-pure tk)))
+          (trans (cong (λ ls → parseTokText (render tk ∷ ls)) (go-pure-seg {user} huser))
+                 (parseTokText-just (render tk) (user ∷ []) tk (decodeNat-render {tk} htk))))
+
+-- get-tweet/global-timeline with a token: two numeric lines
+-- (`rt-tok-text-num`)
+rt-tok-text-num : ∀ {tk n} → tk < BOUND → n < BOUND →
+  parseOptTok (wireLines (joinCRL (render tk ∷ render n ∷ []) ++ sep)) ≡ just (just tk , n)
+rt-tok-text-num {tk} {n} htk hn
+  = trans (cong parseOptTok (wireLines-suffix (render tk ++ sep ++ render n)))
+          (trans (cong parseOptTok (go-prefix-seg {p = render tk} {q = render n} (render-pure tk)))
+          (trans (cong (λ ls → parseOptTok (render tk ∷ ls)) (go-pure-seg {render n} (render-pure n)))
+                 (parseOptTok-just2 (render tk) (render n) tk n
+                    (decodeNat-render {tk} htk) (decodeNat-render {n} hn))))
+
+-- get-tweet/global-timeline anonymous: one numeric line
+rt-opttok-anon : ∀ {n} → n < BOUND →
+  parseOptTok (wireLines (joinCRL (render n ∷ []) ++ sep)) ≡ just (nothing , n)
+rt-opttok-anon {n} hn
+  = trans (cong parseOptTok (wireLines-suffix (render n)))
+          (trans (cong parseOptTok (go-pure-seg {render n} (render-pure n)))
+                 (parseOptTok-just1 (render n) n (decodeNat-render {n} hn)))
+
+-- post-tweet: token + text, the text itself possibly containing CRLF
+-- (`rt-post-tweet`)
+rt-post-tweet : ∀ {tk txt} → tk < BOUND →
+  parseTokText (wireLines (joinCRL (render tk ∷ txt ∷ []) ++ sep)) ≡ just (tk , txt)
+rt-post-tweet {tk} {txt} htk
+  = trans (cong parseTokText (wireLines-suffix (render tk ++ sep ++ txt)))
+          (trans (cong parseTokText (go-prefix-seg {p = render tk} {q = txt} (render-pure tk)))
+          (trans (parseTokText-just (render tk) (go txt [] []) tk (decodeNat-render {tk} htk))
+                 (cong (λ r → just (tk , r)) (joinCRL-go txt))))
+
+-- post-reply: token + text + trailing tweet id (`rt-post-reply`)
+rt-post-reply : ∀ {tk twt txt} → tk < BOUND → twt < BOUND →
+  parseTokTextNum (wireLines (joinCRL (render tk ∷ txt ∷ render twt ∷ []) ++ sep)) ≡
+  just (tk , (txt , twt))
+rt-post-reply {tk} {twt} {txt} htk htwt
+  = trans (cong parseTokTextNum (wireLines-suffix (render tk ++ sep ++ txt ++ sep ++ render twt)))
+          (trans (cong parseTokTextNum (go-prefix-seg {p = render tk} {q = txt ++ sep ++ render twt} (render-pure tk)))
+          (trans (cong (λ ls → parseTokTextNum (render tk ∷ ls)) (go-mid-seg txt (render twt)))
+          (trans (cong (λ ls → parseTokTextNum (render tk ∷ (go txt [] [] ++ ls)))
+                      (go-pure-seg {render twt} (render-pure twt)))
+          (trans (parseTokTextNum-just (render tk) (go txt [] [] ++ render twt ∷ [])
+                    tk (go txt [] []) twt
+                    (parseNumText-snoc (render twt) twt (splitCRL-ne txt)
+                       (decodeNat-render {twt} htwt))
+                    (decodeNat-render {tk} htk))
+                 (cong (λ r → just (tk , (r , twt))) (joinCRL-go txt))))))
+
+-- login/signup: username + password, the password possibly containing CRLF
+-- (`rt-user-pass`)
+rt-user-pass : ∀ {user pass} → pure user →
+  parseUserPass (wireLines (joinCRL (user ∷ pass ∷ []) ++ sep)) ≡ just (user , pass)
+rt-user-pass {user} {pass} huser
+  = trans (cong parseUserPass (wireLines-suffix (user ++ sep ++ pass)))
+          (trans (cong parseUserPass (go-prefix-seg {p = user} {q = pass} huser))
+                 (trans refl (cong (λ r → just (user , r)) (joinCRL-go pass))))
+
+-- 9.4 `from-input`: the command an action dispatches to
+--
+-- `Interface.agda:346` maps every `Action` constructor to exactly one
+-- `Command`.  `t-from-input` is that table over the model types of 8.1, and
+-- each of its equations holds by definition; `prop_from_input`
+-- (`tests/request_parsing.rs`) checks the Rust `From<Action> for Command`
+-- against the same table on generated actions.
+--
+-- The backend's `LoginToken`/`TweetId` are `Nat` narrowed to `i32`; the
+-- narrowing is a representational bound (section 9.1's `BOUND`), not a
+-- change of this table, which is stated on `Nat`.
+
+data TAction : Set where
+  ta-post-tweet       : Nat → String → TAction
+  ta-post-reply       : Nat → String → Nat → TAction
+  ta-delete-tweet     : Nat → Nat → TAction
+  ta-like             : Nat → Nat → TAction
+  ta-unlike           : Nat → Nat → TAction
+  ta-follow           : Nat → String → TAction
+  ta-unfollow         : Nat → String → TAction
+  ta-get-tweet        : Maybe Nat → Nat → TAction
+  ta-global-timeline  : Maybe Nat → Nat → TAction
+  ta-private-timeline : Nat → Nat → TAction
+  ta-login            : String → String → TAction
+  ta-logout           : Nat → TAction
+  ta-signup           : String → String → TAction
+
+t-from-input : TAction → TCommand
+t-from-input (ta-post-tweet sid txt)     = tc-publish sid txt nothing
+t-from-input (ta-post-reply sid txt twt) = tc-publish sid txt (just twt)
+t-from-input (ta-delete-tweet sid twt)   = tc-delete sid twt
+t-from-input (ta-like sid twt)           = tc-like sid twt
+t-from-input (ta-unlike sid twt)         = tc-unlike sid twt
+t-from-input (ta-follow sid user)        = tc-follow sid user
+t-from-input (ta-unfollow sid user)      = tc-unfollow sid user
+t-from-input (ta-get-tweet msid twt)     = tc-read-post msid twt
+t-from-input (ta-global-timeline msid n) = tc-global msid n
+t-from-input (ta-private-timeline sid n) = tc-personal sid n
+t-from-input (ta-login user pass)        = tc-auth user pass
+t-from-input (ta-logout sid)             = tc-revoke sid
+t-from-input (ta-signup user pass)       = tc-register user pass
+
+fi-post-tweet       : ∀ sid txt → t-from-input (ta-post-tweet sid txt) ≡ tc-publish sid txt nothing
+fi-post-tweet _ _   = refl
+
+-- `publish` carries the parent as `just twt` (`from-input`'s second equation)
+fi-post-reply       : ∀ sid txt twt →
+                      t-from-input (ta-post-reply sid txt twt) ≡ tc-publish sid txt (just twt)
+fi-post-reply _ _ _ = refl
+
+fi-delete-tweet     : ∀ sid twt → t-from-input (ta-delete-tweet sid twt) ≡ tc-delete sid twt
+fi-delete-tweet _ _ = refl
+
+fi-like             : ∀ sid twt → t-from-input (ta-like sid twt) ≡ tc-like sid twt
+fi-like _ _         = refl
+
+fi-unlike           : ∀ sid twt → t-from-input (ta-unlike sid twt) ≡ tc-unlike sid twt
+fi-unlike _ _       = refl
+
+fi-follow           : ∀ sid user → t-from-input (ta-follow sid user) ≡ tc-follow sid user
+fi-follow _ _       = refl
+
+fi-unfollow         : ∀ sid user → t-from-input (ta-unfollow sid user) ≡ tc-unfollow sid user
+fi-unfollow _ _     = refl
+
+-- The token stays optional: both `get-tweet` equations map to `read-post`
+fi-get-tweet        : ∀ msid twt → t-from-input (ta-get-tweet msid twt) ≡ tc-read-post msid twt
+fi-get-tweet _ _    = refl
+
+fi-global-timeline  : ∀ msid n → t-from-input (ta-global-timeline msid n) ≡ tc-global msid n
+fi-global-timeline _ _ = refl
+
+fi-private-timeline : ∀ sid n → t-from-input (ta-private-timeline sid n) ≡ tc-personal sid n
+fi-private-timeline _ _ = refl
+
+fi-login            : ∀ user pass → t-from-input (ta-login user pass) ≡ tc-auth user pass
+fi-login _ _        = refl
+
+fi-logout           : ∀ sid → t-from-input (ta-logout sid) ≡ tc-revoke sid
+fi-logout _         = refl
+
+fi-signup           : ∀ user pass → t-from-input (ta-signup user pass) ≡ tc-register user pass
+fi-signup _ _       = refl
+
+-- The table is a function, so equal actions get equal commands: the mapping
+-- cannot split one action between two commands.
+fi-cong : ∀ a b → a ≡ b → t-from-input a ≡ t-from-input b
+fi-cong _ _ refl = refl
