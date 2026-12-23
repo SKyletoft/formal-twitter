@@ -5174,3 +5174,611 @@ wf-fresh-pid-wff S (wff-unfollow sid f) hf     = wf-fresh-unfollow-pid S sid f h
 wf-fresh-pid-wff S (wff-publish sid txt) hf    = wf-fresh-publish S sid txt nothing hf
 wf-fresh-pid-wff S (wff-get nothing pid) hf    = wf-fresh-read-anon S pid hf
 wf-fresh-pid-wff S (wff-get (just sid) pid) hf = wf-fresh-read-auth S sid pid hf
+
+--------------------------------------------------------------------------------
+-- 19. Non-followers reading private posts over the wire
+--
+-- `tests/private_read_flow.rs` drives the private-read surface over the
+-- local Rocket client against a database *file*: `signup`, `login`,
+-- `logout`, `follow-user`, `unfollow-user`, `post-tweet`, `post-reply`,
+-- `delete-tweet`, `get-tweet` (anonymous and logged-in forms),
+-- `global-timeline` (anonymous and logged-in forms) and `private-timeline`.
+-- The angle is the read the spec's `cant-read-post-private` constructor
+-- describes: a reader who does not follow the post's author — anonymous or
+-- logged in — reading a `followers-only` post over the wire, and the
+-- mutations that move a post across the visibility line: `follow-user`
+-- (the read flips to `read-post-logged-in`), `unfollow-user` (it flips
+-- back, `cant-read-post-private` again), the `delete-post` tombstone
+-- (`cant-read-post-private-deleted`) and the reply that inherits the
+-- parent's visibility (`new-reply-private`), which a non-follower of the
+-- replier is denied too.
+--
+-- The wire half of the pipeline is section 10 (`wd-signup`, `wd-login`,
+-- `wd-logout`, `wd-follow`, `wd-unfollow`, `wd-post-tweet`,
+-- `wd-post-reply`, `wd-delete-tweet`, the two `wd-get-tweet` forms, the
+-- two `wd-global-timeline` forms and `wd-private-timeline`).  The
+-- single-step equations are section 8.6: `t-follow`, `t-unfollow`,
+-- `t-read-post`, `t-read-post-failed`, `t-delete`, `t-publish-reply`,
+-- `t-access-inert` — and for the revoked session on a private read,
+-- section 17.1's `wst-after-logout-inert` (the `failed-access`-before-
+-- visibility precedence: the session is decided first, so a read over a
+-- revoked id answers `expired`, not the denial).  This section states
+-- what the *flow* adds on top, in the shape the properties drive it:
+--
+--   * 19.1 the flow's sequence: the ten endpoints are the constructors of
+--     `WFPrivateRead`, and `wfr-seq` is the sequence the properties run —
+--     the store it leaves, and the answers it gave.
+--   * 19.2 the reads are inert: an anonymous or logged-in `get-tweet`
+--     leaves the world untouched on every branch (`wfr-read-anon-inert`,
+--     `wfr-read-auth-inert`) — the "the stored world equals the modelled
+--     one after every step" check on a read step, whatever it answers.
+--     This is the §12.2 fact over this flow's sequence.
+--   * 19.3 the head answers of the flow's steps: the answers a follow, an
+--     unfollow, a delete, a publish and a logged-in read give over the
+--     sequence, with the post-state the corresponding §8.6 lemma states
+--     (`wfr-follow-answers`, `wfr-unfollow-answers`,
+--     `wfr-delete-answers`, `wfr-publish-answers`,
+--     `wfr-read-denied-answers`, `wfr-read-returned-answers`).
+--   * 19.4 the re-lock: after `follow` then `unfollow` of the author, the
+--     post is unreadable again (`wfr-can-read?-after-unfollow-false`) and
+--     the read answers `denied` (`wfr-read-after-unfollow-denied`).
+--   * 19.5 the unlock and the two post mutations: after a `follow` the
+--     read returns the post (`wfr-read-after-follow-returns`); a deleted
+--     private post stays denied to everyone, the author included
+--     (`wfr-read-after-delete-denied`); and a reply to a private post is
+--     private too, denied to a non-follower of the replier
+--     (`wfr-read-after-private-reply-denied`).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 19.1 The flow's steps
+--
+-- The endpoints the test drives, as the commands `from-input` assigns: the
+-- auth and edge endpoints of sections 11 and 14, the post mutations of
+-- section 12, and the three read endpoints.  `wfr-seq` is the sequence the
+-- properties run, in the shape of `wft-seq` (§12.1) and `wff-seq` (§14.1).
+
+data WFPrivateRead : Set where
+  wfr-signup   : String → String → WFPrivateRead
+  wfr-login    : String → String → WFPrivateRead
+  wfr-logout   : Nat → WFPrivateRead
+  wfr-follow   : Nat → String → WFPrivateRead
+  wfr-unfollow : Nat → String → WFPrivateRead
+  wfr-publish  : Nat → String → Maybe Nat → WFPrivateRead
+  wfr-delete   : Nat → Nat → WFPrivateRead
+  wfr-get      : Maybe Nat → Nat → WFPrivateRead
+  wfr-global   : Maybe Nat → Nat → WFPrivateRead
+  wfr-personal : Nat → Nat → WFPrivateRead
+
+wfr-command : WFPrivateRead → TCommand
+wfr-command (wfr-signup u pw)       = tc-register u pw
+wfr-command (wfr-login u pw)        = tc-auth u pw
+wfr-command (wfr-logout sid)        = tc-revoke sid
+wfr-command (wfr-follow sid f)      = tc-follow sid f
+wfr-command (wfr-unfollow sid f)    = tc-unfollow sid f
+wfr-command (wfr-publish sid txt p) = tc-publish sid txt p
+wfr-command (wfr-delete sid pid)    = tc-delete sid pid
+wfr-command (wfr-get msid pid)      = tc-read-post msid pid
+wfr-command (wfr-global msid n)     = tc-global msid n
+wfr-command (wfr-personal sid n)    = tc-personal sid n
+
+wfr-seq : TStore → List WFPrivateRead → TStore × List TResult
+wfr-seq S []         = (S , [])
+wfr-seq S (a ∷ cs) with t-step S (wfr-command a)
+... | (S′ , r) with wfr-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 19.2 A read leaves the world untouched
+--
+-- Every branch of the read-post dispatcher leaves the store alone
+-- (`t-read-anon` and the `tc-read-post` clauses of `t-step`), so over the
+-- sequence the store the rest of the flow starts from is the one the read
+-- saw — whatever the read answers: the public post returned, the private
+-- one denied, the session expired.
+
+wfr-read-anon-inert :
+  ∀ S cs pid →
+  proj₁ (wfr-seq S (wfr-get nothing pid ∷ cs)) ≡ proj₁ (wfr-seq S cs)
+wfr-read-anon-inert S cs pid
+  with t-post-at S pid
+... | nothing = refl
+... | just p
+  with t-is-public-post? p
+... | true  = refl
+... | false = refl
+
+wfr-read-auth-inert :
+  ∀ S cs sid pid →
+  proj₁ (wfr-seq S (wfr-get (just sid) pid ∷ cs)) ≡ proj₁ (wfr-seq S cs)
+wfr-read-auth-inert S cs sid pid
+  with t-valid? S sid
+... | nothing = refl
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = refl
+... | just p
+  with t-can-read-post? S u p
+... | false = refl
+... | true = refl
+
+-- 19.3 The head answers of the flow's steps
+--
+-- The equations the composed lemmas of 19.4 and 19.5 rewrite with: the
+-- answers the flow's mutating steps and its logged-in read give over the
+-- sequence, with the post-state the corresponding §8.6 lemma
+-- (`t-follow`, `t-unfollow`, `t-delete`, `t-publish-reply`,
+-- `t-read-post`) states.  Each drives the dispatcher's checks on the head
+-- command — the same terms, in the same order, as `t-step`'s clause drives
+-- them — and closes by reduction.  The read lemmas leave the store at `S`
+-- on every branch, which is what makes 19.2's inertness hold for them too.
+
+wfr-follow-answers :
+  ∀ S cs sid followee u vis c →
+  t-valid? S sid ≡ just (u , vis) →
+  accs-lookup (ts-accs S) followee ≡ just c →
+  proj₂ (wfr-seq S (wfr-follow sid followee ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfr-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-add-fol (ts-fols S) u followee)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfr-follow-answers S cs sid followee u vis c h hacc
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | just c' | refl = refl
+
+wfr-unfollow-answers :
+  ∀ S cs sid followee u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₂ (wfr-seq S (wfr-unfollow sid followee ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfr-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-remove-fol (ts-fols S) u followee)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfr-unfollow-answers S cs sid followee u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wfr-delete-answers :
+  ∀ S cs sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  proj₂ (wfr-seq S (wfr-delete sid pid ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfr-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfr-delete-answers S cs sid pid u vis p q h hpa hq
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with tp-author p ≟ₛ u | hq
+... | yes _ | refl = refl
+
+wfr-publish-answers :
+  ∀ S cs sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  proj₂ (wfr-seq S (wfr-publish sid txt (just ppid) ∷ cs)) ≡
+  tr-created-post (ts-npid S) ∷
+  proj₂ (wfr-seq (tstore (ts-accs S)
+                         (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                                live [] [] (just ppid)
+                          ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                          ppid (ts-posts S))
+                         (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                         (suc (ts-npid S)) (ts-nsid S))
+                 cs)
+wfr-publish-answers S cs sid txt ppid u dv ppost h hcr hpa
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with t-can-read? S u ppid | hcr
+... | true | refl
+  with t-post-at S ppid | hpa
+... | just ppost' | refl = refl
+
+wfr-read-denied-answers :
+  ∀ S cs sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  t-can-read-post? S u p ≡ false →
+  proj₂ (wfr-seq S (wfr-get (just sid) pid ∷ cs)) ≡
+  tr-denied ∷ proj₂ (wfr-seq S cs)
+wfr-read-denied-answers S cs sid pid u vis p h hpa hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-can-read-post? S u p | hcr
+... | false | refl = refl
+
+wfr-read-returned-answers :
+  ∀ S cs sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  t-can-read-post? S u p ≡ true →
+  proj₂ (wfr-seq S (wfr-get (just sid) pid ∷ cs)) ≡
+  t-return p ∷ proj₂ (wfr-seq S cs)
+wfr-read-returned-answers S cs sid pid u vis p h hpa hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-can-read-post? S u p | hcr
+... | true | refl = refl
+
+-- `t-valid?` is a function of the session table `ts-sess` and the account
+-- table `ts-accs` alone — its body is two `with`s, a `sess-lookup` of
+-- `ts-sess` and an `accs-lookup` of `ts-accs`.  Every step of the flows below
+-- rewrites some *other* field (the follow edges, the post table, the
+-- timeline, the counters) and keeps `ts-accs` and `ts-sess`, so the session
+-- decision is untouched by them.  The composed lemmas of 19.4–19.5 read after
+-- such a step: the dispatcher checks the session on the rewritten store, and
+-- the conversion checker compares two stores field by field and gets stuck on
+-- the rewritten field instead of unfolding `t-valid?`.  These lemmas give the
+-- equality the two stores therefore satisfy, by driving the session decision —
+-- the rewritten fields are never read, so both sides case-split on the same
+-- lookup — and the composed lemmas transport the pre-step validity along it
+-- with `trans`.
+wfr-valid-other-fields-inert :
+  ∀ S posts fols tls npid nsid sid →
+  t-valid? (tstore (ts-accs S) posts (ts-sess S) fols tls npid nsid) sid ≡
+  t-valid? S sid
+wfr-valid-other-fields-inert S posts fols tls npid nsid sid
+  with sess-lookup (ts-sess S) sid
+... | nothing = refl
+... | just (a , true) = refl
+... | just (a , false)
+  with accs-lookup (ts-accs S) a
+... | nothing = refl
+... | just (pw , vis) = refl
+
+-- `t-post-at` reads only the post table (`t-post-at S pid = posts-lookup
+-- (ts-posts S) pid`).  `follow-user` and `unfollow-user` rewrite `ts-fols`
+-- alone, so a read that follows them looks the post up in an unchanged post
+-- table; this is the equality that transports the pre-step lookup along.
+wfr-post-at-fols-inert :
+  ∀ S fols pid →
+  t-post-at (tstore (ts-accs S) (ts-posts S) (ts-sess S) fols
+             (ts-tls S) (ts-npid S) (ts-nsid S)) pid ≡
+  t-post-at S pid
+wfr-post-at-fols-inert S fols pid
+  with posts-lookup (ts-posts S) pid
+... | nothing = refl
+... | just p = refl
+
+-- 19.4 The re-lock: follow-then-unfollow restores the denial
+--
+-- `follow-user` adds the edge (`add-follower`), `unfollow-user` takes it
+-- out again (`remove-follower`), and the post is `followers-only` with the
+-- author on the other side: the read is `cant-read-post-private` again.
+-- The decision lemma drives `t-add-fol`'s and `t-remove-fol`'s set-like
+-- decision on a *fresh* edge — the one the flow's follow just added and
+-- the unfollow must take back out — with the string decisions the schema's
+-- primary key makes: `(u ≟ₛ u)` and `(author ≟ₛ author)` are `yes`, the
+-- §11.4 shape for a variable username.
+
+-- With the edge back out, the post is unreadable again: the store is the
+-- one the follow-then-unfollow leaves, and `t-can-read-post?` decides
+-- `false` on it — `followers-only` with the reader not following the
+-- author.
+wfr-can-read?-after-unfollow-false :
+  ∀ S u author p →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-can-read-post? (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                           (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                           (ts-tls S) (ts-npid S) (ts-nsid S)) u p ≡ false
+-- The proof drives the set-like decisions in the order the store hides
+-- them — `t-add-fol`'s membership (the edge is fresh), then `t-remove-fol`'s
+-- head match on the edge just added — and closes the `followers-only`
+-- branch by transporting `hfol` along `tp-author p ≡ author` with `subst`:
+-- the author sits under the `with`-lambda of the stuck `t-can-read-post?`,
+-- where a `rewrite` cannot reach it (the §12.4 `subst` shape).
+wfr-can-read?-after-unfollow-false S u author p hpa hvis hfol huu haa
+  with tp-status p
+... | deleted = refl
+... | live
+  with tp-vis p | hvis
+... | followers-only | refl
+  with fol-∈? (u , author) (ts-fols S) | hfol
+... | false | refl
+  with u ≟ₛ u | huu
+... | yes _ | refl
+  with author ≟ₛ author | haa
+... | yes _ | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                                   (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                   u z ≡ false)
+          (sym hpa) hfol
+
+-- The composed re-lock over the sequence: a `follow` of the author, an
+-- `unfollow`, then a logged-in read of the post — the answers are
+-- `success`, `success`, `denied` (`cant-read-post-private`), and the rest
+-- of the flow runs on the store the follow-then-unfollow leaves.  The
+-- followee's registration is the schema's foreign key (`t-follow`'s
+-- premise — the documented deviation the §8.6 lemma states); the read's
+-- denial is decided on the post in hand (`t-read-post-failed` via
+-- `wfr-read-denied-answers`).
+wfr-read-after-unfollow-denied :
+  ∀ S cs sid u vis author ppid p →
+  t-valid? S sid ≡ just (u , vis) →
+  (∃[ c ] accs-lookup (ts-accs S) author ≡ just c) →
+  t-post-at S ppid ≡ just p →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  proj₂ (wfr-seq S (wfr-follow sid author ∷
+                    wfr-unfollow sid author ∷
+                    wfr-get (just sid) ppid ∷ cs)) ≡
+  tr-success ∷ tr-success ∷ tr-denied ∷
+  proj₂ (wfr-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfr-read-after-unfollow-denied S cs sid u vis author ppid p h hacc hpa hauth hvis hfol huu haa
+  rewrite wfr-follow-answers S (wfr-unfollow sid author ∷ wfr-get (just sid) ppid ∷ cs)
+                              sid author u vis (proj₁ hacc) h (proj₂ hacc)
+  rewrite wfr-unfollow-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfr-get (just sid) ppid ∷ cs) sid author u vis
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+  rewrite wfr-read-denied-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid ppid u vis p
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            (trans (wfr-post-at-fols-inert S
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    ppid)
+                   hpa)
+            (wfr-can-read?-after-unfollow-false S u author p hauth hvis hfol huu haa)
+  = refl
+
+-- 19.5 The unlock and the two post mutations
+--
+-- The mirror of 19.4: `follow-user` adds the edge, and the post —
+-- `followers-only`, live, the author on the other side — is readable
+-- (`read-post-logged-in`): the read returns the post with its author,
+-- text, like count and reply list (`t-return`).
+
+-- A fresh follow puts the edge in the set: `t-add-fol`'s membership decision
+-- is `false` (the edge was absent), so it conses the edge on, and `fol-∈?`'s
+-- head match on the very edge just added decides `true`.  Driven on the two
+-- `≟ₛ` decisions the store hides.
+wfr-fresh-edge-present :
+  ∀ S u author →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  fol-∈? (u , author) (t-add-fol (ts-fols S) u author) ≡ true
+wfr-fresh-edge-present S u author hfol huu haa
+  with fol-∈? (u , author) (ts-fols S) | hfol
+... | false | refl
+  with u ≟ₛ u | huu
+... | yes _ | refl
+  with author ≟ₛ author | haa
+... | yes _ | refl = refl
+
+wfr-can-read?-after-follow-true :
+  ∀ S u author p →
+  tp-status p ≡ live →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-can-read-post? (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                           (t-add-fol (ts-fols S) u author)
+                           (ts-tls S) (ts-npid S) (ts-nsid S)) u p ≡ true
+-- The `followers-only`/live branch decides `t-follows` on the store the
+-- follow leaves; the author sits under `fol-∈?`'s argument, where a `rewrite`
+-- cannot reach it, so the fresh-edge fact is transported along `tp-author p ≡
+-- author` with `subst` (the §12.4 shape), as in 19.4.
+wfr-can-read?-after-follow-true S u author p hstatus hpa hvis hfol huu haa
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | followers-only | refl =
+    subst (λ z → fol-∈? (u , z) (t-add-fol (ts-fols S) u author) ≡ true)
+          (sym hpa)
+          (wfr-fresh-edge-present S u author hfol huu haa)
+
+wfr-read-after-follow-returns :
+  ∀ S cs sid u vis author ppid p →
+  t-valid? S sid ≡ just (u , vis) →
+  (∃[ c ] accs-lookup (ts-accs S) author ≡ just c) →
+  t-post-at S ppid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  proj₂ (wfr-seq S (wfr-follow sid author ∷ wfr-get (just sid) ppid ∷ cs)) ≡
+  tr-success ∷ t-return p ∷
+  proj₂ (wfr-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-add-fol (ts-fols S) u author)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfr-read-after-follow-returns S cs sid u vis author ppid p h hacc hpa hstatus hauth hvis hfol huu haa
+  rewrite wfr-follow-answers S (wfr-get (just sid) ppid ∷ cs) sid author u vis (proj₁ hacc) h (proj₂ hacc)
+  rewrite wfr-read-returned-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid ppid u vis p
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            (trans (wfr-post-at-fols-inert S
+                    (t-add-fol (ts-fols S) u author) ppid)
+                   hpa)
+            (wfr-can-read?-after-follow-true S u author p hstatus hauth hvis hfol huu haa)
+  = refl
+
+-- The tombstone: a deleted post is unreadable whatever its visibility or
+-- the reader's edges (`t-can-read-post?` decides `deleted` first), so the
+-- author's own `delete-post` followed by a read is `denied` —
+-- `cant-read-post-private-deleted`.  The post-lookup after the status flip
+-- is stuck for a variable id list — the schema keeps the row and flips its
+-- status — so the lookup's answer is a hypothesis, the §12.5 shape (the
+-- test's model reads the tombstone row the same way).
+wfr-can-read?-deleted :
+  ∀ S u p →
+  tp-status p ≡ deleted →
+  t-can-read-post? S u p ≡ false
+wfr-can-read?-deleted S u p hdel
+  with tp-status p | hdel
+... | deleted | refl = refl
+
+wfr-read-after-delete-denied :
+  ∀ S cs sid u vis pid p pdel (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  t-post-at (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                    (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) pid ≡ just pdel →
+  tp-status pdel ≡ deleted →
+  proj₂ (wfr-seq S (wfr-delete sid pid ∷ wfr-get (just sid) pid ∷ cs)) ≡
+  tr-success ∷ tr-denied ∷
+  proj₂ (wfr-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfr-read-after-delete-denied S cs sid u vis pid p pdel q h hpa hq hbridge hdel
+  rewrite wfr-delete-answers S (wfr-get (just sid) pid ∷ cs) sid pid u vis p q h hpa hq
+  rewrite wfr-read-denied-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                    (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid pid u vis pdel
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                    (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            hbridge
+            (wfr-can-read?-deleted _ u pdel hdel)
+  = refl
+
+-- The private reply: a reply to a `followers-only` parent is
+-- `followers-only` too (`new-reply-private` — `t-reply-vis` forces it),
+-- and a reader who does not follow the *replier* is denied the reply
+-- (`cant-read-post-private` on the new row).  The reply row is the one
+-- `t-publish-reply` stores under the counter's id; the post-lookup that
+-- finds it is stuck for a variable store, so the decision
+-- `(ts-npid S ≟ₙ ts-npid S)` is a hypothesis — the §12.5 shape.
+wfr-post-at-after-reply :
+  ∀ S u txt dv ppid →
+  (ts-npid S ≟ₙ ts-npid S) ≡ yes refl →
+  t-post-at (tstore (ts-accs S)
+                    (tpost (ts-npid S) u txt dv live [] [] (just ppid)
+                    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                    ppid (ts-posts S))
+                    (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S)) (ts-npid S) ≡
+  just (tpost (ts-npid S) u txt dv live [] [] (just ppid))
+wfr-post-at-after-reply S u txt dv ppid hlookup
+  with ts-npid S ≟ₙ ts-npid S | hlookup
+... | yes _ | refl = refl
+
+-- A reply's visibility when the parent is `followers-only`: `t-reply-vis`
+-- forces it, whatever the replier's default is.
+wfr-reply-followers-only-vis :
+  ∀ dv ppost →
+  tp-vis ppost ≡ followers-only →
+  t-reply-vis dv (tp-vis ppost) ≡ followers-only
+wfr-reply-followers-only-vis dv ppost hvis
+  with tp-vis ppost | hvis
+... | followers-only | refl = refl
+
+-- A live `followers-only` post whose author the reader does not follow is
+-- unreadable — the denial `cant-read-post-private` states, on any store
+-- and any post in hand.
+wfr-can-read?-after-private-reply-false :
+  ∀ S v w p →
+  tp-status p ≡ live →
+  tp-author p ≡ w →
+  tp-vis p ≡ followers-only →
+  t-follows S v w ≡ false →
+  t-can-read-post? S v p ≡ false
+wfr-can-read?-after-private-reply-false S v w p hstatus hauth hvis hfol
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows S v z ≡ false) (sym hauth) hfol
+
+-- The composed private-reply denial over the sequence: the replier `w`
+-- (who can read the parent) publishes under it, and the non-follower `v`
+-- of `w` reads the reply — `created-post` for the reply's id, then
+-- `denied` on the read, and the rest of the flow runs on the store the
+-- publish leaves.
+wfr-read-after-private-reply-denied :
+  ∀ S cs wsid vsid w v dv dvv txt ppid ppost →
+  t-valid? S wsid ≡ just (w , dv) →
+  t-can-read? S w ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  tp-vis ppost ≡ followers-only →
+  (ts-npid S ≟ₙ ts-npid S) ≡ yes refl →
+  t-valid? S vsid ≡ just (v , dvv) →
+  t-follows S v w ≡ false →
+  proj₂ (wfr-seq S (wfr-publish wsid txt (just ppid) ∷
+                    wfr-get (just vsid) (ts-npid S) ∷ cs)) ≡
+  tr-created-post (ts-npid S) ∷ tr-denied ∷
+  proj₂ (wfr-seq (tstore (ts-accs S)
+                         (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                                live [] [] (just ppid)
+                          ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                          ppid (ts-posts S))
+                         (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                         (suc (ts-npid S)) (ts-nsid S))
+                 cs)
+wfr-read-after-private-reply-denied S cs wsid vsid w v dv dvv txt ppid ppost hw hcr hpa hvis hlookup hv hnf
+  rewrite wfr-publish-answers S (wfr-get (just vsid) (ts-npid S) ∷ cs) wsid txt ppid w dv ppost hw hcr hpa
+  rewrite wfr-read-denied-answers
+            (tstore (ts-accs S)
+                    (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                           live [] [] (just ppid)
+                    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                    ppid (ts-posts S))
+                    (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S))
+            cs vsid (ts-npid S) v dvv
+            (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid))
+            (trans (wfr-valid-other-fields-inert S
+                    (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                           live [] [] (just ppid)
+                         ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                         ppid (ts-posts S))
+                    (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S) vsid)
+                   hv)
+            (wfr-post-at-after-reply S w txt (t-reply-vis dv (tp-vis ppost)) ppid hlookup)
+            (wfr-can-read?-after-private-reply-false
+               _ v w (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid))
+               refl refl (wfr-reply-followers-only-vis dv ppost hvis) hnf)
+  = refl
