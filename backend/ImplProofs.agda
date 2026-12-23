@@ -1325,3 +1325,923 @@ s-likes-∈-iff-row : ∀ (ds : WStore) (i : Nat) →
 s-likes-∈-iff-row ds i =
     ( λ {u} m → s-likes-∈-sound ds i u m )
   , ( λ {l} → s-likes-∈-complete ds i l )
+--------------------------------------------------------------------------------
+-- 8. Step transitions
+--
+-- `backend/src/step.rs` implements the `Step` relation of
+-- `spec/Twitter.agda` over the Diesel/SQLite store. This section models the
+-- store as `TStore` (the rows the QuickCheck generator in
+-- `backend/tests/step.rs` drives), commands as `TCommand` and outcomes as
+-- `TResult`, and defines `t-step` as a direct transcription of the Rust
+-- `step`. Each theorem states one `Step` constructor observationally — a
+-- post-state equation — and is named exactly as the unit tests in
+-- `src/step.rs` and the properties in `tests/step.rs` reference it.
+--
+-- Ids are `Nat`, handed out by the counters `ts-npid`/`ts-nsid`
+-- (`AUTOINCREMENT`, mirroring `CreateNew`). A session row exists exactly
+-- once its id has been used (a login), carrying the revoked flag; `unused`
+-- is the absence of a row (`World.only-used-sids`). A post row is kept as a
+-- tombstone after `delete-post` (its timeline entry and id stay used).
+--------------------------------------------------------------------------------
+
+-- 8.1 Model types
+
+record TPost : Set where
+  constructor tpost
+  field
+    tp-id      : Nat
+    tp-author  : String
+    tp-text    : String
+    tp-vis     : Visibility
+    tp-status  : PostStatus
+    tp-likes   : List String
+    tp-replies : List Nat
+    tp-parent  : Maybe Nat
+
+record TStore : Set where
+  constructor tstore
+  field
+    ts-accs  : List (String × (String × Visibility))
+    ts-posts : List TPost
+    ts-sess  : List (Nat × String × Bool)
+    ts-fols  : List (String × String)
+    ts-tls   : List Nat
+    ts-npid  : Nat
+    ts-nsid  : Nat
+
+-- Bring the record projections into scope (the `tp-`/`ts-` prefixes make a
+-- collision with the spec or earlier sections impossible).
+open TPost
+open TStore
+
+data TCommand : Set where
+  tc-publish   : Nat → String → Maybe Nat → TCommand
+  tc-delete    : Nat → Nat → TCommand
+  tc-read-post : Maybe Nat → Nat → TCommand
+  tc-personal  : Nat → Nat → TCommand
+  tc-global    : Maybe Nat → Nat → TCommand
+  tc-auth      : String → String → TCommand
+  tc-revoke    : Nat → TCommand
+  tc-register  : String → String → TCommand
+  tc-follow    : Nat → String → TCommand
+  tc-unfollow  : Nat → String → TCommand
+  tc-like      : Nat → Nat → TCommand
+  tc-unlike    : Nat → Nat → TCommand
+
+data TResult : Set where
+  tr-success           : TResult
+  tr-denied            : TResult
+  tr-expired           : TResult
+  tr-login-failed      : TResult
+  tr-signup-failed     : TResult
+  tr-returned-timeline : List Nat → TResult
+  tr-issued-session    : Nat → TResult
+  tr-created-post      : Nat → TResult
+  tr-returned-post     : String → String → Nat → List Nat → TResult
+
+-- `extract-sid`: the session id a command carries, if any.
+t-extract-sid : TCommand → Maybe Nat
+t-extract-sid (tc-publish   sid _ _) = just sid
+t-extract-sid (tc-delete    sid _)   = just sid
+t-extract-sid (tc-read-post msid _)  = msid
+t-extract-sid (tc-personal  sid _)   = just sid
+t-extract-sid (tc-global    msid _)  = msid
+t-extract-sid (tc-auth      _ _)     = nothing
+t-extract-sid (tc-revoke    sid)     = just sid
+t-extract-sid (tc-register  _ _)     = nothing
+t-extract-sid (tc-follow    sid _)   = just sid
+t-extract-sid (tc-unfollow  sid _)   = just sid
+t-extract-sid (tc-like      sid _)   = just sid
+t-extract-sid (tc-unlike    sid _)   = just sid
+
+-- 8.2 Lookups and accessors
+--
+-- Rows are keyed lists in insertion order; a lookup finds the first row with
+-- the key (the schema's primary keys make that the only one).
+
+accs-lookup :
+  List (String × (String × Visibility)) → String → Maybe (String × Visibility)
+accs-lookup []           _ = nothing
+accs-lookup ((u , c) ∷ xs) y with u ≟ₛ y
+... | yes _ = just c
+... | no  _ = accs-lookup xs y
+
+posts-lookup : List TPost → Nat → Maybe TPost
+posts-lookup []       _ = nothing
+posts-lookup (p ∷ ps) k with tp-id p ≟ₙ k
+... | yes _ = just p
+... | no  _ = posts-lookup ps k
+
+sess-lookup : List (Nat × String × Bool) → Nat → Maybe (String × Bool)
+sess-lookup []             _ = nothing
+sess-lookup ((s , u , r) ∷ es) k with s ≟ₙ k
+... | yes _ = just (u , r)
+... | no  _ = sess-lookup es k
+
+fol-∈? : (String × String) → List (String × String) → Bool
+fol-∈? _        []           = false
+fol-∈? (x , y) ((a , b) ∷ fs)
+  with x ≟ₛ a | y ≟ₛ b
+... | yes _ | yes _ = true
+... | _     | _     = fol-∈? (x , y) fs
+
+-- The `World` accessors of `spec/Twitter.agda`, read off the store.
+t-account-at : TStore → String → Maybe (String × Visibility)
+t-account-at S u = accs-lookup (ts-accs S) u
+
+t-post-at : TStore → Nat → Maybe TPost
+t-post-at S pid = posts-lookup (ts-posts S) pid
+
+t-session-at : TStore → Nat → SessionStatus
+t-session-at S sid
+  with sess-lookup (ts-sess S) sid
+... | just (u , false) = active u
+... | just (u , true)  = revoked
+... | nothing          = unused
+
+t-follows : TStore → String → String → Bool
+t-follows S x y = fol-∈? (x , y) (ts-fols S)
+
+t-newest-first : TStore → List Nat
+t-newest-first S = ts-tls S
+
+-- 8.3 Predicates
+--
+-- `can-have-valid-session`, `can-read-post`, `is-post-public` and
+-- `follows-post-author` from the spec, as booleans/`Maybe`s.  The
+-- readability and public predicates come in a pid-based form (they look the
+-- post up themselves) and, where a theorem drives `t-post-at` before the
+-- check, a post-based form (they decide on a post in hand): driving a `with`
+-- scrutinee unfolds every function whose body contains the scrutinee's
+-- subterms, so a pid-based predicate would be destroyed in a proof that
+-- drives `t-post-at` first.
+
+-- `t-valid?` is `just (user , default-visibility)` exactly for a session that
+-- is `active` and whose owner has an account (`only-valid-sessions`); the
+-- visibility is the account's `default-visibility`, which `publish` needs.
+t-valid? : TStore → Nat → Maybe (String × Visibility)
+t-valid? S sid
+  with sess-lookup (ts-sess S) sid
+... | nothing         = nothing
+... | just (u , true) = nothing
+... | just (u , false)
+  with accs-lookup (ts-accs S) u
+... | nothing       = nothing
+... | just (pw , vis) = just (u , vis)
+
+-- `t-can-read?` mirrors `can-read-post`, but takes the validated user `u`
+-- (the dispatcher checks the session first, so that layer is factored out)
+-- and looks the post up with `posts-lookup` directly.  Its body stays free
+-- of `t-valid?` and `t-post-at`: driving a `with` scrutinee unfolds every
+-- function whose body contains the scrutinee's subterms, so a predicate
+-- calling either would be destroyed in a proof that drives them.
+t-can-read? : TStore → String → Nat → Bool
+t-can-read? S u pid
+  with posts-lookup (ts-posts S) pid
+... | nothing = false
+... | just p
+  with tp-status p
+... | deleted = false
+... | live
+  with tp-vis p
+... | everyone       = true
+... | followers-only = t-follows S u (tp-author p)
+
+-- `t-can-read-post?` decides readability of a post that is already in hand.
+-- The `read-post` branch looks the post up before checking readability (as
+-- `src/step.rs` does), so it decides readability on the looked-up post:
+-- once `t-post-at` has been driven, a predicate whose body still contains
+-- `posts-lookup` would be destroyed by the `with` motive.
+t-can-read-post? : TStore → String → TPost → Bool
+t-can-read-post? S u p
+  with tp-status p
+... | deleted = false
+... | live
+  with tp-vis p
+... | everyone       = true
+... | followers-only = t-follows S u (tp-author p)
+
+-- `is-post-public`, pid-based: used by the anonymous global timeline, where
+-- nothing is driven, so the internal lookup is harmless.
+t-is-public? : TStore → Nat → Bool
+t-is-public? S pid
+  with t-post-at S pid
+... | nothing = false
+... | just p
+  with tp-vis p | tp-status p
+... | everyone | live    = true
+... | _        | _       = false
+
+-- `is-post-public`, post-based: the anonymous `read-post` branch decides it
+-- on the post `t-post-at` has produced.
+t-is-public-post? : TPost → Bool
+t-is-public-post? p
+  with tp-vis p | tp-status p
+... | everyone | live    = true
+... | _        | _       = false
+
+t-follows-author? : TStore → String → Nat → Bool
+t-follows-author? S u pid
+  with t-post-at S pid
+... | just p    = t-follows S u (tp-author p)
+... | nothing   = false
+
+-- 8.4 Store updates
+--
+-- Each transition's write is a small, total list update. `t-update-post`
+-- edits the row with a given id in place (the schema keeps the row, so
+-- `delete-post` is a status flip, not a removal); the like and follow updates
+-- are set-like, mirroring the `INSERT OR IGNORE` / primary-key collapse the
+-- Rust uses and the spec's `add-follower` / `remove-follower`.
+
+-- Flip the revoked flag of the session row with the given id; other rows (and
+-- their flags) are untouched. `logout` keeps the row — the id stays used.
+t-revoke-sess : List (Nat × String × Bool) → Nat → List (Nat × String × Bool)
+t-revoke-sess []               _   = []
+t-revoke-sess ((s , u , r) ∷ es) sid
+  with s ≟ₙ sid
+... | yes _ = (s , u , true) ∷ t-revoke-sess es sid
+... | no  _ = (s , u , r) ∷ t-revoke-sess es sid
+
+-- Apply `g` to the row with id `pid`, leaving every other row alone.
+t-update-post : (TPost → TPost) → Nat → List TPost → List TPost
+t-update-post g pid []           = []
+t-update-post g pid (p ∷ ps)
+  with tp-id p ≟ₙ pid
+... | yes _ = g p ∷ ps
+... | no  _ = p ∷ t-update-post g pid ps
+
+-- `Post.likes` is the deduplicated set of likers (`no-duplicate-likes`):
+-- adding a user already in the list is a no-op (`like-post` is idempotent),
+-- and removing one that is absent is a no-op.
+t-add-like : String → List String → List String
+t-add-like u xs
+  with ∈-decidable u xs
+... | yes _ = xs
+... | no  _ = u ∷ xs
+
+t-remove-like : String → List String → List String
+t-remove-like u []       = []
+t-remove-like u (x ∷ xs)
+  with u ≟ₛ x
+... | yes _ = xs
+... | no  _ = x ∷ t-remove-like u xs
+
+-- `World.follows` is the stored edge set (`add-follower` collapses a repeat):
+-- adding an existing edge is a no-op, removing an absent one is a no-op.
+t-add-fol : List (String × String) → String → String → List (String × String)
+t-add-fol fs x y
+  with fol-∈? (x , y) fs
+... | true  = fs
+... | false = (x , y) ∷ fs
+
+t-remove-fol : List (String × String) → String → String → List (String × String)
+t-remove-fol []           _   _ = []
+t-remove-fol ((a , b) ∷ fs) x y
+  with x ≟ₛ a | y ≟ₛ b
+... | yes _ | yes _ = fs
+... | _     | _     = (a , b) ∷ t-remove-fol fs x y
+
+-- `filter` / `take` over the timeline (ids are `Nat`).
+t-filter? : (Nat → Bool) → List Nat → List Nat
+t-filter? f []       = []
+t-filter? f (x ∷ xs)
+  with f x
+... | true  = x ∷ t-filter? f xs
+... | false = t-filter? f xs
+
+t-take : Nat → List Nat → List Nat
+t-take zero    _        = []
+t-take (suc k) []       = []
+t-take (suc k) (x ∷ xs) = x ∷ t-take k xs
+
+-- `return-post`: the like *count* and the reply list of a stored post.
+t-return : TPost → TResult
+t-return p =
+  tr-returned-post (tp-author p) (tp-text p) (length (tp-likes p)) (tp-replies p)
+
+-- `new-reply`'s visibility rule: an `everyone` parent passes the account's
+-- default visibility through; a `followers-only` parent forces `followers-only`.
+t-reply-vis : Visibility → Visibility → Visibility
+t-reply-vis default-vis everyone       = default-vis
+t-reply-vis default-vis followers-only = followers-only
+-- 8.5 The dispatcher
+--
+-- `t-step` is a direct transcription of `backend/src/step.rs`'s `step`: one
+-- clause per `Command`, and the write of each clause is the §8.4 update
+-- applied to the pre-state.  A branch whose body is a nested `with` is always
+-- the last branch of its enclosing `with` — the nested block absorbs every
+-- following `...` line — so each command's checks nest one scrutinee per
+-- `with` rather than flattening them into a multi-scrutinee block.
+
+-- The anonymous `read-post` check, factored out: a post that exists, is
+-- `everyone` and live is readable anonymously; a missing, deleted or
+-- `followers-only` post is `denied` — the spec defines no `Step` constructor
+-- for those (documented deviation, mirroring `src/step.rs`).
+t-read-anon : TStore → Nat → TStore × TResult
+t-read-anon S pid
+  with t-post-at S pid
+... | nothing = (S , tr-denied)
+... | just p
+  with t-is-public-post? p
+... | true  = (S , t-return p)
+... | false = (S , tr-denied)
+
+t-step : TStore → TCommand → TStore × TResult
+-- `create-account`: the row `(username , (password , everyone))`; a duplicate
+-- username is the schema's unique violation (`signup-failed`).
+t-step S (tc-register u pw)
+  with accs-lookup (ts-accs S) u
+... | just _ = (S , tr-signup-failed)
+... | nothing = (tstore ((u , (pw , everyone)) ∷ ts-accs S) (ts-posts S) (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+-- `login` / `failed-login-1` / `failed-login-2`: an unknown user or a wrong
+-- password both fail; a match appends the session row `(nsid , u , false)`
+-- and issues that id.
+t-step S (tc-auth u pw)
+  with accs-lookup (ts-accs S) u
+... | nothing = (S , tr-login-failed)
+... | just (stored , vis)
+  with stored ≟ₛ pw
+... | no _ = (S , tr-login-failed)
+... | yes _ = (tstore (ts-accs S) (ts-posts S) ((ts-nsid S , u , false) ∷ ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S)) , tr-issued-session (ts-nsid S))
+-- `logout` / `failed-access`: a valid session's row flips its revoked flag;
+-- an unused or revoked id is `expired`.
+t-step S (tc-revoke sid)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just _ = (tstore (ts-accs S) (ts-posts S) (t-revoke-sess (ts-sess S) sid) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+-- `successful-post` / `successful-reply` / `failed-reply` / `failed-access`:
+-- a top-level post takes the account's default visibility; a reply must be
+-- readable and takes `t-reply-vis` of the parent's visibility.  The new row
+-- is prepended and the parent's reply list gets `pid ∷` (newest first).
+t-step S (tc-publish sid txt parent)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , default-vis)
+  with parent
+... | nothing = (tstore (ts-accs S) (tpost (ts-npid S) u txt default-vis live [] [] nothing ∷ ts-posts S) (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S) (suc (ts-npid S)) (ts-nsid S) , tr-created-post (ts-npid S))
+... | just ppid
+  with t-can-read? S u ppid
+... | false = (S , tr-denied)
+... | true
+  with t-post-at S ppid
+... | nothing = (S , tr-denied)
+... | just ppost =
+        (tstore (ts-accs S)
+                (tpost (ts-npid S) u txt (t-reply-vis default-vis (tp-vis ppost))
+                       live [] [] (just ppid)
+                 ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                 ppid (ts-posts S))
+                (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                (suc (ts-npid S)) (ts-nsid S)
+                , tr-created-post (ts-npid S))
+-- `delete-post` / `failed-delete-missing` / `failed-delete-not-author`: the
+-- author flips the status to `deleted`; the row and its timeline entry stay
+-- (a tombstone).
+t-step S (tc-delete sid pid)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = (S , tr-denied)
+... | just p
+  with tp-author p ≟ₛ u
+... | no _ = (S , tr-denied)
+... | yes _ = (tstore (ts-accs S) (t-update-post (λ q → record q { tp-status = deleted }) pid (ts-posts S)) (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+-- `failed-like-post` / `failed-unlike-post`: a readable post's like list gains
+-- or loses the session's user (`INSERT OR IGNORE` / primary-key collapse).
+t-step S (tc-like sid pid)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis)
+  with t-can-read? S u pid
+... | false = (S , tr-denied)
+... | true = (tstore (ts-accs S) (t-update-post (λ p → record p { tp-likes = t-add-like u (tp-likes p) }) pid (ts-posts S)) (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+t-step S (tc-unlike sid pid)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis)
+  with t-can-read? S u pid
+... | false = (S , tr-denied)
+... | true = (tstore (ts-accs S) (t-update-post (λ p → record p { tp-likes = t-remove-like u (tp-likes p) }) pid (ts-posts S)) (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+-- `follow-user` / `unfollow-user`: an unregistered followee is `Denied` (the
+-- schema's foreign keys; the spec's `follow-user` has no existence premise —
+-- documented deviation); the edge set is set-like.
+t-step S (tc-follow sid followee)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis)
+  with accs-lookup (ts-accs S) followee
+... | nothing = (S , tr-denied)
+... | just _ = (tstore (ts-accs S) (ts-posts S) (ts-sess S) (t-add-fol (ts-fols S) u followee) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+t-step S (tc-unfollow sid followee)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis) = (tstore (ts-accs S) (ts-posts S) (ts-sess S) (t-remove-fol (ts-fols S) u followee) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+-- The timelines: the stored newest-first list, filtered by what the session
+-- can read (personal adds the author follow), truncated to `n`.
+t-step S (tc-personal sid n)
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis) = (S , tr-returned-timeline (t-take n (t-filter? (t-follows-author? S u) (t-filter? (t-can-read? S u) (ts-tls S)))))
+t-step S (tc-global msid n)
+  with msid
+... | nothing = (S , tr-returned-timeline (t-take n (t-filter? (t-is-public? S) (ts-tls S))))
+... | just sid
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis) = (S , tr-returned-timeline (t-take n (t-filter? (t-can-read? S u) (ts-tls S))))
+-- `read-post`: anonymously only `everyone`+live posts are returned; logged in,
+-- the session must be valid and the post readable.
+t-step S (tc-read-post msid pid)
+  with msid
+... | nothing = t-read-anon S pid
+... | just sid
+  with t-valid? S sid
+... | nothing = (S , tr-expired)
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = (S , tr-denied)
+... | just p
+  with t-can-read-post? S u p
+... | false = (S , tr-denied)
+... | true = (S , t-return p)
+
+-- 8.6 Step theorems
+--
+-- Each theorem is one `Step` constructor of `spec/Twitter.agda`, stated
+-- observationally as a post-state equation and named exactly as the unit tests
+-- in `src/step.rs` and the properties in `tests/step.rs` reference it.  The
+-- `with` abstraction penetrates `t-step`, so a hypothesis `scrutinee ≡ pattern`
+-- selects the branch and the remaining goal — the branch body — closes by
+-- `refl`.  String comparisons are stuck for abstract usernames, so those
+-- branches take an explicit equality/inequality parameter alongside the `Dec`
+-- hypothesis (the spec states them as propositional premises).
+
+--------------------------------------------------------------------------------
+-- register / login / logout
+
+-- `create-account`: a fresh username stores `account passwd everyone`.
+t-register-fresh :
+  ∀ S u pw → accs-lookup (ts-accs S) u ≡ nothing →
+  t-step S (tc-register u pw) ≡
+  (tstore ((u , (pw , everyone)) ∷ ts-accs S) (ts-posts S) (ts-sess S)
+          (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+t-register-fresh S u pw h
+  with accs-lookup (ts-accs S) u | h
+... | nothing | refl = refl
+
+-- `failed-create-account`: a duplicate username changes nothing.
+t-register-duplicate :
+  ∀ S u pw c → accs-lookup (ts-accs S) u ≡ just c →
+  t-step S (tc-register u pw) ≡ (S , tr-signup-failed)
+t-register-duplicate S u pw c h
+  with accs-lookup (ts-accs S) u | h
+... | just c' | refl = refl
+
+-- `login`: a matching password appends the session row and issues its id.
+t-login-success :
+  ∀ S u pw vis →
+  accs-lookup (ts-accs S) u ≡ just (pw , vis) →
+  (pw ≟ₛ pw) ≡ yes refl →
+  t-step S (tc-auth u pw) ≡
+  (tstore (ts-accs S) (ts-posts S) ((ts-nsid S , u , false) ∷ ts-sess S)
+          (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S))
+          , tr-issued-session (ts-nsid S))
+t-login-success S u pw vis h h'
+  with accs-lookup (ts-accs S) u | h
+... | just (stored , vis') | refl
+  with stored ≟ₛ pw | h'
+... | yes _ | refl = refl
+
+-- `failed-login-1`: an unknown user.
+t-login-failed-no-account :
+  ∀ S u pw → accs-lookup (ts-accs S) u ≡ nothing →
+  t-step S (tc-auth u pw) ≡ (S , tr-login-failed)
+t-login-failed-no-account S u pw h
+  with accs-lookup (ts-accs S) u | h
+... | nothing | refl = refl
+
+-- `failed-login-2`: a wrong password.
+t-login-failed :
+  ∀ S u pw vis stored (np : ¬ (stored ≡ pw)) →
+  accs-lookup (ts-accs S) u ≡ just (stored , vis) →
+  (stored ≟ₛ pw) ≡ no np →
+  t-step S (tc-auth u pw) ≡ (S , tr-login-failed)
+t-login-failed S u pw vis stored np h h'
+  with accs-lookup (ts-accs S) u | h
+... | just (st , vi) | refl
+  with st ≟ₛ pw | h'
+... | no _ | refl = refl
+
+-- `logout`: a valid session's row flips to revoked; the id stays used.
+t-logout :
+  ∀ S sid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step S (tc-revoke sid) ≡
+  (tstore (ts-accs S) (ts-posts S) (t-revoke-sess (ts-sess S) sid)
+          (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) , tr-success)
+t-logout S sid u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+-- `failed-access`: every command carrying an invalid session answers `expired`
+-- and leaves the store untouched.  The no-session commands (register,
+-- authenticate) are ruled out by the `extract-sid` hypothesis.
+t-access-inert :
+  ∀ S cmd sid →
+  t-extract-sid cmd ≡ just sid →
+  t-valid? S sid ≡ nothing →
+  t-step S cmd ≡ (S , tr-expired)
+-- the eight commands whose first check is `t-valid?`
+t-access-inert S (tc-publish sid' txt parent) sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-delete sid' pid') sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-revoke sid') sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-follow sid' followee) sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-unfollow sid' followee) sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-like sid' pid') sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-unlike sid' pid') sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+t-access-inert S (tc-personal sid' n) sid h hv
+  with t-valid? S sid'
+       | subst (λ s → t-valid? S s ≡ nothing) (sym (just-injective h)) hv
+... | nothing | refl = refl
+-- the two commands whose session id is optional (`extract-sid` is the msid)
+t-access-inert S (tc-global msid n) sid h hv
+  with msid | h
+... | just x | refl
+  with t-valid? S x | hv
+... | nothing | refl = refl
+t-access-inert S (tc-read-post msid pid') sid h hv
+  with msid | h
+... | just x | refl
+  with t-valid? S x | hv
+... | nothing | refl = refl
+-- the two no-session commands: the hypothesis is contradictory
+t-access-inert S (tc-auth u pw) sid h hv = ⊥-elim (nothing≢just h)
+t-access-inert S (tc-register u pw) sid h hv = ⊥-elim (nothing≢just h)
+--------------------------------------------------------------------------------
+-- publish / reply
+
+-- `successful-post`: a top-level post takes the account's default visibility,
+-- is prepended to the posts and the timeline, and its id is issued.
+t-publish-post :
+  ∀ S sid txt u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  t-step S (tc-publish sid txt nothing) ≡
+  (tstore (ts-accs S)
+          (tpost (ts-npid S) u txt dv live [] [] nothing ∷ ts-posts S)
+          (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+          (suc (ts-npid S)) (ts-nsid S) ,
+   tr-created-post (ts-npid S))
+t-publish-post S sid txt u dv h
+  with t-valid? S sid | h
+... | just (u' , dv') | refl = refl
+
+-- `successful-reply`: a reply must be readable; it takes `t-reply-vis` of the
+-- parent's visibility, and the parent's reply list gains the new id (newest
+-- first).
+t-publish-reply :
+  ∀ S sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  t-step S (tc-publish sid txt (just ppid)) ≡
+  (tstore (ts-accs S)
+          (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                 live [] [] (just ppid)
+           ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                           ppid (ts-posts S))
+          (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+          (suc (ts-npid S)) (ts-nsid S) ,
+   tr-created-post (ts-npid S))
+-- The checks are driven in the dispatcher's order: valid-session,
+-- readability, post-existence.  `t-can-read?` is driven before `t-post-at`
+-- because its body contains the post lookup.
+t-publish-reply S sid txt ppid u dv ppost h hcr hpa
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with t-can-read? S u ppid | hcr
+... | true | refl
+  with t-post-at S ppid | hpa
+... | just ppost' | refl = refl
+
+-- `failed-reply`: a parent the session cannot read is denied.
+t-publish-reply-denied :
+  ∀ S sid txt ppid u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ false →
+  t-step S (tc-publish sid txt (just ppid)) ≡ (S , tr-denied)
+t-publish-reply-denied S sid txt ppid u dv h hcr
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with t-can-read? S u ppid | hcr
+... | false | refl = refl
+
+-- `failed-access` (publish): an invalid session is expired, whatever the
+-- parent.
+t-publish-expired :
+  ∀ S sid txt parent →
+  t-valid? S sid ≡ nothing →
+  t-step S (tc-publish sid txt parent) ≡ (S , tr-expired)
+t-publish-expired S sid txt parent h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+--------------------------------------------------------------------------------
+-- delete
+
+-- `delete-post`: the author flips the status to `deleted`; the row and its
+-- timeline entry stay (a tombstone), so replies and likes keep their targets.
+t-delete :
+  ∀ S sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  t-step S (tc-delete sid pid) ≡
+  (tstore (ts-accs S)
+          (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+          (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) ,
+   tr-success)
+t-delete S sid pid u vis p q h hpa hq
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with tp-author p ≟ₛ u | hq
+... | yes _ | refl = refl
+
+-- `failed-delete-not-author`: a post the session's user did not author is
+-- denied; the row is untouched.
+t-delete-failed :
+  ∀ S sid pid u vis p (np : ¬ (tp-author p ≡ u)) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ no np →
+  t-step S (tc-delete sid pid) ≡ (S , tr-denied)
+t-delete-failed S sid pid u vis p np h hpa hnp
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with tp-author p ≟ₛ u | hnp
+... | no _ | refl = refl
+
+-- `failed-delete-non-existant-post`: a missing post is denied.
+t-delete-failed-missing :
+  ∀ S sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ nothing →
+  t-step S (tc-delete sid pid) ≡ (S , tr-denied)
+t-delete-failed-missing S sid pid u vis h hpa
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | nothing | refl = refl
+
+--------------------------------------------------------------------------------
+-- like / unlike
+
+-- `like-post`: a readable post's like list gains the session's user (the
+-- schema's primary key collapses a repeat, so the update is set-like).
+t-like :
+  ∀ S sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  t-step S (tc-like sid pid) ≡
+  (tstore (ts-accs S)
+          (t-update-post (λ p → record p { tp-likes = t-add-like u (tp-likes p) })
+                         pid (ts-posts S))
+          (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) ,
+   tr-success)
+t-like S sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+-- `unlike-post`: the like list loses the session's user.
+t-unlike :
+  ∀ S sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  t-step S (tc-unlike sid pid) ≡
+  (tstore (ts-accs S)
+          (t-update-post (λ p → record p { tp-likes = t-remove-like u (tp-likes p) })
+                         pid (ts-posts S))
+          (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) ,
+   tr-success)
+t-unlike S sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+-- `failed-like-post` / `failed-unlike-post`: a post the session cannot read
+-- is denied.
+t-like-failed :
+  ∀ S sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  t-step S (tc-like sid pid) ≡ (S , tr-denied)
+t-like-failed S sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+t-unlike-failed :
+  ∀ S sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  t-step S (tc-unlike sid pid) ≡ (S , tr-denied)
+t-unlike-failed S sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+--------------------------------------------------------------------------------
+-- follow / unfollow
+
+-- `follow-user`: the followee must be registered (the schema's foreign keys;
+-- the spec's `follow-user` has no existence premise — a documented deviation);
+-- the edge is added set-like.
+t-follow :
+  ∀ S sid followee u vis c →
+  t-valid? S sid ≡ just (u , vis) →
+  accs-lookup (ts-accs S) followee ≡ just c →
+  t-step S (tc-follow sid followee) ≡
+  (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+          (t-add-fol (ts-fols S) u followee)
+          (ts-tls S) (ts-npid S) (ts-nsid S) ,
+   tr-success)
+t-follow S sid followee u vis c h hacc
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | just c' | refl = refl
+
+-- the followee's absence: no edge is added; the store is untouched.
+t-follow-deviation :
+  ∀ S sid followee u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  accs-lookup (ts-accs S) followee ≡ nothing →
+  t-step S (tc-follow sid followee) ≡ (S , tr-denied)
+t-follow-deviation S sid followee u vis h hacc
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | nothing | refl = refl
+
+-- `unfollow-user`: the edge is removed if present; the store is otherwise
+-- untouched.
+t-unfollow :
+  ∀ S sid followee u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step S (tc-unfollow sid followee) ≡
+  (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+          (t-remove-fol (ts-fols S) u followee)
+          (ts-tls S) (ts-npid S) (ts-nsid S) ,
+   tr-success)
+t-unfollow S sid followee u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+--------------------------------------------------------------------------------
+-- timelines
+
+-- `get-personal-timeline`: the stored newest-first list, filtered by what the
+-- session can read plus the posts of authors the user follows, truncated to `n`.
+t-timelines :
+  ∀ S sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step S (tc-personal sid n) ≡
+  (S , tr-returned-timeline
+       (t-take n (t-filter? (t-follows-author? S u)
+                            (t-filter? (t-can-read? S u) (ts-tls S)))))
+t-timelines S sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+-- an invalid session's personal timeline is `expired`.
+t-timelines-expired :
+  ∀ S sid n →
+  t-valid? S sid ≡ nothing →
+  t-step S (tc-personal sid n) ≡ (S , tr-expired)
+t-timelines-expired S sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+-- `get-public-global-timeline`: the anonymous global timeline lists the
+-- public posts of the stored timeline.
+t-timelines-global-anon :
+  ∀ S n →
+  t-step S (tc-global nothing n) ≡
+  (S , tr-returned-timeline (t-take n (t-filter? (t-is-public? S) (ts-tls S))))
+t-timelines-global-anon S n = refl
+
+-- `get-private-global-timeline`: the logged-in global timeline — the session
+-- must be valid; the list is the stored timeline filtered by readability.
+t-timelines-global-in :
+  ∀ S sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step S (tc-global (just sid) n) ≡
+  (S , tr-returned-timeline (t-take n (t-filter? (t-can-read? S u) (ts-tls S))))
+t-timelines-global-in S sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+--------------------------------------------------------------------------------
+-- read-post
+
+-- `read-post-logged-in`: a valid session reads a post it can read; the result
+-- carries the post's author, text, like count and replies.
+t-read-post :
+  ∀ S sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  t-can-read-post? S u p ≡ true →
+  t-step S (tc-read-post (just sid) pid) ≡ (S , t-return p)
+t-read-post S sid pid u vis p h hpa hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-can-read-post? S u p | hcr
+... | true | refl = refl
+
+-- `cant-read-post-private` (and the deleted variant): a post the session
+-- cannot read is denied.
+t-read-post-failed :
+  ∀ S sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  t-can-read-post? S u p ≡ false →
+  t-step S (tc-read-post (just sid) pid) ≡ (S , tr-denied)
+t-read-post-failed S sid pid u vis p h hpa hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-can-read-post? S u p | hcr
+... | false | refl = refl
+
+-- `cant-read-post-public`: a missing post is denied.
+t-read-post-failed-missing :
+  ∀ S sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ nothing →
+  t-step S (tc-read-post (just sid) pid) ≡ (S , tr-denied)
+t-read-post-failed-missing S sid pid u vis h hpa
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | nothing | refl = refl
+
+-- `read-post-anonymously`: a public, live post is returned; the check lives
+-- in `t-read-anon`, which the `with` abstraction reaches through.
+t-read-post-anonymous :
+  ∀ S pid p →
+  t-post-at S pid ≡ just p →
+  t-is-public-post? p ≡ true →
+  t-step S (tc-read-post nothing pid) ≡ (S , t-return p)
+t-read-post-anonymous S pid p hpa hip
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-is-public-post? p | hip
+... | true | refl = refl
+
+-- the anonymous read of a post that is not public: denied (the spec defines
+-- no `Step` constructor for it — a documented deviation, mirroring
+-- `src/step.rs`).
+t-read-post-anonymous-denied :
+  ∀ S pid p →
+  t-post-at S pid ≡ just p →
+  t-is-public-post? p ≡ false →
+  t-step S (tc-read-post nothing pid) ≡ (S , tr-denied)
+t-read-post-anonymous-denied S pid p hpa hip
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-is-public-post? p | hip
+... | false | refl = refl

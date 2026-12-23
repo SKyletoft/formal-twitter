@@ -1,0 +1,977 @@
+//! QuickCheck properties for the `Step` transitions of
+//! [`formal_twitter::step`].
+//!
+//! Each property drives a random sequence of commands through `step` and an
+//! in-test model of `spec/Twitter.agda` in lockstep, then compares the
+//! outcomes and the final stored state. The model is written straight from
+//! the spec's `Step` constructors (not from the implementation), and every
+//! property names the theorems of `backend/ImplProofs.agda` section 8 that
+//! prove the same equations.
+//!
+//! Ids are numbered from one: `AUTOINCREMENT` starts at one, so the model's
+//! `next_pid`/`next_sid` mirror the stored ids one-for-one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use diesel::QueryableByName;
+use diesel::prelude::*;
+use diesel::sql_query;
+use diesel::sql_types::{Integer, Nullable, Text};
+use diesel::sqlite::SqliteConnection;
+use quickcheck::{Arbitrary, Gen, quickcheck};
+
+use formal_twitter::db::connect;
+use formal_twitter::step::{Command, Outcome, step};
+use formal_twitter::world::{PostStatus, Visibility};
+
+/// A database file that removes itself (and its WAL sidecars) on drop.
+/// Integration tests are separate crates and cannot see the crate's
+/// `#[cfg(test)]` `testutil::TempDb`, so this is a deliberate copy.
+struct TempDb {
+	path: PathBuf,
+}
+
+impl TempDb {
+	fn new(tag: &str) -> Self {
+		static COUNTER: AtomicUsize = AtomicUsize::new(0);
+		let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+		let path = std::env::temp_dir().join(format!(
+			"formal-twitter-step-qc-{tag}-{}-{n}.sqlite3",
+			std::process::id()
+		));
+		let _ = std::fs::remove_file(&path);
+		Self { path }
+	}
+}
+
+impl Drop for TempDb {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_file(&self.path);
+		let _ = std::fs::remove_file(with_suffix(&self.path, "-wal"));
+		let _ = std::fs::remove_file(with_suffix(&self.path, "-shm"));
+	}
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+	let mut s = path.as_os_str().to_os_string();
+	s.push(suffix);
+	PathBuf::from(s)
+}
+
+// ---------------------------------------------------------------------------
+// The model of `spec/Twitter.agda`, written from the `Step` constructors
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct MPost {
+	author: String,
+	text: String,
+	visibility: Visibility,
+	status: PostStatus,
+	likes: BTreeSet<String>,
+	replies: Vec<i32>,
+	parent: Option<i32>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct MWorld {
+	accounts: BTreeMap<String, (String, Visibility)>,
+	posts: BTreeMap<i32, MPost>,
+	sessions: BTreeMap<i32, (String, bool)>,
+	follows: BTreeSet<(String, String)>,
+	timeline: Vec<i32>,
+	next_pid: i32,
+	next_sid: i32,
+}
+
+impl MWorld {
+	fn new() -> Self {
+		Self {
+			next_pid: 1,
+			next_sid: 1,
+			..Self::default()
+		}
+	}
+
+	/// `can-have-valid-session`: the session is active and its user has an
+	/// account.
+	fn session_user(&self, sid: i32) -> Option<String> {
+		match self.sessions.get(&sid) {
+			Some((user, false)) => Some(user.clone()),
+			_ => None,
+		}
+	}
+
+	/// `can-read-post`: a valid session, a live post, and either `everyone`
+	/// visibility or `followers-only` with the session's user following the
+	/// author (no author exemption).
+	fn can_read(&self, sid: i32, pid: i32) -> bool {
+		let Some(user) = self.session_user(sid) else {
+			return false;
+		};
+		let Some(post) = self.posts.get(&pid) else {
+			return false;
+		};
+		post.status == PostStatus::Live
+			&& (post.visibility == Visibility::Everyone
+				|| self.follows.contains(&(user, post.author.clone())))
+	}
+
+	fn is_public(&self, pid: i32) -> bool {
+		self.posts.get(&pid).is_some_and(|post| {
+			post.visibility == Visibility::Everyone && post.status == PostStatus::Live
+		})
+	}
+
+	/// `create-account` / `failed-create-account`.
+	fn register(&mut self, username: &str, password: &str) -> Outcome {
+		if self.accounts.contains_key(username) {
+			return Outcome::SignupFailed;
+		}
+		self.accounts.insert(
+			username.to_string(),
+			(password.to_string(), Visibility::Everyone),
+		);
+		Outcome::Success
+	}
+
+	/// `login` / `failed-login-1` / `failed-login-2`.
+	fn authenticate(&mut self, username: &str, password: &str) -> Outcome {
+		match self.accounts.get(username) {
+			None => Outcome::LoginFailed,
+			Some((stored, _)) if stored != password => Outcome::LoginFailed,
+			Some(_) => {
+				let sid = self.next_sid;
+				self.next_sid += 1;
+				self.sessions.insert(sid, (username.to_string(), false));
+				Outcome::IssuedSession(sid)
+			}
+		}
+	}
+
+	/// `logout` / `failed-access`.
+	fn revoke(&mut self, sid: i32) -> Outcome {
+		match self.sessions.get_mut(&sid) {
+			Some((_, false)) => {
+				self.sessions.get_mut(&sid).unwrap().1 = true;
+				Outcome::Success
+			}
+			_ => Outcome::Expired,
+		}
+	}
+
+	/// `successful-post` / `successful-reply` / `failed-reply` /
+	/// `failed-access`.
+	fn publish(&mut self, sid: i32, text: &str, parent: Option<i32>) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		let default = match self.accounts.get(&user) {
+			Some((_, vis)) => *vis,
+			None => return Outcome::Expired,
+		};
+		let visibility = match parent {
+			None => default,
+			Some(ppid) => {
+				if !self.can_read(sid, ppid) {
+					return Outcome::Denied;
+				}
+				match self.posts.get(&ppid).unwrap().visibility {
+					Visibility::Everyone => default,
+					Visibility::FollowersOnly => Visibility::FollowersOnly,
+				}
+			}
+		};
+		let pid = self.next_pid;
+		self.next_pid += 1;
+		self.posts.insert(
+			pid,
+			MPost {
+				author: user,
+				text: text.to_string(),
+				visibility,
+				status: PostStatus::Live,
+				likes: BTreeSet::new(),
+				replies: vec![],
+				parent,
+			},
+		);
+		self.timeline.insert(0, pid);
+		if let Some(ppid) = parent {
+			self.posts.get_mut(&ppid).unwrap().replies.insert(0, pid);
+		}
+		Outcome::CreatedPost(pid)
+	}
+
+	/// `delete-post` / `failed-delete-*` / `failed-access`.
+	fn delete(&mut self, sid: i32, pid: i32) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		match self.posts.get(&pid) {
+			None => Outcome::Denied,
+			Some(post) if post.author != user => Outcome::Denied,
+			Some(_) => {
+				self.posts.get_mut(&pid).unwrap().status = PostStatus::Deleted;
+				Outcome::Success
+			}
+		}
+	}
+
+	/// `like-post` / `failed-like-post` / `failed-access`.
+	fn like(&mut self, sid: i32, pid: i32) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		if !self.can_read(sid, pid) {
+			return Outcome::Denied;
+		}
+		self.posts.get_mut(&pid).unwrap().likes.insert(user);
+		Outcome::Success
+	}
+
+	/// `unlike-post` / `failed-unlike-post` / `failed-access`.
+	fn unlike(&mut self, sid: i32, pid: i32) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		if !self.can_read(sid, pid) {
+			return Outcome::Denied;
+		}
+		self.posts.get_mut(&pid).unwrap().likes.remove(&user);
+		Outcome::Success
+	}
+
+	/// `follow-user` / `unfollow-user` / `failed-access`, plus the documented
+	/// foreign-key deviation: an unregistered followee is `Denied`.
+	fn follow(&mut self, sid: i32, followee: &str) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		if !self.accounts.contains_key(followee) {
+			return Outcome::Denied;
+		}
+		self.follows.insert((user, followee.to_string()));
+		Outcome::Success
+	}
+
+	fn unfollow(&mut self, sid: i32, followee: &str) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		self.follows.remove(&(user, followee.to_string()));
+		Outcome::Success
+	}
+
+	/// `read-post-*` / `cant-read-post-*` / `failed-access`, plus the
+	/// documented gap: an anonymous read of anything that is not public and
+	/// live is `Denied`.
+	fn read_post(&self, sid: Option<i32>, pid: i32) -> Outcome {
+		let returned = |post: &MPost| Outcome::ReturnedPost {
+			author: post.author.clone(),
+			text: post.text.clone(),
+			likes: post.likes.len(),
+			replies: post.replies.clone(),
+		};
+		match sid {
+			Some(sid) => {
+				let Some(user) = self.session_user(sid) else {
+					return Outcome::Expired;
+				};
+				match self.posts.get(&pid) {
+					None => Outcome::Denied,
+					Some(post) => {
+						if post.status != PostStatus::Live
+							|| (post.visibility == Visibility::FollowersOnly
+								&& !self.follows.contains(&(user, post.author.clone())))
+						{
+							Outcome::Denied
+						} else {
+							returned(post)
+						}
+					}
+				}
+			}
+			None => match self.posts.get(&pid) {
+				Some(post)
+					if post.visibility == Visibility::Everyone
+						&& post.status == PostStatus::Live =>
+				{
+					returned(post)
+				}
+				_ => Outcome::Denied,
+			},
+		}
+	}
+
+	/// `get-personal-timeline` / `failed-access`: `take n` of the
+	/// `follows-post-author` filter over the `can-read-post` filter of
+	/// `newest-first`.
+	fn personal_timeline(&self, sid: i32, n: usize) -> Outcome {
+		let Some(user) = self.session_user(sid) else {
+			return Outcome::Expired;
+		};
+		Outcome::ReturnedTimeline(
+			self.timeline
+				.iter()
+				.copied()
+				.filter(|pid| {
+					self.can_read(sid, *pid)
+						&& self.posts.get(pid).is_some_and(|post| {
+							self.follows.contains(&(user.clone(), post.author.clone()))
+						})
+				})
+				.take(n)
+				.collect(),
+		)
+	}
+
+	/// `get-private-global-timeline` / `get-public-global-timeline` /
+	/// `failed-access`.
+	fn global_timeline(&self, sid: Option<i32>, n: usize) -> Outcome {
+		match sid {
+			Some(sid) => {
+				if self.session_user(sid).is_none() {
+					return Outcome::Expired;
+				}
+				Outcome::ReturnedTimeline(
+					self.timeline
+						.iter()
+						.copied()
+						.filter(|pid| self.can_read(sid, *pid))
+						.take(n)
+						.collect(),
+				)
+			}
+			None => Outcome::ReturnedTimeline(
+				self.timeline
+					.iter()
+					.copied()
+					.filter(|pid| self.is_public(*pid))
+					.take(n)
+					.collect(),
+			),
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Driving both worlds in lockstep
+// ---------------------------------------------------------------------------
+
+/// A random command over a small cast. `sid`/`pid` are indices into the
+/// sessions/posts created so far; a negative index, or one past the end,
+/// resolves to the invalid id `9999` (an `unused` session / a missing post).
+/// `u`/`f` index the cast names, `p`/`t`/`n` are small payloads.
+#[derive(Clone, Debug)]
+enum Cmd {
+	Register(usize, usize),
+	Authenticate(usize, usize),
+	Revoke(i32),
+	Publish(i32, usize, Option<i32>),
+	Delete(i32, i32),
+	Like(i32, i32),
+	Unlike(i32, i32),
+	Follow(i32, usize),
+	Unfollow(i32, usize),
+	ReadPost(Option<i32>, i32),
+	Personal(i32, usize),
+	Global(Option<i32>, usize),
+}
+
+/// The cast: four names. The setup registers user `u` with `pw{u + 1}` and
+/// logs them in, so `Authenticate(u, u + 1)` is a successful login and
+/// `Authenticate(u, p)` with `p != u + 1` is a failed one (`p == 0` is the
+/// always-wrong password).
+const NAMES: [&str; 4] = ["alice", "bob", "carol", "dave"];
+
+/// Id resolution: an index that is negative or past the end of the ids
+/// created so far is the invalid id `9999`.
+fn sid_of(index: i32, sids: &[i32]) -> i32 {
+	if index < 0 || index as usize >= sids.len() {
+		9999
+	} else {
+		sids[index as usize]
+	}
+}
+
+fn pid_of(index: i32, posts: &[i32]) -> i32 {
+	if index < 0 || index as usize >= posts.len() {
+		9999
+	} else {
+		posts[index as usize]
+	}
+}
+
+fn gen_id(g: &mut Gen) -> i32 {
+	if i64::arbitrary(g).rem_euclid(10) < 2 {
+		-1
+	} else {
+		(usize::arbitrary(g) % 20) as i32
+	}
+}
+
+fn gen_msid(g: &mut Gen) -> Option<i32> {
+	if bool::arbitrary(g) {
+		None
+	} else {
+		Some(gen_id(g))
+	}
+}
+
+impl Cmd {
+	/// The spec command this index command resolves to against the ids
+	/// created so far.
+	fn to_command(&self, sids: &[i32], posts: &[i32]) -> Command {
+		match self {
+			Cmd::Register(u, p) => Command::Register {
+				username: NAMES[*u].to_string(),
+				password: format!("pw{p}"),
+			},
+			Cmd::Authenticate(u, p) => Command::Authenticate {
+				username: NAMES[*u].to_string(),
+				password: if *p == 0 {
+					format!("pw{}", u + 100)
+				} else {
+					format!("pw{p}")
+				},
+			},
+			Cmd::Revoke(sid) => Command::RevokeToken {
+				sid: sid_of(*sid, sids),
+			},
+			Cmd::Publish(sid, t, parent) => Command::Publish {
+				sid: sid_of(*sid, sids),
+				text: format!("post{t}"),
+				parent: parent.map(|p| pid_of(p, posts)),
+			},
+			Cmd::Delete(sid, pid) => Command::Delete {
+				sid: sid_of(*sid, sids),
+				pid: pid_of(*pid, posts),
+			},
+			Cmd::Like(sid, pid) => Command::Like {
+				sid: sid_of(*sid, sids),
+				pid: pid_of(*pid, posts),
+			},
+			Cmd::Unlike(sid, pid) => Command::Unlike {
+				sid: sid_of(*sid, sids),
+				pid: pid_of(*pid, posts),
+			},
+			Cmd::Follow(sid, f) => Command::Follow {
+				sid: sid_of(*sid, sids),
+				followee: NAMES[*f].to_string(),
+			},
+			Cmd::Unfollow(sid, f) => Command::Unfollow {
+				sid: sid_of(*sid, sids),
+				followee: NAMES[*f].to_string(),
+			},
+			Cmd::ReadPost(sid, pid) => Command::ReadPost {
+				sid: sid.map(|s| sid_of(s, sids)),
+				pid: pid_of(*pid, posts),
+			},
+			Cmd::Personal(sid, n) => Command::ReadPersonalTimeline {
+				sid: sid_of(*sid, sids),
+				n: *n,
+			},
+			Cmd::Global(sid, n) => Command::ReadGlobalTimeline {
+				sid: sid.map(|s| sid_of(s, sids)),
+				n: *n,
+			},
+		}
+	}
+
+	/// The same resolved command through the in-test model of the spec's
+	/// `Step` — one arm per [`Command`], mirroring the implementation's
+	/// dispatch.
+	fn apply_model(&self, model: &mut MWorld, cmd: &Command) -> Outcome {
+		match cmd {
+			Command::Publish { sid, text, parent } => model.publish(*sid, text, *parent),
+			Command::Delete { sid, pid } => model.delete(*sid, *pid),
+			Command::ReadPost { sid, pid } => model.read_post(*sid, *pid),
+			Command::ReadPersonalTimeline { sid, n } => model.personal_timeline(*sid, *n),
+			Command::ReadGlobalTimeline { sid, n } => model.global_timeline(*sid, *n),
+			Command::Authenticate { username, password } => model.authenticate(username, password),
+			Command::RevokeToken { sid } => model.revoke(*sid),
+			Command::Register { username, password } => model.register(username, password),
+			Command::Follow { sid, followee } => model.follow(*sid, followee),
+			Command::Unfollow { sid, followee } => model.unfollow(*sid, followee),
+			Command::Like { sid, pid } => model.like(*sid, *pid),
+			Command::Unlike { sid, pid } => model.unlike(*sid, *pid),
+		}
+	}
+}
+
+impl Arbitrary for Cmd {
+	fn arbitrary(g: &mut Gen) -> Self {
+		match usize::arbitrary(g) % 12 {
+			0 => Cmd::Register(usize::arbitrary(g) % 4, usize::arbitrary(g) % 6),
+			1 => Cmd::Authenticate(usize::arbitrary(g) % 4, usize::arbitrary(g) % 6),
+			2 => Cmd::Revoke(gen_id(g)),
+			3 => Cmd::Publish(gen_id(g), usize::arbitrary(g) % 8, gen_msid(g)),
+			4 => Cmd::Delete(gen_id(g), gen_id(g)),
+			5 => Cmd::Like(gen_id(g), gen_id(g)),
+			6 => Cmd::Unlike(gen_id(g), gen_id(g)),
+			7 => Cmd::Follow(gen_id(g), usize::arbitrary(g) % 4),
+			8 => Cmd::Unfollow(gen_id(g), usize::arbitrary(g) % 4),
+			9 => Cmd::ReadPost(gen_msid(g), gen_id(g)),
+			10 => Cmd::Personal(gen_id(g), usize::arbitrary(g) % 6),
+			_ => Cmd::Global(gen_msid(g), usize::arbitrary(g) % 6),
+		}
+	}
+}
+
+/// A generated scenario: a setup phase and a random action sequence.
+#[derive(Clone, Debug)]
+struct Scenario {
+	setup_users: usize,
+	setup_posts: usize,
+	actions: Vec<Cmd>,
+}
+
+impl Arbitrary for Scenario {
+	fn arbitrary(g: &mut Gen) -> Self {
+		Scenario {
+			setup_users: 1 + usize::arbitrary(g) % 4,
+			setup_posts: usize::arbitrary(g) % 5,
+			actions: (0..usize::arbitrary(g) % 13)
+				.map(|_| Cmd::arbitrary(g))
+				.collect(),
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The full stored state, in a shape the model can be compared against
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DPost {
+	author: String,
+	text: String,
+	visibility: i32,
+	status: i32,
+	parent: Option<i32>,
+	likes: BTreeSet<String>,
+	replies: Vec<i32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct State {
+	accounts: BTreeMap<String, (String, i32)>,
+	sessions: BTreeMap<i32, (String, bool)>,
+	posts: BTreeMap<i32, DPost>,
+	follows: BTreeSet<(String, String)>,
+	timeline: Vec<i32>,
+}
+
+#[derive(QueryableByName)]
+struct AccRow {
+	#[diesel(sql_type = Text)]
+	username: String,
+	#[diesel(sql_type = Text)]
+	password: String,
+	#[diesel(sql_type = Integer)]
+	default_visibility: i32,
+}
+
+#[derive(QueryableByName)]
+struct PostRow {
+	#[diesel(sql_type = Integer)]
+	id: i32,
+	#[diesel(sql_type = Text)]
+	author: String,
+	#[diesel(sql_type = Text)]
+	text: String,
+	#[diesel(sql_type = Integer)]
+	visibility: i32,
+	#[diesel(sql_type = Integer)]
+	status: i32,
+	#[diesel(sql_type = Nullable<Integer>)]
+	parent: Option<i32>,
+}
+
+#[derive(QueryableByName)]
+struct LikeRow {
+	#[diesel(sql_type = Integer)]
+	post_id: i32,
+	#[diesel(sql_type = Text)]
+	username: String,
+}
+
+#[derive(QueryableByName)]
+struct ReplyRow {
+	#[diesel(sql_type = Integer)]
+	parent: i32,
+	#[diesel(sql_type = Integer)]
+	id: i32,
+}
+
+#[derive(QueryableByName)]
+struct SessRow {
+	#[diesel(sql_type = Integer)]
+	id: i32,
+	#[diesel(sql_type = Text)]
+	username: String,
+	#[diesel(sql_type = Integer)]
+	revoked: i32,
+}
+
+#[derive(QueryableByName)]
+struct FolRow {
+	#[diesel(sql_type = Text)]
+	follower: String,
+	#[diesel(sql_type = Text)]
+	followee: String,
+}
+
+#[derive(QueryableByName)]
+struct TlRow {
+	#[diesel(sql_type = Integer)]
+	post_id: i32,
+}
+
+/// The stored state, read off the tables with raw queries. Replies are the
+/// `posts.parent` pairs in descending id order (the derived view of
+/// `post-at`), the timeline is `timelines` by `seq` descending.
+fn state_from_db(conn: &mut SqliteConnection) -> State {
+	let accounts: Vec<AccRow> =
+		sql_query("SELECT username, password, default_visibility FROM accounts ORDER BY username")
+			.load(conn)
+			.expect("accounts are readable");
+	let post_rows: Vec<PostRow> =
+		sql_query("SELECT id, author, text, visibility, status, parent FROM posts ORDER BY id")
+			.load(conn)
+			.expect("posts are readable");
+	let like_rows: Vec<LikeRow> =
+		sql_query("SELECT post_id, username FROM likes ORDER BY post_id, username")
+			.load(conn)
+			.expect("likes are readable");
+	let reply_rows: Vec<ReplyRow> = sql_query(
+		"SELECT parent, id FROM posts WHERE parent IS NOT NULL ORDER BY parent ASC, id DESC",
+	)
+	.load(conn)
+	.expect("replies are readable");
+	let session_rows: Vec<SessRow> =
+		sql_query("SELECT id, username, revoked FROM sessions ORDER BY id")
+			.load(conn)
+			.expect("sessions are readable");
+	let follow_rows: Vec<FolRow> =
+		sql_query("SELECT follower, followee FROM follows ORDER BY follower, followee")
+			.load(conn)
+			.expect("follows are readable");
+	let timeline: Vec<i32> =
+		sql_query("SELECT post_id FROM timelines ORDER BY seq DESC, post_id ASC")
+			.load::<TlRow>(conn)
+			.expect("timelines are readable")
+			.into_iter()
+			.map(|row| row.post_id)
+			.collect();
+
+	let mut posts: BTreeMap<i32, DPost> = BTreeMap::new();
+	for row in post_rows {
+		posts.insert(
+			row.id,
+			DPost {
+				author: row.author,
+				text: row.text,
+				visibility: row.visibility,
+				status: row.status,
+				parent: row.parent,
+				likes: BTreeSet::new(),
+				replies: Vec::new(),
+			},
+		);
+	}
+	for row in like_rows {
+		if let Some(post) = posts.get_mut(&row.post_id) {
+			post.likes.insert(row.username);
+		}
+	}
+	for row in reply_rows {
+		if let Some(post) = posts.get_mut(&row.parent) {
+			post.replies.push(row.id);
+		}
+	}
+	State {
+		accounts: accounts
+			.into_iter()
+			.map(|row| (row.username, (row.password, row.default_visibility)))
+			.collect(),
+		sessions: session_rows
+			.into_iter()
+			.map(|row| (row.id, (row.username, row.revoked != 0)))
+			.collect(),
+		posts,
+		follows: follow_rows
+			.into_iter()
+			.map(|row| (row.follower, row.followee))
+			.collect(),
+		timeline,
+	}
+}
+
+fn state_from_model(model: &MWorld) -> State {
+	State {
+		accounts: model
+			.accounts
+			.iter()
+			.map(|(u, (p, v))| (u.clone(), (p.clone(), *v as i32)))
+			.collect(),
+		sessions: model
+			.sessions
+			.iter()
+			.map(|(id, (u, r))| (*id, (u.clone(), *r)))
+			.collect(),
+		posts: model
+			.posts
+			.iter()
+			.map(|(pid, p)| {
+				(
+					*pid,
+					DPost {
+						author: p.author.clone(),
+						text: p.text.clone(),
+						visibility: p.visibility as i32,
+						status: p.status as i32,
+						parent: p.parent,
+						likes: p.likes.clone(),
+						replies: p.replies.clone(),
+					},
+				)
+			})
+			.collect(),
+		follows: model.follows.clone(),
+		timeline: model.timeline.clone(),
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The lockstep runner
+// ---------------------------------------------------------------------------
+
+/// One step through both worlds, checked against each other: the outcomes
+/// must agree, a command whose `extract-sid` is an invalid session must
+/// answer `expired` (`failed-access`), and the model's state must equal the
+/// stored one — which is also what makes every `failed-*` constructor's
+/// "world unchanged" clause hold, since the model never changes it.
+fn apply_one(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	sids: &mut Vec<i32>,
+	posts: &mut Vec<i32>,
+	cmd: &Cmd,
+	ctx: &str,
+) -> Result<(), String> {
+	let command = cmd.to_command(sids, posts);
+	// `failed-access` reads the `before` world: a session that the command
+	// itself revokes is still valid for this step.
+	let expired_sid = match command.extract_sid() {
+		Some(sid) if model.session_user(sid).is_none() => Some(sid),
+		_ => None,
+	};
+	let outcome = step(conn, command.clone()).unwrap_or_else(|e| panic!("{ctx}: {command:?}: {e}"));
+	let modelled = cmd.apply_model(model, &command);
+	if outcome != modelled {
+		return Err(format!(
+			"{ctx}: {command:?}: stored {outcome:?}, model {modelled:?}"
+		));
+	}
+	if let Some(sid) = expired_sid
+		&& outcome != Outcome::Expired
+	{
+		return Err(format!(
+			"{ctx}: {command:?}: invalid session {sid} answered {outcome:?}, not expired"
+		));
+	}
+	match outcome {
+		Outcome::IssuedSession(sid) => sids.push(sid),
+		Outcome::CreatedPost(pid) => posts.push(pid),
+		_ => {}
+	}
+	let stored = state_from_db(conn);
+	let modelled_state = state_from_model(model);
+	if stored != modelled_state {
+		return Err(format!(
+			"{ctx}: {command:?} answered {outcome:?} but the worlds disagree:\nstored {stored:?}\nmodel {modelled_state:?}"
+		));
+	}
+	Ok(())
+}
+
+/// Drive a whole scenario: the setup phase (register and log in the cast,
+/// publish the initial posts as user 0), then the actions the family keeps.
+fn run_scenario(sc: &Scenario, keep: Option<fn(&Cmd) -> bool>) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+
+	for u in 0..sc.setup_users {
+		let cmd = Cmd::Register(u, u + 1);
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&cmd,
+			"setup register",
+		)?;
+		let cmd = Cmd::Authenticate(u, u + 1);
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&cmd,
+			"setup login",
+		)?;
+	}
+	for i in 0..sc.setup_posts {
+		let cmd = Cmd::Publish(0, i, None);
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&cmd,
+			"setup post",
+		)?;
+	}
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if keep.is_some_and(|k| !k(cmd)) {
+			continue;
+		}
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+	}
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The properties
+// ---------------------------------------------------------------------------
+
+fn is_register_logout(cmd: &Cmd) -> bool {
+	matches!(
+		cmd,
+		Cmd::Register(..) | Cmd::Authenticate(..) | Cmd::Revoke(..)
+	)
+}
+
+fn is_publish(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::Publish(..))
+}
+
+fn is_delete(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::Delete(..))
+}
+
+fn is_like_unlike(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::Like(..) | Cmd::Unlike(..))
+}
+
+fn is_follow(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::Follow(..) | Cmd::Unfollow(..))
+}
+
+fn is_timelines(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::Personal(..) | Cmd::Global(..))
+}
+
+fn is_read_post(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::ReadPost(..))
+}
+
+quickcheck! {
+	/// Register, login and logout over a random sequence: a fresh name is
+	/// stored with `everyone` visibility, a duplicate answers `signup-failed`
+	/// and stores nothing, a matching password issues a fresh session, an
+	/// unknown user or a wrong password answers `login-failed` and stores no
+	/// session, and revoking flips the session to `revoked` while keeping its
+	/// id used.
+	/// Proof: `t-register-fresh`, `t-register-duplicate`, `t-login-success`,
+	/// `t-login-failed`, `t-logout`, `t-access-inert` in ImplProofs.agda.
+	fn prop_register_logout(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_register_logout)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Publish over a random sequence: a valid session creates the post at the
+	/// head of the timeline with the account's default visibility; a reply to a
+	/// readable post extends its parent and takes `followers-only` from a
+	/// `followers-only` parent; an unreadable parent answers `denied`; an
+	/// invalid session answers `expired` and changes nothing.
+	/// Proof: `t-publish-post`, `t-publish-reply`, `t-publish-reply-denied`,
+	/// `t-publish-expired` in ImplProofs.agda.
+	fn prop_publish(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_publish)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Delete over a random sequence: the author's post becomes a tombstone
+	/// (row and timeline entry kept); a missing post or a different author
+	/// answers `denied`; an invalid session answers `expired`.
+	/// Proof: `t-delete`, `t-delete-failed` in ImplProofs.agda.
+	fn prop_delete(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_delete)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Like and unlike over a random sequence: both need a readable post, are
+	/// idempotent (a set), and an invalid session answers `expired`.
+	/// Proof: `t-like`, `t-unlike`, `t-like-failed` in ImplProofs.agda.
+	fn prop_like_unlike(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_like_unlike)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Follow and unfollow over a random sequence: the edge set gains or loses
+	/// one edge idempotently; following an unregistered name answers `denied`
+	/// (the schema's foreign keys); an invalid session answers `expired`.
+	/// Proof: `t-follow`, `t-unfollow`, `t-follow-deviation` in
+	/// ImplProofs.agda.
+	fn prop_follow(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_follow)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Both timelines over a random sequence: the personal timeline is
+	/// `take n` of the `follows-post-author` filter over the `can-read-post`
+	/// filter of `newest-first`; the global one drops the author filter
+	/// (anonymous reads keep only public live posts); an invalid session
+	/// answers `expired`.
+	/// Proof: `t-timelines`, `t-timelines-expired` in ImplProofs.agda.
+	fn prop_timelines(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_timelines)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Read-post over a random sequence: a logged-in read answers
+	/// `returned-post` exactly for readable posts; an anonymous read only for
+	/// public live ones; everything else answers `denied` or `expired` and
+	/// changes nothing.
+	/// Proof: `t-read-post`, `t-read-post-anonymous`, `t-read-post-failed` in
+	/// ImplProofs.agda.
+	fn prop_read_post(sc: Scenario) -> bool {
+		run_scenario(&sc, Some(is_read_post)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The whole action mix over a random sequence, with the `failed-access`
+	/// invariant checked per step: every command whose `extract-sid` is an
+	/// invalid session answers `expired`, and no non-mutating answer ever
+	/// changes the stored state.
+	/// Proof: `t-access-inert` in ImplProofs.agda.
+	fn prop_expired_inert(sc: Scenario) -> bool {
+		run_scenario(&sc, None).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+}
