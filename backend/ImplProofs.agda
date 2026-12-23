@@ -3381,3 +3381,362 @@ wd-signup : ∀ {user pass} → pure user →
 wd-signup {user} {pass} huser
   rewrite rt-user-pass {user} {pass} huser
   = refl
+
+--------------------------------------------------------------------------------
+-- 11. The authentication flow over the wire: signup, login, logout
+--
+-- `tests/auth_flow.rs` drives the three auth endpoints over the local Rocket
+-- client against a database *file*, and checks every answer against a model
+-- of the spec's `Step` constructors.  The wire half of that pipeline is
+-- settled elsewhere: the signup and login bodies are
+-- `unlines-crlf (username ∷ passwd ∷ [])` and decode to `register` and
+-- `authenticate` (`wd-signup`, `wd-login`), the logout body is the one token
+-- line and decodes to `revoke-token` (`wd-logout`), and the authenticated
+-- read that observes a session is `wd-private-timeline` (section 10).  This
+-- section states what the *flow* adds on top of those single-step equations,
+-- in the shape the properties drive it:
+--
+--   * a `signup-failed` or a `login-failed` step leaves the world untouched,
+--     so the rest of the sequence runs on the world it started with
+--     (`wf-signup-failed-inert`, `wf-login-failed-inert`,
+--     `wf-login-wrong-inert`) — the `failed-create-account`, `failed-login-1`
+--     and `failed-login-2` constructors, observed over a sequence;
+--   * every stored session id is below the counter (`wf-fresh`), and every
+--     step of the flow keeps that true (`wf-fresh-register`,
+--     `wf-fresh-auth`, `wf-fresh-revoke`) — so the id a `login` issues was
+--     unused before the step (`wf-login-issues-unused`, `login`'s
+--     `session-at before sid ≡ unused` premise) and the id it hands out
+--     next stays unused (`wf-login-next-unused`), the reason a second login
+--     for the same user gets a different id;
+--   * `logout` invalidates the id for good: `wf-logout-post` states the
+--     flip as the post-state of `t-step` (`wf-revoke-sess-flag`), the
+--     session is no longer valid (`wf-logout-invalidates`), and every later
+--     command carrying the id answers `expired` (`wf-read-after-logout`,
+--     `wf-revoke-twice`) — `logout` plus `failed-access`.
+--
+-- The session id a later step carries is the one this flow issued, and no
+-- other step of the flow touches a session row it does not name: `login`
+-- appends one fresh row and leaves the others alone (`t-login-success`),
+-- `create-account` touches accounts only (`t-register-fresh`), and a command
+-- whose session is invalid answers `expired` without changing the world
+-- (`t-access-inert`).  Composed with the lemmas below, that is the
+-- "a revoked id stays invalid for the rest of the flow" clause the property
+-- checks.  Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 11.1 The flow as a sequence
+
+-- The three steps of the flow.  The authenticated read is the observer, not a
+-- step: it changes nothing whatever it answers (`t-access-inert` for an
+-- invalid session, `t-read-*` for a valid one).
+data WFAuth : Set where
+  wfa-signup : String → String → WFAuth
+  wfa-login  : String → String → WFAuth
+  wfa-logout : Nat → WFAuth
+
+-- The command each step is: the `from-input` image of the endpoint's action.
+wfa-command : WFAuth → TCommand
+wfa-command (wfa-signup u pw) = tc-register u pw
+wfa-command (wfa-login u pw)  = tc-auth u pw
+wfa-command (wfa-logout sid)  = tc-revoke sid
+
+-- The flow as a sequence: the store it leaves, and the answers it gave.
+wf-seq : TStore → List WFAuth → TStore × List TResult
+wf-seq S []         = (S , [])
+wf-seq S (a ∷ cs) with t-step S (wfa-command a)
+... | (S′ , r) with wf-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- The session ids in the store, in row order.
+wf-sess-ids : TStore → List Nat
+wf-sess-ids S = map proj₁ (ts-sess S)
+
+-- `suc n ≢ n`: the counter moves past every id it has handed out.  Used
+-- where a step would have to put `suc (ts-nsid S)` into the session list
+-- whose head is `ts-nsid S` itself.
+wf-suc≢ : ∀ {n : Nat} → suc n ≢ n
+wf-suc≢ {n} eq = <-irrefl refl (subst (λ z → n < z) eq (n<1+n n))
+
+-- 11.2 A failed step leaves the world untouched
+--
+-- The `failed-*` constructors of the spec state `Step before cmd before
+-- result` — the same world on both sides.  Stated over the sequence, the
+-- store the rest of the flow starts from is the one the failed step saw.
+
+wf-signup-failed-inert :
+  ∀ S cs u pw c →
+  accs-lookup (ts-accs S) u ≡ just c →
+  proj₁ (wf-seq S (wfa-signup u pw ∷ cs)) ≡ proj₁ (wf-seq S cs)
+wf-signup-failed-inert S cs u pw c h
+  with accs-lookup (ts-accs S) u | h
+... | just cc | refl = refl
+
+wf-login-failed-inert :
+  ∀ S cs u pw →
+  accs-lookup (ts-accs S) u ≡ nothing →
+  proj₁ (wf-seq S (wfa-login u pw ∷ cs)) ≡ proj₁ (wf-seq S cs)
+wf-login-failed-inert S cs u pw h
+  with accs-lookup (ts-accs S) u | h
+... | nothing | refl = refl
+
+wf-login-wrong-inert :
+  ∀ S cs u pw stored vis np →
+  accs-lookup (ts-accs S) u ≡ just (stored , vis) →
+  (stored ≟ₛ pw) ≡ no np →
+  proj₁ (wf-seq S (wfa-login u pw ∷ cs)) ≡ proj₁ (wf-seq S cs)
+wf-login-wrong-inert S cs u pw stored vis np h h'
+  with accs-lookup (ts-accs S) u | h
+... | just (st , vi) | refl
+  with st ≟ₛ pw | h'
+... | no _ | refl = refl
+
+-- 11.3 The issued session id is fresh
+--
+-- The property checks, after every step that issues, that the id it issued
+-- was not in the store before the step.  The invariant that makes that
+-- check hold — and that keeps a second login issuing a different id — is
+-- that every stored session id is below the counter: `login` issues
+-- `ts-nsid S` and moves the counter to `suc (ts-nsid S)`, and no other step
+-- hands an id out.  The three preservation lemmas say every step of the
+-- flow keeps the invariant, so it holds for every store the flow visits.
+
+wf-fresh : TStore → Set
+wf-fresh S = ∀ {sid} → sid ∈ wf-sess-ids S → sid < ts-nsid S
+
+-- Membership in a list is the head or the tail: the case split the
+-- preservation needs when the head id is a variable.
+wf-∈-cons : ∀ {x y : Nat} {xs : List Nat} →
+  x ∈ y ∷ xs → (x ≡ y) ⊎ (x ∈ xs)
+wf-∈-cons {x} {y} {xs} (here {xs}) = inj₁ refl
+wf-∈-cons {x} {y} {xs} (there m) = inj₂ m
+
+-- The head-or-tail split as an eliminator: to prove `P` from a membership
+-- in `y ∷ xs`, prove it from the head equation and from the tail membership.
+wf-∈-elim : ∀ {x y : Nat} {xs : List Nat} {P : Set} →
+  (x ≡ y → P) → (x ∈ xs → P) → x ∈ y ∷ xs → P
+wf-∈-elim {x} {y} {xs} {P} h t m∈
+  with wf-∈-cons m∈
+... | inj₁ p = h p
+... | inj₂ m = t m
+
+-- `create-account` touches accounts only, so the session ids and the
+-- counter are the ones the step saw.
+wf-fresh-register :
+  ∀ S u pw → wf-fresh S → wf-fresh (proj₁ (t-step S (tc-register u pw)))
+wf-fresh-register S u pw hf
+  with accs-lookup (ts-accs S) u
+... | just _ = hf
+... | nothing = hf
+
+-- The success branch's store, stated directly: the appended row
+-- `(ts-nsid S , u , false)` is below the counter the step moves to, and the
+-- older rows are below the old counter, hence below the new one.
+wf-auth-succ :
+  ∀ S u (hf : wf-fresh S) →
+  ∀ {sid} → sid ∈ wf-sess-ids
+    (tstore (ts-accs S) (ts-posts S)
+      ((ts-nsid S , u , false) ∷ ts-sess S)
+      (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S))) →
+  sid < suc (ts-nsid S)
+wf-auth-succ S u hf {sid} m∈ = wf-∈-elim
+  (λ p → subst (λ z → z < suc (ts-nsid S)) (sym p) (n<1+n (ts-nsid S)))
+  (λ m → <-trans (hf m) (n<1+n (ts-nsid S)))
+  m∈
+
+-- `login` keeps it: a failed attempt changes nothing, and the success
+-- branch appends the row `(ts-nsid S , u , false)` — below the counter it
+-- moves to — and leaves the older rows below the old counter, hence below
+-- the new one.
+wf-fresh-auth :
+  ∀ S u pw → wf-fresh S → wf-fresh (proj₁ (t-step S (tc-auth u pw)))
+wf-fresh-auth S u pw hf
+  with accs-lookup (ts-accs S) u
+... | nothing = hf
+... | just (st , vi)
+  with st ≟ₛ pw
+... | no _ = hf
+... | yes _ = wf-auth-succ S u hf
+
+-- `logout` keeps the ids of the rows (it flips flags only), so the
+-- invariant survives it too.
+wf-revoke-sess-ids :
+  ∀ (rows : List (Nat × String × Bool)) (sid : Nat) →
+  map proj₁ (t-revoke-sess rows sid) ≡ map proj₁ rows
+wf-revoke-sess-ids [] sid = refl
+wf-revoke-sess-ids ((s , u , r) ∷ es) sid
+  with s ≟ₙ sid | wf-revoke-sess-ids es sid
+... | yes _ | ih = cong (s ∷_) ih
+... | no  _ | ih = cong (s ∷_) ih
+
+-- The post-state of a `logout` with a valid session, stated directly: the
+-- ids of the rows are the ones they were (`wf-revoke-sess-ids`), so the
+-- invariant carries over row for row.
+wf-revoke-fresh :
+  ∀ S sid (hf : wf-fresh S) →
+  ∀ {sid'} → sid' ∈ wf-sess-ids
+    (tstore (ts-accs S) (ts-posts S) (t-revoke-sess (ts-sess S) sid)
+      (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) →
+  sid' < ts-nsid S
+wf-revoke-fresh S sid hf {sid'} m∈ =
+  hf (subst (λ xs → sid' ∈ xs) (wf-revoke-sess-ids (ts-sess S) sid) m∈)
+
+wf-fresh-revoke :
+  ∀ S sid → wf-fresh S → wf-fresh (proj₁ (t-step S (tc-revoke sid)))
+wf-fresh-revoke S sid hf
+  with t-valid? S sid
+... | nothing = hf
+... | just _ = wf-revoke-fresh S sid hf
+
+-- `login`'s premise `session-at before sid ≡ unused`: the success branch
+-- of `t-step` issues `ts-nsid S`, and the invariant says every stored id is
+-- below the counter, so the issued id was unused before the step.  This is
+-- the check the property runs after every step that issues.
+wf-login-issues-unused :
+  ∀ S → wf-fresh S → ts-nsid S ∉ wf-sess-ids S
+wf-login-issues-unused S hf m∈ = <-irrefl refl (hf m∈)
+
+-- The success branch's store, stated directly: the id `suc (ts-nsid S)` is
+-- neither the appended row's (`wf-suc≢`) nor below the old counter's
+-- invariant (`wf-fresh`).
+wf-next-unused :
+  ∀ S u (hf : wf-fresh S) →
+  ¬ (suc (ts-nsid S) ∈ wf-sess-ids
+     (tstore (ts-accs S) (ts-posts S)
+       ((ts-nsid S , u , false) ∷ ts-sess S)
+       (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S))))
+wf-next-unused S u hf m∈ = wf-∈-elim
+  (λ p → wf-suc≢ p)
+  (λ m → <-irrefl refl (<-trans (hf m) (n<1+n (ts-nsid S))))
+  m∈
+
+-- The step keeps the premise true for the *next* id: after a successful
+-- login the id `suc (ts-nsid S)` — the one the counter hands out next — is
+-- still unused, so a second login for the same user issues a different
+-- session.
+wf-login-next-unused :
+  ∀ S u pw vis →
+  accs-lookup (ts-accs S) u ≡ just (pw , vis) →
+  (pw ≟ₛ pw) ≡ yes refl →
+  wf-fresh S →
+  ¬ (suc (ts-nsid S) ∈ wf-sess-ids (proj₁ (t-step S (tc-auth u pw))))
+wf-login-next-unused S u pw vis h h' hf
+  with accs-lookup (ts-accs S) u | h
+... | just (st , vi) | refl
+  with st ≟ₛ pw | h'
+... | yes _ | refl = wf-next-unused S u hf
+
+
+-- 11.4 `logout` invalidates the session for good
+--
+-- `logout` keeps the row and flips its flag (`t-logout`), so the session is
+-- `revoked` afterwards, `can-have-valid-session` (`spec/Twitter.agda:263`)
+-- has no case for it, and every later command carrying the id answers
+-- `expired` (`failed-access`).
+--
+-- The session id is a variable here, and `sid ≟ₙ sid` is stuck for one, so
+-- the lemmas take that decision as a hypothesis — the same shape as the
+-- `(stored ≟ₛ pw) ≡ yes refl` premise of `t-login-success`.
+-- `wf-logout-post` states the flip as the post-state of `t-step`: a valid
+-- session `(sid , u , false)` at the head of the session list, logged out
+-- with its own id, leaves the store `wf-revoked-store` — the row kept and
+-- flipped (`wf-revoke-sess-flag`), the rest run through the same flip — and
+-- answers `success`.  The invalidity lemmas below consume that post-state:
+-- the session is no longer valid (`wf-logout-invalidates`), and every later
+-- command carrying the id answers `expired` (`wf-read-after-logout`,
+-- `wf-revoke-twice`).
+
+-- The flip `logout` performs on the row with the given id: that row is kept
+-- and revoked, every other row keeps its flag.
+wf-revoke-sess-flag :
+  ∀ (rest : List (Nat × String × Bool)) (sid : Nat) (u : String) →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-revoke-sess ((sid , u , false) ∷ rest) sid ≡
+  (sid , u , true) ∷ t-revoke-sess rest sid
+wf-revoke-sess-flag rest sid u hsid
+  with sid ≟ₙ sid | hsid
+... | yes _ | refl = refl
+
+-- The store after a `logout` of the session with id `sid`, for the user `u`
+-- whose row `(sid , u , false)` is at the head of the session list: the row
+-- is kept and its flag flipped, the rest run the same flip and keep their
+-- ids, and every other field of the store is kept.  This is exactly the
+-- post-state `wf-logout-post` states for `t-step`.
+wf-revoked-store : TStore → Nat → String → List (Nat × String × Bool) → TStore
+wf-revoked-store S sid u rest =
+  tstore (ts-accs S) (ts-posts S) ((sid , u , true) ∷ t-revoke-sess rest sid)
+    (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)
+
+-- The flip as the post-state of `t-step`: a valid session at the head of
+-- the session list, logged out with its own id, leaves `wf-revoked-store`
+-- and answers `success`.
+wf-logout-post :
+  ∀ S rest sid u vis →
+  ts-sess S ≡ (sid , u , false) ∷ rest →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step S (tc-revoke sid) ≡ (wf-revoked-store S sid u rest , tr-success)
+wf-logout-post S rest sid u vis hsess hsid hvalid =
+  trans (t-logout S sid u vis hvalid)
+        (cong (λ ss → (tstore (ts-accs S) (ts-posts S) ss
+                         (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)
+                       , tr-success))
+              (trans (cong (λ s → t-revoke-sess s sid) hsess)
+                     (wf-revoke-sess-flag rest sid u hsid)))
+
+-- A session whose row is `revoked` is not valid, whatever else the store
+-- holds: `t-valid?` answers `nothing` for it, which is the premise
+-- `t-access-inert` takes for `failed-access`.
+wf-revoked-not-valid :
+  ∀ S rest sid u →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-valid? (tstore (ts-accs S) (ts-posts S)
+    ((sid , u , true) ∷ t-revoke-sess rest sid)
+    (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) sid ≡ nothing
+wf-revoked-not-valid S rest sid u hsid
+  with sid ≟ₙ sid | hsid
+... | yes _ | refl = refl
+
+-- The same fact for the store the flow leaves after the logout.
+wf-logout-invalidates :
+  ∀ S sid u rest →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-valid? (wf-revoked-store S sid u rest) sid ≡ nothing
+wf-logout-invalidates S sid u rest hsid = wf-revoked-not-valid S rest sid u hsid
+
+-- The authenticated read that observes the session: after the logout of a
+-- valid session it answers `expired` and the world is untouched.
+wf-read-after-logout :
+  ∀ S rest sid u vis n →
+  ts-sess S ≡ (sid , u , false) ∷ rest →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step (proj₁ (t-step S (tc-revoke sid))) (tc-personal sid n) ≡
+  (proj₁ (t-step S (tc-revoke sid)) , tr-expired)
+wf-read-after-logout S rest sid u vis n hsess hsid hvalid =
+  trans (cong (λ s → t-step (proj₁ s) (tc-personal sid n))
+              (wf-logout-post S rest sid u vis hsess hsid hvalid))
+        (trans (t-access-inert (wf-revoked-store S sid u rest)
+                               (tc-personal sid n) sid refl
+                               (wf-logout-invalidates S sid u rest hsid))
+               (cong (λ s → (s , tr-expired))
+                     (sym (cong proj₁
+                       (wf-logout-post S rest sid u vis hsess hsid hvalid)))))
+
+-- Logging out twice is the same `failed-access`: the second logout carries
+-- the id the first one revoked.
+wf-revoke-twice :
+  ∀ S rest sid u vis →
+  ts-sess S ≡ (sid , u , false) ∷ rest →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-valid? S sid ≡ just (u , vis) →
+  t-step (proj₁ (t-step S (tc-revoke sid))) (tc-revoke sid) ≡
+  (proj₁ (t-step S (tc-revoke sid)) , tr-expired)
+wf-revoke-twice S rest sid u vis hsess hsid hvalid =
+  trans (cong (λ s → t-step (proj₁ s) (tc-revoke sid))
+              (wf-logout-post S rest sid u vis hsess hsid hvalid))
+        (trans (t-access-inert (wf-revoked-store S sid u rest)
+                               (tc-revoke sid) sid refl
+                               (wf-logout-invalidates S sid u rest hsid))
+               (cong (λ s → (s , tr-expired))
+                     (sym (cong proj₁
+                       (wf-logout-post S rest sid u vis hsess hsid hvalid)))))
