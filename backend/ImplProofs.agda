@@ -6988,3 +6988,64 @@ wfl-like-after-private-reply-success S cs wsid vsid w v dv dvv txt ppid ppost hw
                (wfr-post-at-after-reply S w txt (t-reply-vis dv (tp-vis ppost)) ppid hlookup)
                refl refl (wfr-reply-followers-only-vis dv ppost hvis) hnf)
   = refl
+
+--------------------------------------------------------------------------------
+-- 21. Shared test fixtures: the one post-state fact the fixture layer adds
+--
+-- `tests/common/mod.rs` is the fixture surface the flow tests build on: a
+-- migrated, self-removing `TempDb`; the idempotent `seed_private_account`
+-- (a `Register` step followed by the `accounts.default_visibility` flip —
+-- the pre-state no `Step` produces, the convention `src/step.rs`'s
+-- `make_followers_only` uses, so a private account is reachable without
+-- touching the spec); and the `Fixture` builder whose `user` /
+-- `private_user` / `login` / `follow` / `unfollow` / `post` / `reply` /
+-- `like` / `unlike` / `delete` wrappers each run one production `Command`
+-- through the real `Step`.
+--
+-- `tests/fixtures.rs` pins the builder's post-state against a model written
+-- from the `Step` constructors.  That model reproduces equations this file
+-- already proves, so the fixture layer adds no new spec facts and this
+-- section restates none of them: a fixture run *is* a `t-step` run, the
+-- properties cite §8.6 (`t-register-fresh`, `t-login-success`, `t-follow`,
+-- `t-unfollow`, `t-publish-post`, `t-publish-reply`, `t-reply-vis`,
+-- `t-like`, `t-unlike`, `t-delete`), the accessors they read back through
+-- are §7.4, the stored schema is §2, and re-seeding a reopened database is
+-- §1 (`boot-preserves-data`, `boot-db-idem`).  A fixture-level lemma would
+-- be one of those with the fixture's arguments filled in, which carries no
+-- content of its own.
+--
+-- One equation is *not* an instance of any of them: the properties drive
+-- replies from a `followers-only` parent and from a `followers-only`
+-- replier, and `t-reply-vis` leaves the result as `t-reply-vis dv
+-- followers-only`, which only §19's `wfr-reply-followers-only-vis`
+-- collapses to `followers-only` in both cases.  21.1 is that collapse at
+-- the concrete post-state the fixture reads back.
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 21.1 A reply to a `followers-only` parent is `followers-only` whatever the
+-- replier's default — `new-reply-private`: `t-publish-reply` (§8.6), with
+-- `wfr-reply-followers-only-vis` (§19) collapsing `t-reply-vis` to
+-- `followers-only`.  `tests/fixtures.rs`'s
+-- `prop_fixture_reply_inherits_the_parent_visibility` drives both the
+-- parent's and the replier's default and asserts the stored visibility,
+-- and `fixture_builds_users_follows_and_posts_of_each_level` reads it back
+-- out of the `posts` table.
+fx-reply-private-parent :
+  ∀ S sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  tp-vis ppost ≡ followers-only →
+  t-step S (tc-publish sid txt (just ppid)) ≡
+  (tstore (ts-accs S)
+          (tpost (ts-npid S) u txt followers-only live [] [] (just ppid)
+            ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                            ppid (ts-posts S))
+          (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+          (suc (ts-npid S)) (ts-nsid S) ,
+   tr-created-post (ts-npid S))
+fx-reply-private-parent S sid txt ppid u dv ppost h hcr hpa hvis
+  rewrite sym (wfr-reply-followers-only-vis dv ppost hvis)
+  = t-publish-reply S sid txt ppid u dv ppost h hcr hpa

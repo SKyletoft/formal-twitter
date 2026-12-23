@@ -88,9 +88,10 @@
 //! Post and session ids start at one: `AUTOINCREMENT` counts from one, so
 //! the model's `next_pid`/`next_sid` mirror the stored ids one for one.
 
+mod common;
+
+use common::{Fixture, TempDb};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use diesel::QueryableByName;
@@ -152,40 +153,6 @@ fn body_lines(a: &Action) -> (&'static str, Vec<String>) {
 		| Action::PrivateTimeline(..)
 		| Action::Logout(..) => panic!("the mutation flow posts none of these: {a:?}"),
 	}
-}
-
-/// A database file that removes itself (and its WAL sidecars) on drop.
-/// Integration tests are separate crates and cannot see the crate's
-/// `#[cfg(test)]` `testutil::TempDb`, so this is a deliberate copy.
-struct TempDb {
-	path: PathBuf,
-}
-
-impl TempDb {
-	fn new(tag: &str) -> Self {
-		static COUNTER: AtomicUsize = AtomicUsize::new(0);
-		let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-		let path = std::env::temp_dir().join(format!(
-			"formal-twitter-{tag}-{}-{n}.sqlite3",
-			std::process::id()
-		));
-		let _ = std::fs::remove_file(&path);
-		Self { path }
-	}
-}
-
-impl Drop for TempDb {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_file(&self.path);
-		let _ = std::fs::remove_file(with_suffix(&self.path, "-wal"));
-		let _ = std::fs::remove_file(with_suffix(&self.path, "-shm"));
-	}
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-	let mut s = path.as_os_str().to_os_string();
-	s.push(suffix);
-	PathBuf::from(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -827,20 +794,12 @@ impl Flow {
 		let mut conn =
 			connect(&db.path).unwrap_or_else(|e| panic!("cannot open {}: {e}", db.path.display()));
 		// The pre-state fixture: `carol` exists with a followers-only
-		// default, written before serving — the same convention as
-		// `make_followers_only` in `src/step.rs:585`, a fixture of the
-		// pre-state, not a Step. `OR IGNORE`: a restart re-runs this seed
-		// over the same file, and the flow never modifies the account row
-		// (no endpoint changes a password or a default), so the re-seed is
-		// a no-op on the reopened database.
-		sql_query(
-			"INSERT OR IGNORE INTO accounts (username, password, default_visibility) VALUES (?, ?, ?)",
-		)
-		.bind::<Text, _>("carol")
-		.bind::<Text, _>("pw0")
-		.bind::<Integer, _>(1)
-		.execute(&mut conn)
-		.expect("the carol fixture stores");
+		// default, written before serving — the shared `Fixture` builder's
+		// `private_user`, the pre-state fixture (the same convention as
+		// `make_followers_only` in `src/step.rs`). Idempotent: a restart
+		// re-runs it over the same file, and the flow never modifies the
+		// account row, so the re-seed is a no-op on the reopened database.
+		Fixture::new(&mut conn).private_user("carol", "pw0");
 		let reader =
 			connect(&db.path).unwrap_or_else(|e| panic!("cannot open {}: {e}", db.path.display()));
 		let client = Client::tracked(mutation_app().manage(Arc::new(Mutex::new(conn))))
