@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use formal_twitter::db;
+use formal_twitter::{db, server};
 
 #[rocket::main]
 async fn main() {
@@ -11,7 +11,11 @@ async fn main() {
 	// Open (and migrate) the database before Rocket starts serving: the
 	// program is reentrant and always starts from the existing database.
 	let conn = db::connect(&path).expect("cannot open the database");
-	rocket::build()
+	// The binary owns the database; the wiring lives in `server::rocket()`
+	// (one route per spec endpoint, each answering with the parsed command).
+	// Routes return parsed commands only — executing them against `conn` is
+	// the later task; the managed state is ready for it.
+	server::rocket()
 		.manage(Mutex::new(conn))
 		.launch()
 		.await

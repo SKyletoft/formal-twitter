@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rocket = "0.5.2"
+rocket = { version = "0.5.2", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
 diesel = { version = "=2.4.0", features = ["sqlite"] }
 diesel_migrations = { version = "=2.4.0", features = ["sqlite"] }
 

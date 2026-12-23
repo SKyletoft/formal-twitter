@@ -81,7 +81,13 @@ use crate::world::{Account, Post, PostStatus, SessionStatus, Visibility, World};
 
 /// `spec/Twitter.agda` `Command`, minus `time-passes` (the task covers the
 /// explicit transitions only; `session-timeout` is not modelled here).
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The JSON representation (`crate::server`) is serde's default externally
+/// tagged one: the variant name (`Publish`, `ReadPost`, …) is the key and
+/// the variant's fields the value. The variant names mirror the spec's
+/// `publish`, `read-post`, … constructors, so a response names the command
+/// `from-input` (`Interface.agda:346`) dispatched.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum Command {
 	/// `publish sid txt (just ppid)` / `publish sid txt nothing`.
 	Publish {

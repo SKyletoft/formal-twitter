@@ -3111,3 +3111,215 @@ fi-logout _         = refl
 
 fi-signup           : ∀ user pass → t-from-input (ta-signup user pass) ≡ tc-register user pass
 fi-signup _ _       = refl
+
+--------------------------------------------------------------------------------
+-- 10. Rocket dispatch: from the wire request to the command response
+--
+-- The handler in `backend/src/server.rs` rebuilds the raw request from the
+-- request parts, parses the body with the section 9 parser, and answers with
+-- the command `from-input` (`Interface.agda:346`) assigns to the parsed
+-- action.  Over the wire, Rocket's own HTTP parsing enforces `Content-Length`
+-- and rejects malformed request lines before the handler runs, so the
+-- reachable responses are exactly the section 9.3 round trip composed with
+-- the section 9.4 table; the transport-level rejections stay unit-tested at
+-- the parser level (`tests/request_parsing.rs`).
+--
+-- Each `wd-*` lemma below states that composition for one endpoint: parsing
+-- the wire body of `to_request` with the endpoint parser and mapping the
+-- decoded action through `w-from-input` answers the command `from-input`
+-- assigns to it — the dispatch identity, over the section 9 character
+-- carrier (the carrier the section 9 parsers produce, so the round trip and
+-- the table compose in one statement).  `prop_dispatch_roundtrip`
+-- (`tests/server.rs`) checks the same identity over the network: for a
+-- generated action, POSTing its `to_request` body answers the JSON of
+-- `Command::from(a)`.  Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- `Maybe`'s map, local to this section (the builtin `Maybe` has none).
+mapM : ∀ {X Y : Set} → (X → Y) → Maybe X → Maybe Y
+mapM f (just x) = just (f x)
+mapM _ nothing  = nothing
+
+-- The action constructors of 9.4, over the character carrier: one per
+-- `Action` constructor of `Interface.agda:34`, with the free-text fields
+-- carried as `List Ch` (what the section 9 parsers decode).
+data WAction : Set where
+  wa-post-tweet       : Nat → List Ch → WAction
+  wa-post-reply       : Nat → List Ch → Nat → WAction
+  wa-delete-tweet     : Nat → Nat → WAction
+  wa-like             : Nat → Nat → WAction
+  wa-unlike           : Nat → Nat → WAction
+  wa-follow           : Nat → List Ch → WAction
+  wa-unfollow         : Nat → List Ch → WAction
+  wa-get-tweet        : Maybe Nat → Nat → WAction
+  wa-global-timeline  : Maybe Nat → Nat → WAction
+  wa-private-timeline : Nat → Nat → WAction
+  wa-login            : List Ch → List Ch → WAction
+  wa-logout           : Nat → WAction
+  wa-signup           : List Ch → List Ch → WAction
+
+-- The command table of 9.4, over the character carrier: the same thirteen
+-- equations as `t-from-input`, with the text fields carried as `List Ch`.
+data WCommand : Set where
+  wc-publish   : Nat → List Ch → Maybe Nat → WCommand
+  wc-delete    : Nat → Nat → WCommand
+  wc-read-post : Maybe Nat → Nat → WCommand
+  wc-personal  : Nat → Nat → WCommand
+  wc-global    : Maybe Nat → Nat → WCommand
+  wc-auth      : List Ch → List Ch → WCommand
+  wc-revoke    : Nat → WCommand
+  wc-register  : List Ch → List Ch → WCommand
+  wc-follow    : Nat → List Ch → WCommand
+  wc-unfollow  : Nat → List Ch → WCommand
+  wc-like      : Nat → Nat → WCommand
+  wc-unlike    : Nat → Nat → WCommand
+
+w-from-input : WAction → WCommand
+w-from-input (wa-post-tweet sid txt)     = wc-publish sid txt nothing
+w-from-input (wa-post-reply sid txt twt) = wc-publish sid txt (just twt)
+w-from-input (wa-delete-tweet sid twt)   = wc-delete sid twt
+w-from-input (wa-like sid twt)           = wc-like sid twt
+w-from-input (wa-unlike sid twt)         = wc-unlike sid twt
+w-from-input (wa-follow sid user)        = wc-follow sid user
+w-from-input (wa-unfollow sid user)      = wc-unfollow sid user
+w-from-input (wa-get-tweet msid twt)     = wc-read-post msid twt
+w-from-input (wa-global-timeline msid n) = wc-global msid n
+w-from-input (wa-private-timeline sid n) = wc-personal sid n
+w-from-input (wa-login user pass)        = wc-auth user pass
+w-from-input (wa-logout sid)             = wc-revoke sid
+w-from-input (wa-signup user pass)       = wc-register user pass
+
+-- post-tweet: token + text, the text itself possibly containing CRLF.
+wd-post-tweet : ∀ {tk txt} → tk < BOUND →
+  mapM (λ p → w-from-input (wa-post-tweet (proj₁ p) (proj₂ p)))
+    (parseTokText (wireLines (joinCRL (render tk ∷ txt ∷ []) ++ sep)))
+  ≡ just (wc-publish tk txt nothing)
+wd-post-tweet {tk} {txt} htk
+  rewrite rt-post-tweet {tk} {txt} htk
+  = refl
+
+-- post-reply: token + text + trailing tweet id, the text between them.
+wd-post-reply : ∀ {tk twt txt} → tk < BOUND → twt < BOUND →
+  mapM (λ p → w-from-input (wa-post-reply (proj₁ p) (proj₁ (proj₂ p)) (proj₂ (proj₂ p))))
+    (parseTokTextNum (wireLines (joinCRL (render tk ∷ txt ∷ render twt ∷ []) ++ sep)))
+  ≡ just (wc-publish tk txt (just twt))
+wd-post-reply {tk} {twt} {txt} htk htwt
+  rewrite rt-post-reply {tk} {twt} {txt} htk htwt
+  = refl
+
+-- delete-tweet: token + tweet id, two numeric lines.
+wd-delete-tweet : ∀ {tk twt} → tk < BOUND → twt < BOUND →
+  mapM (λ p → w-from-input (wa-delete-tweet (proj₁ p) (proj₂ p)))
+    (parseNum2 (wireLines (joinCRL (render tk ∷ render twt ∷ []) ++ sep)))
+  ≡ just (wc-delete tk twt)
+wd-delete-tweet {tk} {twt} htk htwt
+  rewrite rt-num2 {tk} {twt} htk htwt
+  = refl
+
+-- like-tweet: token + tweet id.
+wd-like : ∀ {tk twt} → tk < BOUND → twt < BOUND →
+  mapM (λ p → w-from-input (wa-like (proj₁ p) (proj₂ p)))
+    (parseNum2 (wireLines (joinCRL (render tk ∷ render twt ∷ []) ++ sep)))
+  ≡ just (wc-like tk twt)
+wd-like {tk} {twt} htk htwt
+  rewrite rt-num2 {tk} {twt} htk htwt
+  = refl
+
+-- unlike-tweet: token + tweet id.
+wd-unlike : ∀ {tk twt} → tk < BOUND → twt < BOUND →
+  mapM (λ p → w-from-input (wa-unlike (proj₁ p) (proj₂ p)))
+    (parseNum2 (wireLines (joinCRL (render tk ∷ render twt ∷ []) ++ sep)))
+  ≡ just (wc-unlike tk twt)
+wd-unlike {tk} {twt} htk htwt
+  rewrite rt-num2 {tk} {twt} htk htwt
+  = refl
+
+-- private-timeline: token + length, two numeric lines.
+wd-private-timeline : ∀ {tk n} → tk < BOUND → n < BOUND →
+  mapM (λ p → w-from-input (wa-private-timeline (proj₁ p) (proj₂ p)))
+    (parseNum2 (wireLines (joinCRL (render tk ∷ render n ∷ []) ++ sep)))
+  ≡ just (wc-personal tk n)
+wd-private-timeline {tk} {n} htk hn
+  rewrite rt-num2 {tk} {n} htk hn
+  = refl
+
+-- follow-user: token + username, the username CR/LF-free.
+wd-follow : ∀ {tk user} → tk < BOUND → pure user →
+  mapM (λ p → w-from-input (wa-follow (proj₁ p) (proj₂ p)))
+    (parseTokText (wireLines (joinCRL (render tk ∷ user ∷ []) ++ sep)))
+  ≡ just (wc-follow tk user)
+wd-follow {tk} {user} htk huser
+  rewrite rt-tok-text {tk} {user} htk huser
+  = refl
+
+-- unfollow-user: token + username.
+wd-unfollow : ∀ {tk user} → tk < BOUND → pure user →
+  mapM (λ p → w-from-input (wa-unfollow (proj₁ p) (proj₂ p)))
+    (parseTokText (wireLines (joinCRL (render tk ∷ user ∷ []) ++ sep)))
+  ≡ just (wc-unfollow tk user)
+wd-unfollow {tk} {user} htk huser
+  rewrite rt-tok-text {tk} {user} htk huser
+  = refl
+
+-- get-tweet with a token: two numeric lines.
+wd-get-tweet-auth : ∀ {tk twt} → tk < BOUND → twt < BOUND →
+  mapM (λ p → w-from-input (wa-get-tweet (proj₁ p) (proj₂ p)))
+    (parseOptTok (wireLines (joinCRL (render tk ∷ render twt ∷ []) ++ sep)))
+  ≡ just (wc-read-post (just tk) twt)
+wd-get-tweet-auth {tk} {twt} htk htwt
+  rewrite rt-tok-text-num {tk} {twt} htk htwt
+  = refl
+
+-- get-tweet anonymous: one numeric line.
+wd-get-tweet-anon : ∀ {twt} → twt < BOUND →
+  mapM (λ p → w-from-input (wa-get-tweet (proj₁ p) (proj₂ p)))
+    (parseOptTok (wireLines (joinCRL (render twt ∷ []) ++ sep)))
+  ≡ just (wc-read-post nothing twt)
+wd-get-tweet-anon {twt} htwt
+  rewrite rt-opttok-anon {twt} htwt
+  = refl
+
+-- global-timeline with a token: two numeric lines.
+wd-global-timeline-auth : ∀ {tk n} → tk < BOUND → n < BOUND →
+  mapM (λ p → w-from-input (wa-global-timeline (proj₁ p) (proj₂ p)))
+    (parseOptTok (wireLines (joinCRL (render tk ∷ render n ∷ []) ++ sep)))
+  ≡ just (wc-global (just tk) n)
+wd-global-timeline-auth {tk} {n} htk hn
+  rewrite rt-tok-text-num {tk} {n} htk hn
+  = refl
+
+-- global-timeline anonymous: one numeric line.
+wd-global-timeline-anon : ∀ {n} → n < BOUND →
+  mapM (λ p → w-from-input (wa-global-timeline (proj₁ p) (proj₂ p)))
+    (parseOptTok (wireLines (joinCRL (render n ∷ []) ++ sep)))
+  ≡ just (wc-global nothing n)
+wd-global-timeline-anon {n} hn
+  rewrite rt-opttok-anon {n} hn
+  = refl
+
+-- login: username + password, the password possibly containing CRLF.
+wd-login : ∀ {user pass} → pure user →
+  mapM (λ p → w-from-input (wa-login (proj₁ p) (proj₂ p)))
+    (parseUserPass (wireLines (joinCRL (user ∷ pass ∷ []) ++ sep)))
+  ≡ just (wc-auth user pass)
+wd-login {user} {pass} huser
+  rewrite rt-user-pass {user} {pass} huser
+  = refl
+
+-- logout: token only, one numeric line.
+wd-logout : ∀ {n} → n < BOUND →
+  mapM (λ p → w-from-input (wa-logout p))
+    (parseNum1 (wireLines (joinCRL (render n ∷ []) ++ sep)))
+  ≡ just (wc-revoke n)
+wd-logout {n} hn
+  rewrite rt-num1 {n} hn
+  = refl
+
+-- signup: username + password.
+wd-signup : ∀ {user pass} → pure user →
+  mapM (λ p → w-from-input (wa-signup (proj₁ p) (proj₂ p)))
+    (parseUserPass (wireLines (joinCRL (user ∷ pass ∷ []) ++ sep)))
+  ≡ just (wc-register user pass)
+wd-signup {user} {pass} huser
+  rewrite rt-user-pass {user} {pass} huser
+  = refl
