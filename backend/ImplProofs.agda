@@ -4150,3 +4150,233 @@ wf-read-after-publish S sid txt u h hlookup
   rewrite t-publish-post S sid txt u everyone h
   rewrite hlookup
   = refl
+
+--------------------------------------------------------------------------------
+-- 13. The mutation flow over the wire: delete-tweet, like-tweet, unlike-tweet
+--
+-- `tests/mutation_flow.rs` drives the three mutation endpoints over the local
+-- Rocket client against a database *file*, and checks every answer and the
+-- whole stored world against a model of the spec's `Step` constructors.  The
+-- wire half of that pipeline is settled in section 10: the two-line bodies of
+-- `delete-tweet`, `like-tweet` and `unlike-tweet` decode to `delete`, `like`
+-- and `unlike` (`wd-delete-tweet`, `wd-like`, `wd-unlike`, over the section 9
+-- numeric decoder `rt-num2`).  This section states what the *flow* adds on top
+-- of the single-step equations of section 8.6 — `t-delete` (`delete-post`),
+-- `t-delete-failed` (`failed-delete-not-author`), `t-delete-failed-missing`
+-- (`failed-delete-non-existant-post`), `t-like` (`like-post`), `t-unlike`
+-- (`unlike-post`), `t-like-failed` / `t-unlike-failed` (`failed-like-post`,
+-- `failed-unlike-post`) and `t-access-inert` (`failed-access`) — in the shape
+-- the properties drive it:
+--
+--   * a delete, a like or an unlike that answers `denied` or `expired` — a
+--     post the session cannot read, a post that does not exist, a post the
+--     session's user did not author, a session that is not valid — leaves the
+--     world untouched (`wf-delete-expired-inert`, `wf-delete-missing-inert`,
+--     `wf-delete-non-author-inert`, `wf-like-expired-inert`,
+--     `wf-like-denied-inert`, `wf-unlike-expired-inert`,
+--     `wf-unlike-denied-inert`), which is the properties' "the stored world
+--     equals the modelled one after every step" check on the `failed-*` and
+--     `failed-access` constructors, observed over a sequence;
+--   * a successful mutation's post-state, over the sequence: `delete` flips
+--     the status and nothing else — the row, its text, its visibility, its
+--     like list and its reply list stay, and the timeline entry and the post
+--     id stay used (`wf-delete-tombstone`); `like` puts the session's user in
+--     the post's like list and changes nothing else (`wf-like-update`);
+--     `unlike` takes the user out and changes nothing else
+--     (`wf-unlike-update`).  Those three are the post-state equations of
+--     `delete-post`, `like-post` and `unlike-post` composed with the rest of
+--     the flow, and the properties read the same equations off the stored rows.
+--
+-- The like list is a set: `Post.likes` is deduplicated (`no-duplicate-likes`)
+-- and the `likes` table's primary key `(post_id, username)` collapses a
+-- repeated row, so re-liking stores nothing new and unliking an absent liker
+-- stores nothing — the deduplication is section 5's
+-- (`prop_duplicate_inserts_are_deduplicated`, `likes_primary_key_is_unique`),
+-- not a fact about `t-add-like`/`t-remove-like` for abstract usernames, whose
+-- string comparisons are stuck (section 8.6's convention).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 13.1 The flow as a sequence
+
+-- The eight steps of the mutation flow: the setup endpoints of the tweet flow
+-- (section 12) plus the three mutations under test.  The session and post ids
+-- are variables, so the lemmas below drive the stuck decisions the dispatcher
+-- makes on them.
+data WFMut : Set where
+  wfm-signup  : String → String → WFMut
+  wfm-login   : String → String → WFMut
+  wfm-follow  : Nat → String → WFMut
+  wfm-publish : Nat → String → Maybe Nat → WFMut
+  wfm-delete  : Nat → Nat → WFMut
+  wfm-like    : Nat → Nat → WFMut
+  wfm-unlike  : Nat → Nat → WFMut
+  wfm-get     : Maybe Nat → Nat → WFMut
+
+-- The command each step is: the `from-input` image of the endpoint's action
+-- (`wd-delete-tweet`, `wd-like`, `wd-unlike` decode the mutation bodies to
+-- exactly these; the setup endpoints are section 12's `wft-command`).
+wfm-command : WFMut → TCommand
+wfm-command (wfm-signup u pw)       = tc-register u pw
+wfm-command (wfm-login u pw)        = tc-auth u pw
+wfm-command (wfm-follow sid f)      = tc-follow sid f
+wfm-command (wfm-publish sid txt p) = tc-publish sid txt p
+wfm-command (wfm-delete sid pid)    = tc-delete sid pid
+wfm-command (wfm-like sid pid)      = tc-like sid pid
+wfm-command (wfm-unlike sid pid)    = tc-unlike sid pid
+wfm-command (wfm-get msid pid)      = tc-read-post msid pid
+
+-- The flow as a sequence: the store it leaves, and the answers it gave.
+wfm-seq : TStore → List WFMut → TStore × List TResult
+wfm-seq S []         = (S , [])
+wfm-seq S (a ∷ cs) with t-step S (wfm-command a)
+... | (S′ , r) with wfm-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 13.2 A denied or expired step leaves the world untouched
+--
+-- The `failed-delete-*`, `failed-like-post`, `failed-unlike-post` and
+-- `failed-access` constructors of the spec state `Step before cmd before
+-- result` — the same world on both sides.  Stated over the sequence, the
+-- store the rest of the flow starts from is the one the failed step saw.
+
+wf-delete-expired-inert :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wfm-seq S (wfm-delete sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-delete-expired-inert S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wf-delete-missing-inert :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ nothing →
+  proj₁ (wfm-seq S (wfm-delete sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-delete-missing-inert S cs sid pid u vis h hpa
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | nothing | refl = refl
+
+wf-delete-non-author-inert :
+  ∀ S cs sid pid u vis p (np : ¬ (tp-author p ≡ u)) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ no np →
+  proj₁ (wfm-seq S (wfm-delete sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-delete-non-author-inert S cs sid pid u vis p np h hpa hnp
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with tp-author p ≟ₛ u | hnp
+... | no _ | refl = refl
+
+wf-like-expired-inert :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wfm-seq S (wfm-like sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-like-expired-inert S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wf-like-denied-inert :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  proj₁ (wfm-seq S (wfm-like sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-like-denied-inert S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+wf-unlike-expired-inert :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wfm-seq S (wfm-unlike sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-unlike-expired-inert S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wf-unlike-denied-inert :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  proj₁ (wfm-seq S (wfm-unlike sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-unlike-denied-inert S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+-- 13.3 The post-state of a successful mutation, over the sequence
+--
+-- Each lemma below says that the store the flow leaves after the mutation is
+-- the one the corresponding `Step` constructor prescribes — the post-state
+-- equation of section 8.6 (`t-delete`, `t-like`, `t-unlike`) — carried
+-- through the rest of the sequence.  The properties check the same equations
+-- on the stored rows: after a delete the post is a tombstone with its text,
+-- visibility, like list, reply list, parent and timeline entry intact; after a
+-- like or an unlike the like list of the post is the one the model says and no
+-- other part of the world moved.
+
+-- The flipped status and nothing else: `delete-post`'s "rest of post
+-- unchanged" clause, one field of the row.
+wf-delete-tombstone :
+  ∀ S cs sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  proj₁ (wfm-seq S (wfm-delete sid pid ∷ cs)) ≡
+  proj₁ (wfm-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-status = deleted })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wf-delete-tombstone S cs sid pid u vis p q h hpa hq
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with tp-author p ≟ₛ u | hq
+... | yes _ | refl = refl
+
+-- The session's user joins the like list, and no other part of the world
+-- moves: `like-post`'s "rest of post unchanged" and "everything else
+-- unchanged" clauses.
+wf-like-update :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  proj₁ (wfm-seq S (wfm-like sid pid ∷ cs)) ≡
+  proj₁ (wfm-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wf-like-update S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+-- The session's user leaves the like list, and no other part of the world
+-- moves: `unlike-post`'s two "unchanged" clauses.
+wf-unlike-update :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  proj₁ (wfm-seq S (wfm-unlike sid pid ∷ cs)) ≡
+  proj₁ (wfm-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wf-unlike-update S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
