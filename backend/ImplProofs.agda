@@ -5782,3 +5782,1209 @@ wfr-read-after-private-reply-denied S cs wsid vsid w v dv dvv txt ppid ppost hw 
                _ v w (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid))
                refl refl (wfr-reply-followers-only-vis dv ppost hvis) hnf)
   = refl
+
+--------------------------------------------------------------------------------
+-- 20. Liking private posts over the wire
+--
+-- `tests/private_like_flow.rs` drives the like surface over the local
+-- Rocket client against a database *file*: `signup`, `login`, `logout`,
+-- `follow-user`, `unfollow-user`, `post-tweet`, `post-reply`,
+-- `delete-tweet`, `like-tweet`, `unlike-tweet`, `get-tweet` (anonymous and
+-- logged-in forms), `global-timeline` (anonymous and logged-in forms) and
+-- `private-timeline`.  The angle is the `Step` constructors the spec's
+-- `like-post` / `failed-like-post` (`Twitter.agda:587`) and `unlike-post` /
+-- `failed-unlike-post` (`:621`) describe: a `ValidSession` + `CanReadPost`
+-- gate on the like of a `followers-only` post, and the like count
+-- `return-post` (`:362`) exposes as `length likes` — observed as the follow
+-- edges move: `follow-user` unlocks the like (`add-follower`),
+-- `unfollow-user` re-locks it and the unlike is denied (`failed-unlike-post`
+-- leaves the like row behind), `delete-post` tombstones the post for
+-- everyone, prior likers included, and a reply to a private parent inherits
+-- the parent's visibility (`new-reply-private`), denying the like to the
+-- replier's non-followers.
+--
+-- The wire half of the pipeline is section 10 (`wd-like`, `wd-unlike`
+-- decode the two-line bodies to `like` and `unlike`, over the section 9
+-- numeric decoder `rt-num2`).  The single-step equations are section 8.6:
+-- `t-like` (`like-post`), `t-unlike` (`unlike-post`), `t-like-failed` /
+-- `t-unlike-failed` (`failed-like-post`, `failed-unlike-post`),
+-- `t-read-post` (`return-post`'s `length likes`), `t-follow`,
+-- `t-unfollow`, `t-delete`, `t-publish-reply`, `t-access-inert`
+-- (`failed-access`).  The like-list deduplication — a double like stores
+-- one row, an unlike of an absent liker stores nothing — is section 5's
+-- (`likes_primary_key_is_unique`), not a fact about `t-add-like` /
+-- `t-remove-like` for abstract usernames, whose string comparisons are
+-- stuck (section 8.6's convention).  This section states what the *flow*
+-- adds on top, in the shape the properties drive it:
+--
+--   * 20.1 the flow's sequence: the twelve endpoints are the constructors
+--     of `WFLike`, and `wfl-seq` is the sequence the properties run — the
+--     store it leaves, and the answers it gave.
+--   * 20.2 the head answers of the flow's steps, over the sequence:
+--     `wfl-follow-answers`, `wfl-unfollow-answers`, `wfl-delete-answers`,
+--     `wfl-publish-answers`, `wfl-like-answers`, `wfl-unlike-answers`,
+--     `wfl-like-expired-answers`, `wfl-unlike-expired-answers`,
+--     `wfl-read-denied-answers`, `wfl-read-returned-answers`,
+--     `wfl-global-answers`, `wfl-global-anon-answers`,
+--     `wfl-global-expired-answers`, `wfl-personal-answers`,
+--     `wfl-personal-expired-answers`.
+--   * 20.3 the world-untouched clauses over the sequence: a denied or
+--     expired like or unlike leaves the world untouched
+--     (`wfl-like-denied-inert`, `wfl-like-expired-inert`,
+--     `wfl-unlike-denied-inert`, `wfl-unlike-expired-inert`) — the
+--     `failed-like-post` / `failed-unlike-post` / `failed-access`
+--     constructors observed over a sequence, the §13.2 fact for this flow.
+--   * 20.4 the post-state of a successful like / unlike, over the
+--     sequence: the like list gains or loses the session's user and no
+--     other part of the world moves (`wfl-like-update`,
+--     `wfl-unlike-update`) — `like-post` / `unlike-post`'s "unchanged"
+--     clauses composed with the rest of the flow.
+--   * 20.5 the decisions driving the denials, the pid-based `t-can-read?`
+--     the dispatcher checks: after a fresh follow (`wfl-can-read?-after-
+--     follow-true`), after a follow-then-unfollow re-lock
+--     (`wfl-can-read?-after-unfollow-false`, with the edge-set facts
+--     `wfl-fol-after-relock-false` and `wfl-relock-restores-fols`), on a
+--     tombstone (`wfl-can-read?-deleted-false`), and on a private reply
+--     (`wfl-can-read?-private-reply-false` / `-true`); plus the post-based
+--     forms the read branch drives on the looked-up post
+--     (`wfl-can-read?-followed-true`, `wfl-can-read?-relocked-false`).
+--   * 20.6 the composed sequences the fixed tests run: a like after a
+--     follow succeeds and the read carries the count
+--     (`wfl-like-after-follow-success`); a like then an unlike returns the
+--     post to its unliked form (`wfl-like-then-unlike`); a like, then an
+--     unfollow, then an unlike is denied and the row persists
+--     (`wfl-unlike-after-unfollow-denied`); a re-lock then a re-follow
+--     unlocks the read again (`wfl-read-after-relock-refollow-returns`);
+--     a like of a tombstone is denied (`wfl-like-after-delete-denied`);
+--     and a like of a private reply is denied to the replier's
+--     non-followers and allowed to their followers
+--     (`wfl-like-after-private-reply-denied`,
+--     `wfl-like-after-private-reply-success`).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 20.1 The flow's steps
+--
+-- The endpoints the test drives, as the commands `from-input` assigns: the
+-- auth and edge endpoints of sections 11 and 14, the post mutations of
+-- section 12, the two like endpoints of section 13 (`tc-like`, `tc-unlike`
+-- are what `wd-like` / `wd-unlike` decode the two-line bodies to), and the
+-- three reads the like counts show up in.  `wfl-seq` is the sequence the
+-- properties run, in the shape of `wfr-seq` (§19.1) and `wfm-seq` (§13.1).
+
+data WFLike : Set where
+  wfl-signup   : String → String → WFLike
+  wfl-login    : String → String → WFLike
+  wfl-logout   : Nat → WFLike
+  wfl-follow   : Nat → String → WFLike
+  wfl-unfollow : Nat → String → WFLike
+  wfl-publish  : Nat → String → Maybe Nat → WFLike
+  wfl-delete   : Nat → Nat → WFLike
+  wfl-like     : Nat → Nat → WFLike
+  wfl-unlike   : Nat → Nat → WFLike
+  wfl-get      : Maybe Nat → Nat → WFLike
+  wfl-global   : Maybe Nat → Nat → WFLike
+  wfl-personal : Nat → Nat → WFLike
+
+wfl-command : WFLike → TCommand
+wfl-command (wfl-signup u pw)       = tc-register u pw
+wfl-command (wfl-login u pw)        = tc-auth u pw
+wfl-command (wfl-logout sid)        = tc-revoke sid
+wfl-command (wfl-follow sid f)      = tc-follow sid f
+wfl-command (wfl-unfollow sid f)    = tc-unfollow sid f
+wfl-command (wfl-publish sid txt p) = tc-publish sid txt p
+wfl-command (wfl-delete sid pid)    = tc-delete sid pid
+wfl-command (wfl-like sid pid)      = tc-like sid pid
+wfl-command (wfl-unlike sid pid)    = tc-unlike sid pid
+wfl-command (wfl-get msid pid)      = tc-read-post msid pid
+wfl-command (wfl-global msid n)     = tc-global msid n
+wfl-command (wfl-personal sid n)    = tc-personal sid n
+
+wfl-seq : TStore → List WFLike → TStore × List TResult
+wfl-seq S []         = (S , [])
+wfl-seq S (a ∷ cs) with t-step S (wfl-command a)
+... | (S′ , r) with wfl-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 20.2 The head answers of the flow's steps
+--
+-- The equations the composed lemmas of 20.6 rewrite with: the answers the
+-- flow's mutating steps and its reads give over the sequence, with the
+-- post-state the corresponding §8.6 lemma (`t-follow`, `t-unfollow`,
+-- `t-delete`, `t-publish-reply`, `t-like`, `t-unlike`, `t-read-post`,
+-- `t-timelines*`) states.  Each drives the dispatcher's checks on the head
+-- command — the same terms, in the same order, as `t-step`'s clause drives
+-- them — and closes by reduction.  The read and timeline lemmas leave the
+-- store at `S` on every branch, which is what the §19.2 inertness facts
+-- extend to them.
+
+wfl-follow-answers :
+  ∀ S cs sid followee u vis c →
+  t-valid? S sid ≡ just (u , vis) →
+  accs-lookup (ts-accs S) followee ≡ just c →
+  proj₂ (wfl-seq S (wfl-follow sid followee ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfl-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-add-fol (ts-fols S) u followee)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-follow-answers S cs sid followee u vis c h hacc
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | just c' | refl = refl
+
+wfl-unfollow-answers :
+  ∀ S cs sid followee u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₂ (wfl-seq S (wfl-unfollow sid followee ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfl-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-remove-fol (ts-fols S) u followee)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-unfollow-answers S cs sid followee u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wfl-delete-answers :
+  ∀ S cs sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  proj₂ (wfl-seq S (wfl-delete sid pid ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-delete-answers S cs sid pid u vis p q h hpa hq
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with tp-author p ≟ₛ u | hq
+... | yes _ | refl = refl
+
+wfl-publish-answers :
+  ∀ S cs sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  proj₂ (wfl-seq S (wfl-publish sid txt (just ppid) ∷ cs)) ≡
+  tr-created-post (ts-npid S) ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                                live [] [] (just ppid)
+                          ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                          ppid (ts-posts S))
+                         (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                         (suc (ts-npid S)) (ts-nsid S))
+                 cs)
+wfl-publish-answers S cs sid txt ppid u dv ppost h hcr hpa
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with t-can-read? S u ppid | hcr
+... | true | refl
+  with t-post-at S ppid | hpa
+... | just ppost' | refl = refl
+
+-- `like-post` / `failed-like-post` over the sequence: a readable post's
+-- like list gains the session's user (the update is set-like —
+-- `INSERT OR IGNORE`), and nothing else moves.
+wfl-like-answers :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  proj₂ (wfl-seq S (wfl-like sid pid ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-like-answers S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+-- `unlike-post` over the sequence: the like list loses the session's user.
+wfl-unlike-answers :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  proj₂ (wfl-seq S (wfl-unlike sid pid ∷ cs)) ≡
+  tr-success ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-unlike-answers S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+-- `failed-like-post` / `failed-unlike-post` over the sequence, the denied
+-- head answers: the store the rest of the flow starts from is the one the
+-- failed step saw — `t-like-failed` / `t-unlike-failed` carried through
+-- `wfl-seq` (the §20.3 inertness, in answer form).
+wfl-like-denied-answers :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  proj₂ (wfl-seq S (wfl-like sid pid ∷ cs)) ≡
+  tr-denied ∷ proj₂ (wfl-seq S cs)
+wfl-like-denied-answers S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+wfl-unlike-denied-answers :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  proj₂ (wfl-seq S (wfl-unlike sid pid ∷ cs)) ≡
+  tr-denied ∷ proj₂ (wfl-seq S cs)
+wfl-unlike-denied-answers S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+-- `failed-access` over the sequence: a like or an unlike over an invalid
+-- session answers `expired` (the `tc-like` / `tc-unlike` clauses of
+-- `t-access-inert`).
+wfl-like-expired-answers :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₂ (wfl-seq S (wfl-like sid pid ∷ cs)) ≡
+  tr-expired ∷ proj₂ (wfl-seq S cs)
+wfl-like-expired-answers S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wfl-unlike-expired-answers :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₂ (wfl-seq S (wfl-unlike sid pid ∷ cs)) ≡
+  tr-expired ∷ proj₂ (wfl-seq S cs)
+wfl-unlike-expired-answers S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+-- The read endpoints, answer by answer (§19.3's read lemmas, over this
+-- flow's sequence): the logged-in read answers `denied` exactly when
+-- `t-can-read-post?` decides `false`, and `t-return p` — the like count
+-- `length likes` of `return-post` — when it decides `true`.
+wfl-read-denied-answers :
+  ∀ S cs sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  t-can-read-post? S u p ≡ false →
+  proj₂ (wfl-seq S (wfl-get (just sid) pid ∷ cs)) ≡
+  tr-denied ∷ proj₂ (wfl-seq S cs)
+wfl-read-denied-answers S cs sid pid u vis p h hpa hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-can-read-post? S u p | hcr
+... | false | refl = refl
+
+wfl-read-returned-answers :
+  ∀ S cs sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  t-can-read-post? S u p ≡ true →
+  proj₂ (wfl-seq S (wfl-get (just sid) pid ∷ cs)) ≡
+  t-return p ∷ proj₂ (wfl-seq S cs)
+wfl-read-returned-answers S cs sid pid u vis p h hpa hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-post-at S pid | hpa
+... | just p' | refl
+  with t-can-read-post? S u p | hcr
+... | true | refl = refl
+
+-- The two timelines, answer by answer (§15.3 and §16.3's lemmas, over this
+-- flow's sequence): `take n` of the `can-read-post` filter (anonymous: the
+-- `is-post-public` filter) of the stored newest-first timeline.
+wfl-global-answers :
+  ∀ S cs sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₂ (wfl-seq S (wfl-global (just sid) n ∷ cs)) ≡
+  tr-returned-timeline (t-take n (t-filter? (t-can-read? S u) (ts-tls S))) ∷
+  proj₂ (wfl-seq S cs)
+wfl-global-answers S cs sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wfl-global-anon-answers :
+  ∀ S cs n →
+  proj₂ (wfl-seq S (wfl-global nothing n ∷ cs)) ≡
+  tr-returned-timeline (t-take n (t-filter? (t-is-public? S) (ts-tls S))) ∷
+  proj₂ (wfl-seq S cs)
+wfl-global-anon-answers S cs n = refl
+
+wfl-global-expired-answers :
+  ∀ S cs sid n →
+  t-valid? S sid ≡ nothing →
+  proj₂ (wfl-seq S (wfl-global (just sid) n ∷ cs)) ≡
+  tr-expired ∷ proj₂ (wfl-seq S cs)
+wfl-global-expired-answers S cs sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wfl-personal-answers :
+  ∀ S cs sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₂ (wfl-seq S (wfl-personal sid n ∷ cs)) ≡
+  tr-returned-timeline
+    (t-take n (t-filter? (t-follows-author? S u)
+                         (t-filter? (t-can-read? S u) (ts-tls S)))) ∷
+  proj₂ (wfl-seq S cs)
+wfl-personal-answers S cs sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wfl-personal-expired-answers :
+  ∀ S cs sid n →
+  t-valid? S sid ≡ nothing →
+  proj₂ (wfl-seq S (wfl-personal sid n ∷ cs)) ≡
+  tr-expired ∷ proj₂ (wfl-seq S cs)
+wfl-personal-expired-answers S cs sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+-- 20.3 A denied or expired like / unlike leaves the world untouched
+--
+-- `failed-like-post`, `failed-unlike-post` and `failed-access` state
+-- `Step before cmd before result` — the same world on both sides.  Stated
+-- over the sequence, the store the rest of the flow starts from is the one
+-- the failed step saw: a denied like of a private post stores no row, a
+-- denied unlike retracts nothing, and an expired one consumes nothing.
+-- This is the §13.2 fact, re-stated for this flow's sequence.
+
+wfl-like-expired-inert :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wfl-seq S (wfl-like sid pid ∷ cs)) ≡ proj₁ (wfl-seq S cs)
+wfl-like-expired-inert S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wfl-like-denied-inert :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  proj₁ (wfl-seq S (wfl-like sid pid ∷ cs)) ≡ proj₁ (wfl-seq S cs)
+wfl-like-denied-inert S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+wfl-unlike-expired-inert :
+  ∀ S cs sid pid →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wfl-seq S (wfl-unlike sid pid ∷ cs)) ≡ proj₁ (wfl-seq S cs)
+wfl-unlike-expired-inert S cs sid pid h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wfl-unlike-denied-inert :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ false →
+  proj₁ (wfl-seq S (wfl-unlike sid pid ∷ cs)) ≡ proj₁ (wfl-seq S cs)
+wfl-unlike-denied-inert S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | false | refl = refl
+
+-- 20.4 The post-state of a successful like / unlike, over the sequence
+--
+-- Each lemma below says the store the flow leaves after the mutation is
+-- the one the corresponding `Step` constructor prescribes — the post-state
+-- equation of section 8.6 (`t-like`, `t-unlike`) — carried through the
+-- rest of the sequence: the like list gains or loses the session's user,
+-- and no other part of the world moves.
+
+wfl-like-update :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  proj₁ (wfl-seq S (wfl-like sid pid ∷ cs)) ≡
+  proj₁ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-like-update S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+wfl-unlike-update :
+  ∀ S cs sid pid u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  proj₁ (wfl-seq S (wfl-unlike sid pid ∷ cs)) ≡
+  proj₁ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                        pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-unlike-update S cs sid pid u vis h hcr
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with t-can-read? S u pid | hcr
+... | true | refl = refl
+
+-- 20.5 The decisions driving the denials
+--
+-- The dispatcher's like / unlike branches check `t-can-read? S u pid` —
+-- the pid-based `can-read-post` — on the store the preceding steps leave.
+-- The lemmas below drive that decision component by component: the post
+-- lookup (`posts-lookup` — the store's post table, which the edge moves
+-- leave alone), the status, the visibility, and the follow edge the
+-- dispatcher finds in `ts-fols`.  The edge-set facts are the set-like
+-- decisions of §19.4 / §19.5, driven on a *fresh* edge with the string
+-- decisions the schema's primary key makes: `(u ≟ₛ u)` and
+-- `(author ≟ₛ author)` are `yes`.
+
+-- The re-lock leaves the edge set as it was: the follow added a fresh edge
+-- (`add-follower`) and the unfollow took it back out (`remove-follower`).
+-- The list form comes first and closes by reduction — driving the first
+-- `with` consumes `hfol`, and what is left of the goal reduces to `fs ≡
+-- fs` (the §19.5 `wfr-fresh-edge-present` closes the analogous `true ≡
+-- true`); the membership form below rewrites it and keeps `hfol`, which
+-- the stuck `fol-∈? (u , author) fs` goal needs.
+wfl-relock-restores-fols :
+  ∀ fs u author →
+  fol-∈? (u , author) fs ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-remove-fol (t-add-fol fs u author) u author ≡ fs
+wfl-relock-restores-fols fs u author hfol huu haa
+  with fol-∈? (u , author) fs | hfol
+... | false | refl
+  with u ≟ₛ u | author ≟ₛ author | huu | haa
+... | yes _ | yes _ | refl | refl = refl
+
+-- The membership form the dispatcher's `can-read-post` decision needs:
+-- the re-lock leaves the edge absent from the set.
+wfl-fol-after-relock-false :
+  ∀ fs u author →
+  fol-∈? (u , author) fs ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  fol-∈? (u , author) (t-remove-fol (t-add-fol fs u author) u author) ≡ false
+wfl-fol-after-relock-false fs u author hfol huu haa
+  rewrite wfl-relock-restores-fols fs u author hfol huu haa
+  = hfol
+
+-- A fresh follow puts the edge in the set, and the post — `followers-only`,
+-- live, the author on the other side — is readable: the pid-based
+-- `t-can-read?` decides `true` on the store the follow leaves.  The
+-- decision is driven in the order the store hides it — the post lookup (the
+-- post table is a parameter, the edge moves leave it alone), the status,
+-- the visibility — and the `followers-only` branch closes by transporting
+-- the fresh-edge fact (`wfr-fresh-edge-present`) along `tp-author p ≡
+-- author` with `subst`: the author sits under the `t-follows` argument,
+-- where a `rewrite` cannot reach it (the §12.4 / §19.5 shape).
+wfl-can-read?-after-follow-true :
+  ∀ S posts u author pid p →
+  tp-status p ≡ live →
+  posts-lookup posts pid ≡ just p →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-can-read? (tstore (ts-accs S) posts (ts-sess S)
+                      (t-add-fol (ts-fols S) u author)
+                      (ts-tls S) (ts-npid S) (ts-nsid S)) u pid ≡ true
+wfl-can-read?-after-follow-true S posts u author pid p hstatus hpa hauth hvis hfol huu haa
+  with posts-lookup posts pid | hpa
+... | just p' | refl
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) posts (ts-sess S)
+                                   (t-add-fol (ts-fols S) u author)
+                                   (ts-tls S) (ts-npid S) (ts-nsid S))
+              u z ≡ true)
+          (sym hauth)
+          (wfr-fresh-edge-present S u author hfol huu haa)
+
+-- With the edge back out, the post is unreadable again — the pid-based
+-- `t-can-read?` decides `false` on the store the follow-then-unfollow
+-- leaves (`followers-only` with the reader not following the author), the
+-- `failed-like-post` / `failed-unlike-post` premise for the re-lock.
+wfl-can-read?-after-unfollow-false :
+  ∀ S posts u author pid p →
+  tp-status p ≡ live →
+  posts-lookup posts pid ≡ just p →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-can-read? (tstore (ts-accs S) posts (ts-sess S)
+                      (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                      (ts-tls S) (ts-npid S) (ts-nsid S)) u pid ≡ false
+wfl-can-read?-after-unfollow-false S posts u author pid p hstatus hpa hauth hvis hfol huu haa
+  with posts-lookup posts pid | hpa
+... | just p' | refl
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) posts (ts-sess S)
+                                   (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                                   (ts-tls S) (ts-npid S) (ts-nsid S))
+              u z ≡ false)
+          (sym hauth)
+          (wfl-fol-after-relock-false (ts-fols S) u author hfol huu haa)
+
+-- The tombstone: `deleted` decides first in `t-can-read?`, so a like or
+-- unlike of a deleted post is denied whatever the reader's edges —
+-- `failed-like-post` / `failed-unlike-post` on the tombstone (the §19.4
+-- `wfr-can-read?-deleted`, in the pid-based form the dispatcher checks).
+wfl-can-read?-deleted-false :
+  ∀ S posts u pid p →
+  posts-lookup posts pid ≡ just p →
+  tp-status p ≡ deleted →
+  t-can-read? (tstore (ts-accs S) posts (ts-sess S) (ts-fols S)
+                      (ts-tls S) (ts-npid S) (ts-nsid S)) u pid ≡ false
+wfl-can-read?-deleted-false S posts u pid p hpa hdel
+  with posts-lookup posts pid | hpa
+... | just p' | refl
+  with tp-status p | hdel
+... | deleted | refl = refl
+
+-- The private reply: a live `followers-only` post whose author the reader
+-- does not follow is unreadable, and one whose author the reader follows is
+-- readable — the pid-based decisions on the reply row the publish stored.
+wfl-can-read?-private-reply-false :
+  ∀ S posts u w pid p →
+  posts-lookup posts pid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ w →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , w) (ts-fols S) ≡ false →
+  t-can-read? (tstore (ts-accs S) posts (ts-sess S) (ts-fols S)
+                      (ts-tls S) (ts-npid S) (ts-nsid S)) u pid ≡ false
+wfl-can-read?-private-reply-false S posts u w pid p hpa hstatus hauth hvis hnf
+  with posts-lookup posts pid | hpa
+... | just p' | refl
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) posts (ts-sess S) (ts-fols S)
+                                   (ts-tls S) (ts-npid S) (ts-nsid S))
+              u z ≡ false)
+          (sym hauth) hnf
+
+wfl-can-read?-private-reply-true :
+  ∀ S posts u w pid p →
+  posts-lookup posts pid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ w →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , w) (ts-fols S) ≡ true →
+  t-can-read? (tstore (ts-accs S) posts (ts-sess S) (ts-fols S)
+                      (ts-tls S) (ts-npid S) (ts-nsid S)) u pid ≡ true
+wfl-can-read?-private-reply-true S posts u w pid p hpa hstatus hauth hvis hnf
+  with posts-lookup posts pid | hpa
+... | just p' | refl
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) posts (ts-sess S) (ts-fols S)
+                                   (ts-tls S) (ts-npid S) (ts-nsid S))
+              u z ≡ true)
+          (sym hauth) hnf
+
+-- The post-based forms the read branch drives on the post it looked up:
+-- after a follow (or a re-follow), a `followers-only` post whose author the
+-- reader follows is returned (`read-post-logged-in`); after a re-lock, the
+-- same post is `denied` (`cant-read-post-private`).  The post in hand is
+-- the one the lookup found — its status, visibility and author are
+-- hypotheses, the shape §19.5's composed lemmas use for the bridge.
+wfl-can-read?-followed-true :
+  ∀ S posts u author pl →
+  tp-status pl ≡ live →
+  tp-vis pl ≡ followers-only →
+  tp-author pl ≡ author →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-can-read-post? (tstore (ts-accs S) posts (ts-sess S)
+                           (t-add-fol (ts-fols S) u author)
+                           (ts-tls S) (ts-npid S) (ts-nsid S))
+                   u pl ≡ true
+wfl-can-read?-followed-true S posts u author pl hstatus hvis hauth hfol huu haa
+  with tp-status pl | hstatus
+... | live | refl
+  with tp-vis pl | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) posts (ts-sess S)
+                                   (t-add-fol (ts-fols S) u author)
+                                   (ts-tls S) (ts-npid S) (ts-nsid S))
+              u z ≡ true)
+          (sym hauth)
+          (wfr-fresh-edge-present S u author hfol huu haa)
+
+wfl-can-read?-relocked-false :
+  ∀ S posts u author pl →
+  tp-status pl ≡ live →
+  tp-vis pl ≡ followers-only →
+  tp-author pl ≡ author →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-can-read-post? (tstore (ts-accs S) posts (ts-sess S)
+                           (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                           (ts-tls S) (ts-npid S) (ts-nsid S))
+                   u pl ≡ false
+wfl-can-read?-relocked-false S posts u author pl hstatus hvis hauth hfol huu haa
+  with tp-status pl | hstatus
+... | live | refl
+  with tp-vis pl | hvis
+... | followers-only | refl =
+    subst (λ z → t-follows (tstore (ts-accs S) posts (ts-sess S)
+                                   (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                                   (ts-tls S) (ts-npid S) (ts-nsid S))
+              u z ≡ false)
+          (sym hauth)
+          (wfl-fol-after-relock-false (ts-fols S) u author hfol huu haa)
+
+-- 20.6 The composed sequences the fixed tests run
+--
+-- Each lemma below composes the head answers of 20.2 with the decisions of
+-- 20.5 over the sequence, and is exactly what one of the fixed tests in
+-- `tests/private_like_flow.rs` runs.  The post-lookup bridges — the
+-- `t-post-at` of the store a like update leaves — are stuck for a variable
+-- post table (the §12.5 / §19.5 convention), so the looked-up post and its
+-- fields are hypotheses; the model in the test reads them off the stored
+-- row the same way.
+
+-- A follow unlocks the like, and the read carries the count: a `follow` of
+-- the author, a `like` of the post, then a logged-in read — the answers
+-- `success`, `success`, `t-return pl` (the like count is `length` of the
+-- updated list), and the rest of the flow runs on the store the like
+-- leaves.  Proof: `wfl-follow-answers`, `wfl-like-answers` (with
+-- `wfl-can-read?-after-follow-true`), `wfl-read-returned-answers` (with
+-- `wfl-can-read?-followed-true`).
+wfl-like-after-follow-success :
+  ∀ S cs sid u vis author ppid p pl →
+  t-valid? S sid ≡ just (u , vis) →
+  (∃[ c ] accs-lookup (ts-accs S) author ≡ just c) →
+  t-post-at S ppid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-post-at (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S)) ppid ≡ just pl →
+  tp-status pl ≡ live →
+  tp-vis pl ≡ followers-only →
+  tp-author pl ≡ author →
+  proj₂ (wfl-seq S (wfl-follow sid author ∷
+                    wfl-like sid ppid ∷
+                    wfl-get (just sid) ppid ∷ cs)) ≡
+  tr-success ∷ tr-success ∷ t-return pl ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                        ppid (ts-posts S))
+                         (ts-sess S) (t-add-fol (ts-fols S) u author)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-like-after-follow-success S cs sid u vis author ppid p pl h hacc hpa hstatus hauth hvis hfol huu haa hb hps plvis plauth
+  rewrite wfl-follow-answers S (wfl-like sid ppid ∷ wfl-get (just sid) ppid ∷ cs)
+                              sid author u vis (proj₁ hacc) h (proj₂ hacc)
+  rewrite wfl-like-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-get (just sid) ppid ∷ cs) sid ppid u vis
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            (wfl-can-read?-after-follow-true S (ts-posts S) u author ppid p
+               hstatus hpa hauth hvis hfol huu haa)
+  rewrite wfl-read-returned-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid ppid u vis pl
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            hb
+            (wfl-can-read?-followed-true S
+               (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                              ppid (ts-posts S))
+               u author pl hps plvis plauth hfol huu haa)
+  = refl
+
+-- A like then an unlike: the post returns to its unliked form —
+-- `unlike-post` takes exactly the session's user out — and the read
+-- answers with the count back where it was.  The unlike's `can-read?` is
+-- the post-based decision on the store the like leaves (the edge is still
+-- there), and the final read's post is the one the second update leaves.
+wfl-like-then-unlike :
+  ∀ S cs sid u vis author ppid p p₀ p₁ →
+  t-valid? S sid ≡ just (u , vis) →
+  (∃[ c ] accs-lookup (ts-accs S) author ≡ just c) →
+  t-post-at S ppid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-post-at (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S)) ppid ≡ just p₀ →
+  tp-status p₀ ≡ live →
+  tp-author p₀ ≡ author →
+  tp-vis p₀ ≡ followers-only →
+  t-post-at (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                   ppid
+                                   (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                                  ppid (ts-posts S)))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S)) ppid ≡ just p₁ →
+  tp-status p₁ ≡ live →
+  tp-vis p₁ ≡ followers-only →
+  tp-author p₁ ≡ author →
+  proj₂ (wfl-seq S (wfl-follow sid author ∷ wfl-like sid ppid ∷
+                    wfl-unlike sid ppid ∷ wfl-get (just sid) ppid ∷ cs)) ≡
+  tr-success ∷ tr-success ∷ tr-success ∷ t-return p₁ ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                        ppid
+                                        (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                                       ppid (ts-posts S)))
+                         (ts-sess S) (t-add-fol (ts-fols S) u author)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-like-then-unlike S cs sid u vis author ppid p p₀ p₁ h hacc hpa hstatus hauth hvis hfol huu haa hb hps₀ hauth₀ hvis₀ hb₂ hps₁ hvis₁ plauth₁
+  rewrite wfl-follow-answers S (wfl-like sid ppid ∷ wfl-unlike sid ppid ∷ wfl-get (just sid) ppid ∷ cs)
+                              sid author u vis (proj₁ hacc) h (proj₂ hacc)
+  rewrite wfl-like-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-unlike sid ppid ∷ wfl-get (just sid) ppid ∷ cs) sid ppid u vis
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            (wfl-can-read?-after-follow-true S (ts-posts S) u author ppid p
+               hstatus hpa hauth hvis hfol huu haa)
+  rewrite wfl-unlike-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-get (just sid) ppid ∷ cs) sid ppid u vis
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            (wfl-can-read?-after-follow-true
+               S (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                 ppid (ts-posts S))
+               u author ppid p₀ hps₀ hb hauth₀ hvis₀ hfol huu haa)
+  rewrite wfl-read-returned-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                   ppid
+                                   (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                                  ppid (ts-posts S)))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid ppid u vis p₁
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                                   ppid
+                                   (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                                  ppid (ts-posts S)))
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            hb₂
+            (wfl-can-read?-followed-true S
+               (t-update-post (λ r → record r { tp-likes = t-remove-like u (tp-likes r) })
+                              ppid
+                              (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                             ppid (ts-posts S)))
+               u author p₁ hps₁ hvis₁ plauth₁ hfol huu haa)
+  = refl
+
+-- The re-lock denial: a like while a follower, then an unfollow, then an
+-- unlike — the unlike is `denied` (`failed-unlike-post`: the post is
+-- unreadable again, `wfl-can-read?-after-unfollow-false`), the like row
+-- stays (the denied step leaves the store untouched), and the read that
+-- follows is `denied` too — the count does not leak through the re-lock.
+wfl-unlike-after-unfollow-denied :
+  ∀ S cs sid u vis author ppid p p₀ →
+  t-valid? S sid ≡ just (u , vis) →
+  (∃[ c ] accs-lookup (ts-accs S) author ≡ just c) →
+  t-post-at S ppid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  t-post-at (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S)) ppid ≡ just p₀ →
+  tp-status p₀ ≡ live →
+  tp-author p₀ ≡ author →
+  tp-vis p₀ ≡ followers-only →
+  proj₂ (wfl-seq S (wfl-follow sid author ∷ wfl-like sid ppid ∷
+                    wfl-unfollow sid author ∷ wfl-unlike sid ppid ∷
+                    wfl-get (just sid) ppid ∷ cs)) ≡
+  tr-success ∷ tr-success ∷ tr-success ∷ tr-denied ∷ tr-denied ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                        ppid (ts-posts S))
+                         (ts-sess S)
+                         (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-unlike-after-unfollow-denied S cs sid u vis author ppid p p₀ h hacc hpa hstatus hauth hvis hfol huu haa hb hps₀ hauth₀ hvis₀
+  rewrite wfl-follow-answers S (wfl-like sid ppid ∷ wfl-unfollow sid author ∷ wfl-unlike sid ppid ∷ wfl-get (just sid) ppid ∷ cs)
+                              sid author u vis (proj₁ hacc) h (proj₂ hacc)
+  rewrite wfl-like-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-unfollow sid author ∷ wfl-unlike sid ppid ∷ wfl-get (just sid) ppid ∷ cs)
+            sid ppid u vis
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+            (wfl-can-read?-after-follow-true S (ts-posts S) u author ppid p
+               hstatus hpa hauth hvis hfol huu haa)
+  rewrite wfl-unfollow-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S) (t-add-fol (ts-fols S) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-unlike sid ppid ∷ wfl-get (just sid) ppid ∷ cs)
+            sid author u vis
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+  rewrite wfl-unlike-denied-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S)
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-get (just sid) ppid ∷ cs) sid ppid u vis
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            (wfl-can-read?-after-unfollow-false
+               S (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                ppid (ts-posts S))
+               u author ppid p₀ hps₀ hb hauth₀ hvis₀ hfol huu haa)
+  rewrite wfl-read-denied-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (ts-sess S)
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid ppid u vis p₀
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                   ppid (ts-posts S))
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            (trans (wfr-post-at-fols-inert
+                      (tstore (ts-accs S)
+                              (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                             ppid (ts-posts S))
+                              (ts-sess S) (t-add-fol (ts-fols S) u author)
+                              (ts-tls S) (ts-npid S) (ts-nsid S))
+                      (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                      ppid)
+                   hb)
+            (wfl-can-read?-relocked-false
+               S (t-update-post (λ r → record r { tp-likes = t-add-like u (tp-likes r) })
+                                ppid (ts-posts S))
+               u author p₀ hps₀ hvis₀ hauth₀ hfol huu haa)
+  = refl
+
+-- The re-lock is not permanent: a re-`follow` after the unfollow unlocks
+-- the read again — the edge set is a set, `add-follower` is idempotent, and
+-- the relock-restores-fols fact turns the re-locked list back into the
+-- original one.  The answers are `success`, `success`, `success`,
+-- `t-return p` (the post never moved — only the edges did).
+wfl-read-after-relock-refollow-returns :
+  ∀ S cs sid u vis author ppid p →
+  t-valid? S sid ≡ just (u , vis) →
+  (∃[ c ] accs-lookup (ts-accs S) author ≡ just c) →
+  t-post-at S ppid ≡ just p →
+  tp-status p ≡ live →
+  tp-author p ≡ author →
+  tp-vis p ≡ followers-only →
+  fol-∈? (u , author) (ts-fols S) ≡ false →
+  (u ≟ₛ u) ≡ yes refl →
+  (author ≟ₛ author) ≡ yes refl →
+  proj₂ (wfl-seq S (wfl-follow sid author ∷ wfl-unfollow sid author ∷
+                    wfl-follow sid author ∷ wfl-get (just sid) ppid ∷ cs)) ≡
+  tr-success ∷ tr-success ∷ tr-success ∷ t-return p ∷
+  proj₂ (wfl-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-add-fol (t-remove-fol (t-add-fol (ts-fols S) u author) u author) u author)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-read-after-relock-refollow-returns S cs sid u vis author ppid p h hacc hpa hstatus hauth hvis hfol huu haa
+  rewrite wfl-follow-answers S (wfl-unfollow sid author ∷ wfl-follow sid author ∷ wfl-get (just sid) ppid ∷ cs)
+                              sid author u vis (proj₁ hacc) h (proj₂ hacc)
+  rewrite wfl-unfollow-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-follow sid author ∷ wfl-get (just sid) ppid ∷ cs)
+            sid author u vis
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (ts-fols S) u author) (ts-tls S) (ts-npid S)
+                    (ts-nsid S) sid)
+                   h)
+  rewrite wfl-follow-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            (wfl-get (just sid) ppid ∷ cs) sid author u vis (proj₁ hacc)
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-remove-fol (t-add-fol (ts-fols S) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            (proj₂ hacc)
+  rewrite wfl-read-returned-answers
+            (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                    (t-add-fol (t-remove-fol (t-add-fol (ts-fols S) u author) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid ppid u vis p
+            (trans (wfr-valid-other-fields-inert S (ts-posts S)
+                    (t-add-fol (t-remove-fol (t-add-fol (ts-fols S) u author) u author) u author)
+                    (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            (trans (wfr-post-at-fols-inert
+                      S (t-add-fol (t-remove-fol (t-add-fol (ts-fols S) u author) u author) u author)
+                      ppid)
+                   hpa)
+            (subst (λ z → t-can-read-post? (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                                                  (t-add-fol z u author)
+                                                  (ts-tls S) (ts-npid S) (ts-nsid S))
+                       u p ≡ true)
+                   (sym (wfl-relock-restores-fols (ts-fols S) u author hfol huu haa))
+                   (wfl-can-read?-followed-true S (ts-posts S) u author p
+                      hstatus hvis hauth hfol huu haa))
+  = refl
+
+-- The tombstone denial: the author's `delete-post` followed by a like —
+-- the like is `denied` (`failed-like-post` on the tombstone:
+-- `wfl-can-read?-deleted-false` decides `deleted` first), and the store the
+-- rest of the flow runs on is the one the delete leaves — the like row, the
+-- timeline entry and the tombstone row all stay.
+wfl-like-after-delete-denied :
+  ∀ S cs sid u vis pid p pdel (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  t-post-at (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                    (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) pid ≡ just pdel →
+  tp-status pdel ≡ deleted →
+  proj₂ (wfl-seq S (wfl-delete sid pid ∷ wfl-like sid pid ∷ cs)) ≡
+  tr-success ∷ tr-denied ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                         (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wfl-like-after-delete-denied S cs sid u vis pid p pdel q h hpa hq hb hdel
+  rewrite wfl-delete-answers S (wfl-like sid pid ∷ cs) sid pid u vis p q h hpa hq
+  rewrite wfl-like-denied-answers
+            (tstore (ts-accs S)
+                    (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                    (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+            cs sid pid u vis
+            (trans (wfr-valid-other-fields-inert S
+                    (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+                    (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                   h)
+            (wfl-can-read?-deleted-false
+               S (t-update-post (λ r → record r { tp-status = deleted }) pid (ts-posts S))
+               u pid pdel hb hdel)
+  = refl
+
+-- The private-reply denials: the replier `w` (who can read the parent)
+-- publishes under it — the reply is `followers-only` (`t-reply-vis`), the
+-- row `wfr-post-at-after-reply` finds under the counter's id — and the
+-- non-follower `v` of `w` likes the reply: `denied`
+-- (`failed-like-post` on the private reply), while the follower of `w`
+-- likes it: `success` (`like-post`).
+wfl-like-after-private-reply-denied :
+  ∀ S cs wsid vsid w v dv dvv txt ppid ppost →
+  t-valid? S wsid ≡ just (w , dv) →
+  t-can-read? S w ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  tp-vis ppost ≡ followers-only →
+  (ts-npid S ≟ₙ ts-npid S) ≡ yes refl →
+  t-valid? S vsid ≡ just (v , dvv) →
+  fol-∈? (v , w) (ts-fols S) ≡ false →
+  proj₂ (wfl-seq S (wfl-publish wsid txt (just ppid) ∷
+                    wfl-like vsid (ts-npid S) ∷ cs)) ≡
+  tr-created-post (ts-npid S) ∷ tr-denied ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                                live [] [] (just ppid)
+                          ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                          ppid (ts-posts S))
+                         (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                         (suc (ts-npid S)) (ts-nsid S))
+                 cs)
+wfl-like-after-private-reply-denied S cs wsid vsid w v dv dvv txt ppid ppost hw hcr hpa hvis hlookup hv hnf
+  rewrite wfl-publish-answers S (wfl-like vsid (ts-npid S) ∷ cs) wsid txt ppid w dv ppost hw hcr hpa
+  rewrite wfl-like-denied-answers
+            (tstore (ts-accs S)
+                    (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                           live [] [] (just ppid)
+                    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                    ppid (ts-posts S))
+                    (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S))
+            cs vsid (ts-npid S) v dvv
+            (trans (wfr-valid-other-fields-inert S
+                    (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                           live [] [] (just ppid)
+                    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                    ppid (ts-posts S))
+                    (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S) vsid)
+                   hv)
+            (wfl-can-read?-private-reply-false
+               (tstore (ts-accs S)
+                       (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                              live [] [] (just ppid)
+                       ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                       ppid (ts-posts S))
+                       (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                       (suc (ts-npid S)) (ts-nsid S))
+               (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                      live [] [] (just ppid)
+               ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                               ppid (ts-posts S))
+               v w (ts-npid S)
+               (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid))
+               (wfr-post-at-after-reply S w txt (t-reply-vis dv (tp-vis ppost)) ppid hlookup)
+               refl refl (wfr-reply-followers-only-vis dv ppost hvis) hnf)
+  = refl
+
+-- The follower's like succeeds, so the tail runs on the store the like
+-- leaves: the reply row's like list gains `v` (the update wraps the post
+-- table the publish left — the §20.4 post-state, carried through).
+wfl-like-after-private-reply-success :
+  ∀ S cs wsid vsid w v dv dvv txt ppid ppost →
+  t-valid? S wsid ≡ just (w , dv) →
+  t-can-read? S w ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  tp-vis ppost ≡ followers-only →
+  (ts-npid S ≟ₙ ts-npid S) ≡ yes refl →
+  t-valid? S vsid ≡ just (v , dvv) →
+  fol-∈? (v , w) (ts-fols S) ≡ true →
+  proj₂ (wfl-seq S (wfl-publish wsid txt (just ppid) ∷
+                    wfl-like vsid (ts-npid S) ∷ cs)) ≡
+  tr-created-post (ts-npid S) ∷ tr-success ∷
+  proj₂ (wfl-seq (tstore (ts-accs S)
+                         (t-update-post (λ r → record r { tp-likes = t-add-like v (tp-likes r) })
+                                        (ts-npid S)
+                                        (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                                               live [] [] (just ppid)
+                                        ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                                        ppid (ts-posts S)))
+                         (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                         (suc (ts-npid S)) (ts-nsid S))
+                 cs)
+wfl-like-after-private-reply-success S cs wsid vsid w v dv dvv txt ppid ppost hw hcr hpa hvis hlookup hv hnf
+  rewrite wfl-publish-answers S (wfl-like vsid (ts-npid S) ∷ cs) wsid txt ppid w dv ppost hw hcr hpa
+  rewrite wfl-like-answers
+            (tstore (ts-accs S)
+                    (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                           live [] [] (just ppid)
+                    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                    ppid (ts-posts S))
+                    (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S))
+            cs vsid (ts-npid S) v dvv
+            (trans (wfr-valid-other-fields-inert S
+                    (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                           live [] [] (just ppid)
+                    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                    ppid (ts-posts S))
+                    (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                    (suc (ts-npid S)) (ts-nsid S) vsid)
+                   hv)
+            (wfl-can-read?-private-reply-true
+               (tstore (ts-accs S)
+                       (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                              live [] [] (just ppid)
+                       ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                       ppid (ts-posts S))
+                       (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                       (suc (ts-npid S)) (ts-nsid S))
+               (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost))
+                      live [] [] (just ppid)
+               ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                               ppid (ts-posts S))
+               v w (ts-npid S)
+               (tpost (ts-npid S) w txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid))
+               (wfr-post-at-after-reply S w txt (t-reply-vis dv (tp-vis ppost)) ppid hlookup)
+               refl refl (wfr-reply-followers-only-vis dv ppost hvis) hnf)
+  = refl
