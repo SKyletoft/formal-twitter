@@ -303,9 +303,12 @@ quickcheck! {
 
 	/// `Content-Length` is the octet length of the body the parser accepts:
 	/// every generated request parses, and its body is exactly that many
-	/// bytes (proofs: the mirrors pin `octet-strlen`; the parser checks
-	/// `body.len()`, `parse_action` is total on `to_request` by
-	/// `prop_action_roundtrip`).
+	/// bytes. Proof: `joinCRL-sep-len` in ImplProofs.agda pins the octet
+	/// length of the wire body the parser accepts (over the §9 character
+	/// carrier, one octet per character; the mirrors pin `octet-strlen`),
+	/// `wireLines-rejoin` ties the length the parser measures to the body's
+	/// own, and `parse_action` is total on `to_request` by
+	/// `prop_action_roundtrip` (the `rt-*` lemmas).
 	fn prop_content_length_is_octet_length(a: GenAction) -> bool {
 		let req = to_request(&a.0);
 		let (_, body) = req.split_once("\r\n\r\n").unwrap();
@@ -540,7 +543,10 @@ fn from_input_matches_the_spec() {
 #[test]
 fn content_length_is_the_octet_length() {
 	// The Content-Length header is the UTF-8 byte length of the body, not
-	// its character count (the spec's `octet-strlen`).
+	// its character count (the spec's `octet-strlen`).  The carrier model's
+	// octet-length identity is `joinCRL-sep-len` in ImplProofs.agda (one
+	// octet per carrier character); the multi-byte case pinned here is the
+	// mirror's refinement of that postulate.
 	let a = Action::PostTweet(LoginToken(1), " ä\r\n".to_string());
 	let req = to_request(&a);
 	let body = req.split_once("\r\n\r\n").unwrap().1;

@@ -2804,6 +2804,64 @@ wireLines-suffix : ∀ s → wireLines (s ++ sep) ≡ splitCRL s
 wireLines-suffix s
   = trans (cong dropEmptyLast (split-sep s)) (dropEmptyLast-app (splitCRL s))
 
+-- The octet length of a wire body
+--
+-- `to-request` (`Interface.agda:52`) advertises the body's octet length in
+-- the `Content-Length` header.  Over the section 9 character carrier — one
+-- octet per carrier character; the Rust mirrors pin the real UTF-8 byte
+-- length, exactly as §9 does for the spec's postulated `show` and
+-- `octet-strlen` — the wire body `joinCRL (h ∷ t) ++ sep` is, character by
+-- character, the sum over the lines of the line length plus the two bytes of
+-- its trailing CRLF.  `joinCRL-sep-len` is that closed form: it is what
+-- `prop_content_length_is_octet_length` (`tests/request_parsing.rs`) checks
+-- the parsed body's length actually is (the property's `parse_action` half is
+-- the round trip `rt-*` of 9.3).  `wireLines-rejoin` is the wireLines-level
+-- corollary: the parser's line extraction of a wire body re-joins to the body,
+-- so the octet length the parser measures is the body's own.
+
+-- the octet length of a line list: each line contributes its length plus the
+-- two bytes of its trailing CRLF
+crlf-len : List (List Ch) → Nat
+crlf-len []           = zero
+crlf-len (x ∷ [])     = length x + 2
+crlf-len (x ∷ y ∷ ys) = length x + 2 + crlf-len (y ∷ ys)
+
+-- `length` distributes over `++`
+length-++ : ∀ {A : Set} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+length-++ []       ys = refl
+length-++ (x ∷ xs) ys = cong suc (length-++ xs ys)
+
+-- the separator is two characters
+length-sep : length sep ≡ 2
+length-sep = refl
+
+-- a wire body of two-or-more lines peels its head line off
+joinCRL-sep-step : ∀ h h' t' →
+  joinCRL (h ∷ h' ∷ t') ++ sep ≡ h ++ sep ++ (joinCRL (h' ∷ t') ++ sep)
+joinCRL-sep-step h h' t' =
+  trans (++-assoc {xs = h} {ys = sep ++ joinCRL (h' ∷ t')} {zs = sep})
+        (cong (h ++_) (++-assoc {xs = sep} {ys = joinCRL (h' ∷ t')} {zs = sep}))
+
+-- the octet length of a wire body (`prop_content_length_is_octet_length`)
+joinCRL-sep-len : ∀ (h : List Ch) (t : List (List Ch)) →
+  length (joinCRL (h ∷ t) ++ sep) ≡ crlf-len (h ∷ t)
+joinCRL-sep-len h [] rewrite length-++ h sep = refl
+joinCRL-sep-len h (h' ∷ t') =
+  trans (cong length (joinCRL-sep-step h h' t'))
+  (trans (cong length (sym (++-assoc {xs = h} {ys = sep} {zs = joinCRL (h' ∷ t') ++ sep})))
+  (trans (length-++ (h ++ sep) (joinCRL (h' ∷ t') ++ sep))
+  (trans (cong₂ _+_ (trans (length-++ h sep) (cong (length h +_) length-sep)) refl)
+          (cong₂ _+_ refl (joinCRL-sep-len h' t')))))
+
+-- the wireLines-level corollary: re-joining the parser's wire lines of a
+-- wire body reproduces the body, so its octet length is unchanged
+wireLines-rejoin : ∀ (h : List Ch) (t : List (List Ch)) →
+  joinCRL (wireLines (joinCRL (h ∷ t) ++ sep)) ++ sep ≡ joinCRL (h ∷ t) ++ sep
+wireLines-rejoin h t =
+  cong (λ xs → xs ++ sep)
+    (trans (cong joinCRL (wireLines-suffix (joinCRL (h ∷ t))))
+           (joinCRL-splitCRL (joinCRL (h ∷ t))))
+
 -- 9.3 Endpoint parsers and round trips
 --
 -- Each endpoint decodes its wire lines into fields.  Numeric fields go
