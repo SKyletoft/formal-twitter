@@ -3740,3 +3740,413 @@ wf-revoke-twice S rest sid u vis hsess hsid hvalid =
                (cong (λ s → (s , tr-expired))
                      (sym (cong proj₁
                        (wf-logout-post S rest sid u vis hsess hsid hvalid)))))
+
+--------------------------------------------------------------------------------
+-- 12. The tweet-creation flow over the wire: post-tweet, post-reply, get-tweet
+--
+-- `tests/tweet_flow.rs` drives the tweet endpoints over the local Rocket
+-- client against a database *file*, and checks every answer against a model
+-- of the spec's `Step` constructors.  The wire half of that pipeline is
+-- settled in section 10: the post-tweet and post-reply bodies decode to
+-- `publish` (`wd-post-tweet`, `wd-post-reply`), and the get-tweet body
+-- decodes to `read-post`, with or without a token (`wd-get-tweet-auth`,
+-- `wd-get-tweet-anon`).  This section states what the *flow* adds on top of
+-- those single-step equations, in the shape the properties drive it:
+--
+--   * a publish that answers `failed-reply` or `failed-access`, a follow of
+--     an unregistered name, and every get-tweet answer leave the world
+--     untouched (`wf-publish-denied-inert`, `wf-publish-expired-inert`,
+--     `wf-follow-denied-inert`, `wf-read-anon-inert`, `wf-read-auth-inert`)
+--     — the `failed-reply`, `failed-access` and `read-post` constructors,
+--     observed over a sequence;
+--   * every stored post id is below the counter (`wf-fresh-pid`), and every
+--     step of the flow keeps that true (`wf-fresh-signup`, `wf-fresh-pid-auth`,
+--     `wf-fresh-follow`, `wf-fresh-read-anon`, `wf-fresh-read-auth`,
+--     `wf-fresh-publish`) — so the id a publish issues was unused before the
+--     step (`wf-publish-issues-unused`, the check the properties run after
+--     every step that issues) and the id the counter hands out next stays
+--     unused (`wf-publish-next-unused`, `wf-reply-next-unused`), the reason
+--     a second publish for the same account gets a different id;
+--   * a top-level post takes the account's default visibility
+--     (`wf-post-default-vis`) and a reply takes `t-reply-vis` of the parent
+--     (`wf-reply-everyone-parent-vis`, `wf-reply-followers-only-parent-vis`) — the
+--     visibility clauses of `successful-post` / `successful-reply` that the
+--     properties check on the stored rows; the parent's reply list gains the
+--     new id (`wf-reply-updates-parent`);
+--   * a post the flow just published can be read back: an `everyone` post is
+--     returned to an anonymous reader with its author, text, like count and
+--     (empty) reply list (`wf-read-after-publish`).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 12.1 The flow as a sequence
+
+-- The five steps of the tweet flow.  The publish and read steps carry the
+-- session id and the (optional) parent/post id as variables, so the lemmas
+-- below drive the stuck decisions the dispatcher makes on them.
+data WFTweet : Set where
+  wft-signup  : String → String → WFTweet
+  wft-login   : String → String → WFTweet
+  wft-follow  : Nat → String → WFTweet
+  wft-publish : Nat → String → Maybe Nat → WFTweet
+  wft-get     : Maybe Nat → Nat → WFTweet
+
+-- The command each step is: the `from-input` image of the endpoint's action
+-- (`wd-post-tweet`, `wd-post-reply`, `wd-get-tweet-auth`,
+-- `wd-get-tweet-anon` decode the bodies to exactly these).
+wft-command : WFTweet → TCommand
+wft-command (wft-signup u pw)       = tc-register u pw
+wft-command (wft-login u pw)        = tc-auth u pw
+wft-command (wft-follow sid f)      = tc-follow sid f
+wft-command (wft-publish sid txt p) = tc-publish sid txt p
+wft-command (wft-get msid pid)      = tc-read-post msid pid
+
+-- The flow as a sequence: the store it leaves, and the answers it gave.
+wft-seq : TStore → List WFTweet → TStore × List TResult
+wft-seq S []         = (S , [])
+wft-seq S (a ∷ cs) with t-step S (wft-command a)
+... | (S′ , r) with wft-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 12.2 A denied or expired step leaves the world untouched
+--
+-- The `failed-reply` and `failed-access` constructors of the spec state
+-- `Step before cmd before result` — the same world on both sides.  Stated
+-- over the sequence, the store the rest of the flow starts from is the one
+-- the failed step saw.
+
+wf-publish-expired-inert :
+  ∀ S cs sid txt parent →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wft-seq S (wft-publish sid txt parent ∷ cs)) ≡ proj₁ (wft-seq S cs)
+wf-publish-expired-inert S cs sid txt parent h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wf-publish-denied-inert :
+  ∀ S cs sid txt ppid u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ false →
+  proj₁ (wft-seq S (wft-publish sid txt (just ppid) ∷ cs)) ≡ proj₁ (wft-seq S cs)
+wf-publish-denied-inert S cs sid txt ppid u dv h hcr
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with t-can-read? S u ppid | hcr
+... | false | refl = refl
+
+-- Following an unregistered name is `Denied` (the schema's foreign keys; the
+-- spec's `follow-user` has no existence premise — a documented deviation,
+-- mirroring `src/step.rs`), and it leaves the world untouched.
+wf-follow-denied-inert :
+  ∀ S cs sid followee u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  accs-lookup (ts-accs S) followee ≡ nothing →
+  proj₁ (wft-seq S (wft-follow sid followee ∷ cs)) ≡ proj₁ (wft-seq S cs)
+wf-follow-denied-inert S cs sid followee u dv h hacc
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | nothing | refl = refl
+
+-- `get-tweet` never changes the store: whatever it answers — the anonymous
+-- read of a public post, the denied reads, the expired session — the rest
+-- of the sequence runs on the world it saw.  Every branch of the read-post
+-- dispatcher leaves the store alone (`t-read-*`), so each branch's goal is
+-- the sequence on the unchanged store, and closes by reduction.
+wf-read-anon-inert :
+  ∀ S cs pid →
+  proj₁ (wft-seq S (wft-get nothing pid ∷ cs)) ≡ proj₁ (wft-seq S cs)
+wf-read-anon-inert S cs pid
+  with t-post-at S pid
+... | nothing = refl
+... | just p
+  with t-is-public-post? p
+... | true  = refl
+... | false = refl
+
+wf-read-auth-inert :
+  ∀ S cs sid pid →
+  proj₁ (wft-seq S (wft-get (just sid) pid ∷ cs)) ≡ proj₁ (wft-seq S cs)
+wf-read-auth-inert S cs sid pid
+  with t-valid? S sid
+... | nothing = refl
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = refl
+... | just p
+  with t-can-read-post? S u p
+... | false = refl
+... | true = refl
+
+-- 12.3 The issued post id is fresh
+--
+-- The properties check, after every step that issues, that the id it issued
+-- was not in the store before the step.  The invariant that makes that check
+-- hold — and that keeps a second publish issuing a different id — is that
+-- every stored post id is below the counter: `publish` issues `ts-npid S`
+-- and moves the counter to `suc (ts-npid S)`, and no other step of the flow
+-- hands a post id out.  The preservation lemmas say every step keeps the
+-- invariant, so it holds for every store the flow visits.
+
+-- The post ids in the store, in row order.
+wf-post-ids : TStore → List Nat
+wf-post-ids S = map tp-id (ts-posts S)
+
+wf-fresh-pid : TStore → Set
+wf-fresh-pid S = ∀ {pid} → pid ∈ wf-post-ids S → pid < ts-npid S
+
+-- Prepending the row a publish issues keeps the invariant: the new row is
+-- below the counter it moves to, and the older rows are below the old
+-- counter, hence below the new one.  The head-or-tail split the proof needs
+-- is `wf-∈-elim` (section 11).
+wf-fresh-prepend :
+  ∀ (new : TPost) (old : List TPost) →
+  (∀ {pid} → pid ∈ map tp-id old → pid < tp-id new) →
+  ∀ {pid} → pid ∈ map tp-id (new ∷ old) → pid < suc (tp-id new)
+wf-fresh-prepend new old hf {pid} m∈ = wf-∈-elim
+  (λ p → subst (λ z → z < suc (tp-id new)) (sym p) (n<1+n (tp-id new)))
+  (λ m → <-trans (hf m) (n<1+n (tp-id new)))
+  m∈
+
+-- The reply update touches `tp-replies` only, so the ids of the rows are the
+-- ones they were: the invariant carries through the parent row untouched.
+wf-update-replies-ids :
+  ∀ (hd : Nat) (pid : Nat) (rows : List TPost) →
+  map tp-id (t-update-post (λ pp → record pp { tp-replies = hd ∷ tp-replies pp })
+                           pid rows) ≡ map tp-id rows
+wf-update-replies-ids hd pid [] = refl
+wf-update-replies-ids hd pid (p ∷ ps)
+  with tp-id p ≟ₙ pid | wf-update-replies-ids hd pid ps
+... | yes _ | ih = refl
+... | no  _ | ih = cong (tp-id p ∷_) ih
+
+-- The reply post-state keeps the invariant: the new row is below the counter
+-- it moves to, and the parent row keeps its id
+-- (`wf-update-replies-ids`), so the older rows are below the old counter,
+-- hence below the new one.
+wf-reply-fresh :
+  ∀ S u txt ppid dv ppost →
+  wf-fresh-pid S →
+  ∀ {pid} →
+  pid ∈ map tp-id
+    (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+           live [] [] (just ppid)
+    ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                    ppid (ts-posts S)) →
+  pid < suc (ts-npid S)
+wf-reply-fresh S u txt ppid dv ppost hf {pid} m∈ = wf-∈-elim
+  (λ p → subst (λ z → z < suc (ts-npid S)) (sym p) (n<1+n (ts-npid S)))
+  (λ m → <-trans
+    (hf (subst (λ xs → pid ∈ xs)
+               (wf-update-replies-ids (ts-npid S) ppid (ts-posts S))
+               m))
+    (n<1+n (ts-npid S)))
+  m∈
+
+-- The five preservation lemmas.  `signup`, `login`, `follow` and every read
+-- branch leave the posts and the counter alone; a successful publish
+-- prepends the row it issues.
+wf-fresh-signup :
+  ∀ S u pw → wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-register u pw)))
+wf-fresh-signup S u pw hf
+  with accs-lookup (ts-accs S) u
+... | just _ = hf
+... | nothing = hf
+
+wf-fresh-pid-auth :
+  ∀ S u pw → wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-auth u pw)))
+wf-fresh-pid-auth S u pw hf
+  with accs-lookup (ts-accs S) u
+... | nothing = hf
+... | just (st , vi)
+  with st ≟ₛ pw
+... | no _ = hf
+... | yes _ = hf
+
+wf-fresh-follow :
+  ∀ S sid followee →
+  wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-follow sid followee)))
+wf-fresh-follow S sid followee hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , vis)
+  with accs-lookup (ts-accs S) followee
+... | nothing = hf
+... | just _ = hf
+
+wf-fresh-read-anon :
+  ∀ S pid →
+  wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-read-post nothing pid)))
+wf-fresh-read-anon S pid hf
+  with t-post-at S pid
+... | nothing = hf
+... | just p
+  with t-is-public-post? p
+... | true = hf
+... | false = hf
+
+wf-fresh-read-auth :
+  ∀ S sid pid →
+  wf-fresh-pid S → wf-fresh-pid (proj₁ (t-step S (tc-read-post (just sid) pid)))
+wf-fresh-read-auth S sid pid hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = hf
+... | just p
+  with t-can-read-post? S u p
+... | false = hf
+... | true = hf
+
+wf-fresh-publish :
+  ∀ S sid txt parent →
+  wf-fresh-pid S →
+  wf-fresh-pid (proj₁ (t-step S (tc-publish sid txt parent)))
+wf-fresh-publish S sid txt parent hf
+  with t-valid? S sid
+... | nothing = hf
+... | just (u , dv)
+  with parent
+... | nothing =
+  wf-fresh-prepend (tpost (ts-npid S) u txt dv live [] [] nothing) (ts-posts S) hf
+... | just ppid
+  with t-can-read? S u ppid
+... | false = hf
+... | true
+  with t-post-at S ppid
+... | nothing = hf
+... | just ppost = wf-reply-fresh S u txt ppid dv ppost hf
+
+-- The id a publish issues was unused before the step — the check the
+-- properties run after every step that issues — and the id the counter hands
+-- out next stays unused, so a second publish for the same account gets a
+-- different id.
+wf-publish-issues-unused :
+  ∀ S → wf-fresh-pid S → ts-npid S ∉ wf-post-ids S
+wf-publish-issues-unused S hf m∈ = <-irrefl refl (hf m∈)
+
+-- The id the counter hands out next after a top-level post is still unused.
+wf-publish-next-unused :
+  ∀ S u txt dv →
+  wf-fresh-pid S →
+  ¬ (suc (ts-npid S) ∈ wf-post-ids
+     (tstore (ts-accs S)
+             (tpost (ts-npid S) u txt dv live [] [] nothing ∷ ts-posts S)
+             (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+             (suc (ts-npid S)) (ts-nsid S)))
+wf-publish-next-unused S u txt dv hf m∈ = wf-∈-elim
+  (λ p → wf-suc≢ p)
+  (λ m → <-irrefl refl (<-trans (hf m) (n<1+n (ts-npid S))))
+  m∈
+
+-- The id the counter hands out next after a reply is still unused.
+wf-reply-next-unused :
+  ∀ S u txt ppid dv ppost →
+  wf-fresh-pid S →
+  ¬ (suc (ts-npid S) ∈ wf-post-ids
+     (tstore (ts-accs S)
+             (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                    live [] [] (just ppid)
+             ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                             ppid (ts-posts S))
+             (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+             (suc (ts-npid S)) (ts-nsid S)))
+wf-reply-next-unused S u txt ppid dv ppost hf m∈ = wf-∈-elim
+  (λ p → wf-suc≢ p)
+  (λ m → <-irrefl refl (<-trans
+    (hf (subst (λ xs → suc (ts-npid S) ∈ xs)
+               (wf-update-replies-ids (ts-npid S) ppid (ts-posts S))
+               m))
+    (n<1+n (ts-npid S))))
+  m∈
+
+-- 12.4 The stored visibility of a new post
+--
+-- `successful-post`: a top-level post takes the account's default
+-- visibility.  `successful-reply`: a reply takes `t-reply-vis` of the
+-- parent's visibility — an `everyone` parent passes the account's default
+-- through, a `followers-only` parent forces `followers-only`.  These are the
+-- visibility clauses the properties check on the stored rows; the post-state
+-- they talk about is the one `t-publish-post` / `t-publish-reply` state.
+
+wf-post-default-vis :
+  ∀ S sid txt u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  ∃[ p ] ((ts-posts (proj₁ (t-step S (tc-publish sid txt nothing)))
+           ≡ p ∷ ts-posts S)
+          × (tp-vis p ≡ dv))
+wf-post-default-vis S sid txt u dv h =
+  tpost (ts-npid S) u txt dv live [] [] nothing ,
+  (cong (λ s → ts-posts (proj₁ s)) (t-publish-post S sid txt u dv h) , refl)
+
+wf-reply-everyone-parent-vis :
+  ∀ S sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  tp-vis ppost ≡ everyone →
+  ∃[ p ] ((ts-posts (proj₁ (t-step S (tc-publish sid txt (just ppid))))
+           ≡ p ∷ (t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                 ppid (ts-posts S)))
+          × (tp-vis p ≡ dv))
+wf-reply-everyone-parent-vis S sid txt ppid u dv ppost h hcr hpa hvis =
+  tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid) ,
+  (cong (λ s → ts-posts (proj₁ s))
+        (t-publish-reply S sid txt ppid u dv ppost h hcr hpa) ,
+   subst (λ v → t-reply-vis dv v ≡ dv) (sym hvis) refl)
+
+wf-reply-followers-only-parent-vis :
+  ∀ S sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  tp-vis ppost ≡ followers-only →
+  ∃[ p ] ((ts-posts (proj₁ (t-step S (tc-publish sid txt (just ppid))))
+           ≡ p ∷ (t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                 ppid (ts-posts S)))
+          × (tp-vis p ≡ followers-only))
+wf-reply-followers-only-parent-vis S sid txt ppid u dv ppost h hcr hpa hvis =
+  tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid) ,
+  (cong (λ s → ts-posts (proj₁ s))
+        (t-publish-reply S sid txt ppid u dv ppost h hcr hpa) ,
+   subst (λ v → t-reply-vis dv v ≡ followers-only) (sym hvis) refl)
+
+-- After a reply, the parent's reply list gains the new id: the post-state is
+-- the pre-state posts with the new row prepended and the parent row's
+-- `tp-replies` updated in place — `t-update-post`'s head clause prepends to
+-- the row it finds, which is the reply-list clause the model mirrors.
+wf-reply-updates-parent :
+  ∀ S sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  ts-posts (proj₁ (t-step S (tc-publish sid txt (just ppid)))) ≡
+  tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost)) live [] [] (just ppid)
+  ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                  ppid (ts-posts S)
+wf-reply-updates-parent S sid txt ppid u dv ppost h hcr hpa =
+  cong (λ s → ts-posts (proj₁ s))
+       (t-publish-reply S sid txt ppid u dv ppost h hcr hpa)
+
+-- 12.5 Reading a post the flow just published
+--
+-- The session id is a variable and `ts-npid S ≟ₙ ts-npid S` is stuck for
+-- one, so the read-after-publish lemma takes that decision as a hypothesis —
+-- the same shape as the `(sid ≟ₙ sid) ≡ yes refl` premise of `wf-logout-post`
+-- (section 11).  An `everyone` post the flow just published is returned to
+-- an anonymous reader: the answer carries the author, the text, the like
+-- count — zero, a fresh post has no likes — and the reply list, empty.
+wf-read-after-publish :
+  ∀ S sid txt u →
+  t-valid? S sid ≡ just (u , everyone) →
+  (ts-npid S ≟ₙ ts-npid S) ≡ yes refl →
+  t-step (proj₁ (t-step S (tc-publish sid txt nothing)))
+         (tc-read-post nothing (ts-npid S)) ≡
+  (proj₁ (t-step S (tc-publish sid txt nothing)) ,
+   tr-returned-post u txt 0 [])
+wf-read-after-publish S sid txt u h hlookup
+  rewrite t-publish-post S sid txt u everyone h
+  rewrite hlookup
+  = refl
