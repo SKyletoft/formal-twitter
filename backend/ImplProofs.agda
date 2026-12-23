@@ -4541,3 +4541,146 @@ wf-unfollow-success :
 wf-unfollow-success S cs sid followee u vis h
   with t-valid? S sid | h
 ... | just (u' , vis') | refl = refl
+--------------------------------------------------------------------------------
+-- 15. The global-timeline flow over the wire: get-global-timeline
+--
+-- `tests/global_timeline_flow.rs` drives the global-timeline endpoint over
+-- the local Rocket client against a database *file*, and checks every answer
+-- and the whole stored world against a model of the spec's `Step`
+-- constructors.  The wire half of that pipeline is settled in section 10: the
+-- two-line body of the logged-in form and the one-line body of the anonymous
+-- form decode to `tc-global` (`wd-global-timeline-auth`,
+-- `wd-global-timeline-anon`, over the section 9 numeric decoders).  This
+-- section states what the *flow* adds on top of the single-step equations of
+-- section 8.6 — `t-timelines-global-anon` (`get-public-global-timeline`),
+-- `t-timelines-global-in` (`get-private-global-timeline`) and the `tc-global`
+-- clause of `t-access-inert` (`failed-access`) — in the shape the properties
+-- drive it:
+--
+--   * a global read — anonymous, logged-in, or with an expired session — is
+--     inert: it leaves the world untouched (`wf-global-anon-inert`,
+--     `wf-global-in-inert`, `wf-global-expired-inert`).  That is the
+--     properties' "the stored world equals the modelled one after every
+--     step" check on a read step, observed over a sequence: the read's
+--     post-state is its pre-state, so the rest of the flow starts from the
+--     same world;
+--   * the answer a read step gives, over the sequence: the head of the result
+--     list is exactly the section 8.6 timeline expression —
+--     `t-take n (t-filter? (t-is-public? S) (ts-tls S))` anonymously,
+--     `t-take n (t-filter? (t-can-read? S u) (ts-tls S))` logged-in, and
+--     `tr-expired` for an invalid session (`wf-global-anon-answer`,
+--     `wf-global-in-answer`, `wf-global-expired-answer`).  The properties
+--     read the same list off the wire and check it against the model's `take`
+--     of the `filter` of the stored newest-first timeline.
+--
+-- The order of the returned list is the stored `timelines` table's `seq`
+-- order (`seq = pid`, newest-first), filtered first and truncated last — the
+-- composition `take n ∘ filter (can-read-post before sid)` of the spec, which
+-- is what `t-timelines-global-anon` / `t-timelines-global-in` already state
+-- for a single step.  Section 15 carries those equations through the rest of
+-- the flow's sequence; it adds no new single-step `∀` (the spec's `∀` for
+-- this endpoint is section 8.6's).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 15.1 The flow as a sequence
+
+-- The eight steps of the global-timeline flow: the setup endpoints of the
+-- auth, tweet, mutation and follow flows (sections 11–14) and the
+-- global-timeline read under test.  The session ids and post ids are
+-- variables, so the lemmas below drive the stuck decisions the dispatcher
+-- makes on them.
+data WFTimeline : Set where
+  wgt-signup   : String → String → WFTimeline
+  wgt-login    : String → String → WFTimeline
+  wgt-logout   : Nat → WFTimeline
+  wgt-publish  : Nat → String → Maybe Nat → WFTimeline
+  wgt-delete   : Nat → Nat → WFTimeline
+  wgt-follow   : Nat → String → WFTimeline
+  wgt-unfollow : Nat → String → WFTimeline
+  wgt-global   : Maybe Nat → Nat → WFTimeline
+
+-- The command each step is: the `from-input` image of the endpoint's action
+-- (`wd-global-timeline-auth`, `wd-global-timeline-anon` decode the two read
+-- bodies to exactly these; the setup endpoints are sections 11–14's commands).
+wgt-command : WFTimeline → TCommand
+wgt-command (wgt-signup u pw)        = tc-register u pw
+wgt-command (wgt-login u pw)         = tc-auth u pw
+wgt-command (wgt-logout sid)         = tc-revoke sid
+wgt-command (wgt-publish sid txt mp) = tc-publish sid txt mp
+wgt-command (wgt-delete sid pid)     = tc-delete sid pid
+wgt-command (wgt-follow sid f)       = tc-follow sid f
+wgt-command (wgt-unfollow sid f)     = tc-unfollow sid f
+wgt-command (wgt-global msid n)      = tc-global msid n
+
+-- The flow as a sequence: the store it leaves, and the answers it gave.
+wgt-seq : TStore → List WFTimeline → TStore × List TResult
+wgt-seq S []         = (S , [])
+wgt-seq S (a ∷ cs) with t-step S (wgt-command a)
+... | (S′ , r) with wgt-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 15.2 A global read leaves the world untouched
+--
+-- All three forms of the read — anonymous, logged-in, expired — state
+-- `Step before cmd before result` with the same world on both sides: the read
+-- observes the timeline, it does not write.  Stated over the sequence, the
+-- store the rest of the flow starts from is the one the read saw.
+
+wf-global-anon-inert :
+  ∀ S cs n →
+  proj₁ (wgt-seq S (wgt-global nothing n ∷ cs)) ≡ proj₁ (wgt-seq S cs)
+wf-global-anon-inert S cs n = refl
+
+wf-global-in-inert :
+  ∀ S cs sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₁ (wgt-seq S (wgt-global (just sid) n ∷ cs)) ≡ proj₁ (wgt-seq S cs)
+wf-global-in-inert S cs sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wf-global-expired-inert :
+  ∀ S cs sid n →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wgt-seq S (wgt-global (just sid) n ∷ cs)) ≡ proj₁ (wgt-seq S cs)
+wf-global-expired-inert S cs sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+-- 15.3 The answer a read gives, over the sequence
+--
+-- Each lemma below says the head of the result list the flow produces is
+-- exactly the section 8.6 timeline expression for that read form — the
+-- single-step equation of `t-timelines-global-anon` /
+-- `t-timelines-global-in` / the `tc-global` clause of `t-access-inert`,
+-- carried through the rest of the sequence.  The properties check the same
+-- list off the wire: `take n` of the `filter` of the stored newest-first
+-- timeline, in that order.
+
+wf-global-anon-answer :
+  ∀ S cs n →
+  proj₂ (wgt-seq S (wgt-global nothing n ∷ cs)) ≡
+  tr-returned-timeline (t-take n (t-filter? (t-is-public? S) (ts-tls S)))
+  ∷ proj₂ (wgt-seq S cs)
+wf-global-anon-answer S cs n = refl
+
+wf-global-in-answer :
+  ∀ S cs sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₂ (wgt-seq S (wgt-global (just sid) n ∷ cs)) ≡
+  tr-returned-timeline (t-take n (t-filter? (t-can-read? S u) (ts-tls S)))
+  ∷ proj₂ (wgt-seq S cs)
+wf-global-in-answer S cs sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wf-global-expired-answer :
+  ∀ S cs sid n →
+  t-valid? S sid ≡ nothing →
+  proj₂ (wgt-seq S (wgt-global (just sid) n ∷ cs)) ≡
+  tr-expired ∷ proj₂ (wgt-seq S cs)
+wf-global-expired-answer S cs sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
