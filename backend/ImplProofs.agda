@@ -4380,3 +4380,164 @@ wf-unlike-update S cs sid pid u vis h hcr
 ... | just (u' , vis') | refl
   with t-can-read? S u pid | hcr
 ... | true | refl = refl
+
+--------------------------------------------------------------------------------
+-- 14. The follow flow over the wire: follow-user, unfollow-user
+--
+-- `tests/follow_flow.rs` drives the two follow endpoints over the local
+-- Rocket client against a database *file*, and checks every answer and the
+-- whole stored world against a model of the spec's `Step` constructors.  The
+-- wire half of that pipeline is settled in section 10: the two-line bodies of
+-- `follow-user` and `unfollow-user` decode to `follow` and `unfollow`
+-- (`wd-follow`, `wd-unfollow`, over the section 9 token+text decoder
+-- `rt-tok-text`, the username CR/LF-free).  This section states what the
+-- *flow* adds on top of the single-step equations of section 8.6 — `t-follow`
+-- (`follow-user`), `t-follow-deviation` (the unregistered-followee deviation:
+-- the schema's foreign keys, while the spec's `follow-user` has no existence
+-- premise), `t-unfollow` (`unfollow-user`) and `t-access-inert`
+-- (`failed-access`) — in the shape the properties drive it:
+--
+--   * a follow or an unfollow that answers `denied` or `expired` — an
+--     unregistered followee, a session that is not valid — leaves the world
+--     untouched (`wf-follow-unregistered-inert`, `wf-follow-expired-inert`,
+--     `wf-unfollow-expired-inert`), which is the properties' "the stored world
+--     equals the modelled one after every step" check on the `failed-*` and
+--     `failed-access` constructors, observed over a sequence.  The
+--     unregistered case is the §12 `wf-follow-denied-inert` fact restated
+--     over this flow's sequence: the follow flow's steps add `logout` and
+--     `unfollow` to the tweet flow's, so the same `accs-lookup` decision
+--     drives the same inertness on `wff-seq`;
+--   * the post-state of the two successful mutations, over the sequence:
+--     `follow` adds the edge to `ts-fols` and changes nothing else
+--     (`wf-follow-success`); `unfollow` removes it and changes nothing else
+--     (`wf-unfollow-success`).  Those are the post-state equations of
+--     `follow-user` and `unfollow-user` composed with the rest of the flow,
+--     and the properties read the same equations off the stored rows.
+--   * the edge set is set-like: `follow`'s write is `t-add-fol` (an existing
+--     edge stays one edge) and `unfollow`'s is `t-remove-fol` (an absent edge
+--     stays absent), so a repeated follow stores nothing new and an unfollow
+--     of a name the user does not follow stores nothing.  The storage half of
+--     that is the `follows` primary key `(follower, followee)` collapsing a
+--     repeat — section 5's (`prop_duplicate_inserts_are_deduplicated`,
+--     `uniq-dedup-on`) — and the no-registration-premise half of `unfollow`
+--     is `t-unfollow` itself: the `DELETE` has no foreign key to violate, so
+--     an unfollow of an unregistered name is `Success` and stores nothing.
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 14.1 The flow as a sequence
+
+-- The seven steps of the follow flow: the setup endpoints of the auth and
+-- tweet flows (sections 11, 12), `logout` (section 11), and the two follow
+-- endpoints under test.  The session ids and post ids are variables, so the
+-- lemmas below drive the stuck decisions the dispatcher makes on them.
+data WFFollow : Set where
+  wff-signup   : String → String → WFFollow
+  wff-login    : String → String → WFFollow
+  wff-logout   : Nat → WFFollow
+  wff-follow   : Nat → String → WFFollow
+  wff-unfollow : Nat → String → WFFollow
+  wff-publish  : Nat → String → WFFollow
+  wff-get      : Maybe Nat → Nat → WFFollow
+
+-- The command each step is: the `from-input` image of the endpoint's action
+-- (`wd-follow`, `wd-unfollow` decode the follow bodies to exactly these; the
+-- setup endpoints are sections 11 and 12's commands).
+wff-command : WFFollow → TCommand
+wff-command (wff-signup u pw)        = tc-register u pw
+wff-command (wff-login u pw)         = tc-auth u pw
+wff-command (wff-logout sid)         = tc-revoke sid
+wff-command (wff-follow sid f)       = tc-follow sid f
+wff-command (wff-unfollow sid f)     = tc-unfollow sid f
+wff-command (wff-publish sid txt)    = tc-publish sid txt nothing
+wff-command (wff-get msid pid)       = tc-read-post msid pid
+
+-- The flow as a sequence: the store it leaves, and the answers it gave.
+wff-seq : TStore → List WFFollow → TStore × List TResult
+wff-seq S []         = (S , [])
+wff-seq S (a ∷ cs) with t-step S (wff-command a)
+... | (S′ , r) with wff-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 14.2 A denied or expired step leaves the world untouched
+--
+-- The `failed-access` constructor and the unregistered-followee deviation
+-- state `Step before cmd before result` — the same world on both sides.
+-- Stated over the sequence, the store the rest of the flow starts from is the
+-- one the failed step saw.
+
+-- Following an unregistered name is `Denied` (the schema's foreign keys; the
+-- spec's `follow-user` has no existence premise — a documented deviation,
+-- mirroring `src/step.rs`), and it leaves the world untouched.  This is the
+-- §12 `wf-follow-denied-inert` fact over this flow's sequence.
+wf-follow-unregistered-inert :
+  ∀ S cs sid followee u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  accs-lookup (ts-accs S) followee ≡ nothing →
+  proj₁ (wff-seq S (wff-follow sid followee ∷ cs)) ≡ proj₁ (wff-seq S cs)
+wf-follow-unregistered-inert S cs sid followee u dv h hacc
+  with t-valid? S sid | h
+... | just (u' , dv') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | nothing | refl = refl
+
+-- `failed-access`: an invalid session answers `expired` for both endpoints
+-- and leaves the world untouched (`t-access-inert`).
+wf-follow-expired-inert :
+  ∀ S cs sid followee →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wff-seq S (wff-follow sid followee ∷ cs)) ≡ proj₁ (wff-seq S cs)
+wf-follow-expired-inert S cs sid followee h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+wf-unfollow-expired-inert :
+  ∀ S cs sid followee →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wff-seq S (wff-unfollow sid followee ∷ cs)) ≡ proj₁ (wff-seq S cs)
+wf-unfollow-expired-inert S cs sid followee h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+-- 14.3 The post-state of a successful follow / unfollow, over the sequence
+--
+-- Each lemma below says that the store the flow leaves after the mutation is
+-- the one the corresponding `Step` constructor prescribes — the post-state
+-- equation of section 8.6 (`t-follow`, `t-unfollow`) — carried through the
+-- rest of the sequence.  The properties check the same equations on the
+-- stored rows: after a follow the edge set is the one the model says and no
+-- other part of the world moved; after an unfollow the same, with the edge
+-- taken out.
+
+-- The edge joins the follow set, and no other part of the world moves:
+-- `follow-user`'s four "everything else unchanged" clauses, over the
+-- sequence.
+wf-follow-success :
+  ∀ S cs sid followee u vis c →
+  t-valid? S sid ≡ just (u , vis) →
+  accs-lookup (ts-accs S) followee ≡ just c →
+  proj₁ (wff-seq S (wff-follow sid followee ∷ cs)) ≡
+  proj₁ (wff-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-add-fol (ts-fols S) u followee)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wf-follow-success S cs sid followee u vis c h hacc
+  with t-valid? S sid | h
+... | just (u' , vis') | refl
+  with accs-lookup (ts-accs S) followee | hacc
+... | just c' | refl = refl
+
+-- The edge leaves the follow set (if it was there), and no other part of the
+-- world moves: `unfollow-user`'s four "everything else unchanged" clauses.
+wf-unfollow-success :
+  ∀ S cs sid followee u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₁ (wff-seq S (wff-unfollow sid followee ∷ cs)) ≡
+  proj₁ (wff-seq (tstore (ts-accs S) (ts-posts S) (ts-sess S)
+                         (t-remove-fol (ts-fols S) u followee)
+                         (ts-tls S) (ts-npid S) (ts-nsid S))
+                 cs)
+wf-unfollow-success S cs sid followee u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
