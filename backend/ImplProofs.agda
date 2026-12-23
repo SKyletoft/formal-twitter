@@ -4818,3 +4818,53 @@ wf-personal-expired-answer :
 wf-personal-expired-answer S cs sid n h
   with t-valid? S sid | h
 ... | nothing | refl = refl
+
+--------------------------------------------------------------------------------
+-- 17. The session-token flow over the wire: invalid and revoked sessions
+--
+-- `tests/session_token_flow.rs` drives the eleven endpoints whose
+-- `extract-sid` is `just sid` (`Twitter.agda:193-205`) over the local Rocket
+-- client against a database *file*, with a session id that was never issued
+-- or was revoked by a real `logout`, and checks that every answer is the
+-- spec's `failed-access` (`Twitter.agda:464`) — `to-output expired =
+-- outdated-login-token` (`Interface.agda:240,338`), the 401
+-- `{"error": "session_expired"}` body — with the stored world untouched, so
+-- a failed request consumes nothing, not even an id.  The wire half of that
+-- pipeline is settled in section 10 (`wd-*`), the unused-id half in
+-- section 8.6 (`t-access-inert`, applied to the stored fixture state), and
+-- the malformed-token half in section 9 (`decode-rejects-non-digit`,
+-- `decode≤-overflow`, the field-count lemmas); `to-request` only emits
+-- canonical bodies, so the malformed cases guard requests no spec client
+-- produces.  This section states what the *flow* adds on top: the revoked
+-- half as a single sequence-level claim.
+--
+-- Sections 11.4 and 12–16 state the post-logout `expired` answer per command
+-- family (`wf-read-after-logout` for the read, `wf-revoke-twice` for the
+-- second logout, the `wf-*-expired-inert` lemmas for the single step).  The
+-- flow probes *every* authenticated endpoint with the revoked id, so the
+-- claim below composes `wf-logout-invalidates` with `t-access-inert` once,
+-- for an arbitrary command carrying the revoked id: it subsumes both lemmas
+-- above and is the proof the file's property runs.
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 17.1 Any authenticated command on the revoked id is `failed-access`
+
+wst-after-logout-inert :
+  ∀ S rest sid u vis cmd →
+  ts-sess S ≡ (sid , u , false) ∷ rest →
+  (sid ≟ₙ sid) ≡ yes refl →
+  t-valid? S sid ≡ just (u , vis) →
+  t-extract-sid cmd ≡ just sid →
+  t-step (proj₁ (t-step S (tc-revoke sid))) cmd ≡
+  (proj₁ (t-step S (tc-revoke sid)) , tr-expired)
+wst-after-logout-inert S rest sid u vis cmd hsess hsid hvalid hextract =
+  trans (cong (λ s → t-step (proj₁ s) cmd)
+              (wf-logout-post S rest sid u vis hsess hsid hvalid))
+        (trans (t-access-inert (wf-revoked-store S sid u rest)
+                               cmd sid hextract
+                               (wf-logout-invalidates S sid u rest hsid))
+               (cong (λ s → (s , tr-expired))
+                     (sym (cong proj₁
+                       (wf-logout-post S rest sid u vis hsess hsid hvalid)))))
