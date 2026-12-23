@@ -438,6 +438,106 @@ fn numeric_endpoints_match_the_spec() {
 }
 
 #[test]
+fn from_input_matches_the_spec() {
+	// One concrete value per `from-input` equation (`Interface.agda:346`):
+	// the 13 `Action` constructors, with `get-tweet`/`global-timeline` in
+	// both their `just` and `nothing` token shapes (the spec's two
+	// equations each). Proofs: `fi-post-tweet`, `fi-post-reply`,
+	// `fi-delete-tweet`, `fi-like`, `fi-unlike`, `fi-follow`, `fi-unfollow`,
+	// `fi-get-tweet`, `fi-global-timeline`, `fi-private-timeline`, `fi-login`,
+	// `fi-logout`, `fi-signup` in ImplProofs.agda section 9.4.
+	let cases: Vec<(Action, Command)> = vec![
+		(
+			Action::PostTweet(LoginToken(7), "hi".to_string()),
+			Command::Publish {
+				sid: 7,
+				text: "hi".to_string(),
+				parent: None,
+			},
+		),
+		(
+			Action::PostReply(LoginToken(7), "re".to_string(), TweetId(3)),
+			Command::Publish {
+				sid: 7,
+				text: "re".to_string(),
+				parent: Some(3),
+			},
+		),
+		(
+			Action::DeleteTweet(LoginToken(7), TweetId(3)),
+			Command::Delete { sid: 7, pid: 3 },
+		),
+		(
+			Action::Like(LoginToken(7), TweetId(3)),
+			Command::Like { sid: 7, pid: 3 },
+		),
+		(
+			Action::Unlike(LoginToken(7), TweetId(3)),
+			Command::Unlike { sid: 7, pid: 3 },
+		),
+		(
+			Action::Follow(LoginToken(7), "bob".to_string()),
+			Command::Follow {
+				sid: 7,
+				followee: "bob".to_string(),
+			},
+		),
+		(
+			Action::Unfollow(LoginToken(7), "bob".to_string()),
+			Command::Unfollow {
+				sid: 7,
+				followee: "bob".to_string(),
+			},
+		),
+		(
+			Action::GetTweet(Some(LoginToken(7)), TweetId(3)),
+			Command::ReadPost {
+				sid: Some(7),
+				pid: 3,
+			},
+		),
+		(
+			Action::GetTweet(None, TweetId(3)),
+			Command::ReadPost { sid: None, pid: 3 },
+		),
+		(
+			Action::GlobalTimeline(Some(LoginToken(7)), 2),
+			Command::ReadGlobalTimeline { sid: Some(7), n: 2 },
+		),
+		(
+			Action::GlobalTimeline(None, 2),
+			Command::ReadGlobalTimeline { sid: None, n: 2 },
+		),
+		(
+			Action::PrivateTimeline(LoginToken(7), 2),
+			Command::ReadPersonalTimeline { sid: 7, n: 2 },
+		),
+		(
+			Action::Login("alice".to_string(), "pw".to_string()),
+			Command::Authenticate {
+				username: "alice".to_string(),
+				password: "pw".to_string(),
+			},
+		),
+		(
+			Action::Logout(LoginToken(7)),
+			Command::RevokeToken { sid: 7 },
+		),
+		(
+			Action::Signup("alice".to_string(), "pw".to_string()),
+			Command::Register {
+				username: "alice".to_string(),
+				password: "pw".to_string(),
+			},
+		),
+	];
+	assert_eq!(cases.len(), 15);
+	for (a, expected) in cases {
+		assert_eq!(Command::from(a), expected);
+	}
+}
+
+#[test]
 fn content_length_is_the_octet_length() {
 	// The Content-Length header is the UTF-8 byte length of the body, not
 	// its character count (the spec's `octet-strlen`).

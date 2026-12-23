@@ -3111,8 +3111,3 @@ fi-logout _         = refl
 
 fi-signup           : ∀ user pass → t-from-input (ta-signup user pass) ≡ tc-register user pass
 fi-signup _ _       = refl
-
--- The table is a function, so equal actions get equal commands: the mapping
--- cannot split one action between two commands.
-fi-cong : ∀ a b → a ≡ b → t-from-input a ≡ t-from-input b
-fi-cong _ _ refl = refl
