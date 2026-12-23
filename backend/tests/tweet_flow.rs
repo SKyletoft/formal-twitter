@@ -51,6 +51,15 @@
 //! contracts of the reentrancy the loop requires (`boot-dbⁿ-idem`,
 //! `boot-preserves-data` in section 1), not spec `∀`s.
 //!
+//! A post id the store does not carry is missing for *every* id at once before
+//! the first `post-tweet` (`wf-post-at-no-post`, section 12.6), and some ids
+//! are unreachable for the backend: `0` is below the `AUTOINCREMENT` floor,
+//! `2147483647` is the top of the `i32` narrowing of the spec's `Nat`
+//! (`request.rs:27-29`), and anything above the counter is unreachable
+//! (`CreateNew`). A read of one denies, logged in and anonymous, and stores
+//! nothing (section 12.2's `wf-read-anon-inert`, `wf-read-auth-inert`, over
+//! the missing-post premise `wf-post-at-no-post` of section 12.6).
+//!
 //! # The pre-state fixture
 //!
 //! `register` always stores `everyone` (`create-account`), so a
@@ -876,6 +885,14 @@ const PASSWORDS: [&str; 3] = ["pw0", "pw1", ""];
 /// remainder logic of the post-tweet and post-reply bodies is exercised.
 const TEXTS: [&str; 4] = ["hello", "world", "a\r\nb", ""];
 
+/// The post ids the store can never hold: `0` is below the `AUTOINCREMENT`
+/// floor (ids count from one), `2147483647` is the top of the backend's `i32`
+/// narrowing of the spec's `Nat` (`request.rs:27-29`), and the rest are above
+/// any counter the flow reaches. Proof: `wf-post-at-no-post` (ImplProofs.agda
+/// section 12.6) — no post row exists under any of them, so `post-at` answers
+/// `nothing` and every read of one is `cant-read-post-*`.
+const NEVER_ISSUED_PIDS: [i32; 4] = [0, 1, 999, i32::MAX];
+
 /// A session id the flow has issued, or one it has not (an out-of-range
 /// index resolves to an unused id, the `failed-access` on `unused`).
 fn sid_of(index: i32, sids: &[i32]) -> i32 {
@@ -1505,6 +1522,10 @@ async fn get_tweet_returns_the_fields_and_the_failures() {
 	// `t-read-post-anonymous-denied`, `wf-read-auth-inert`,
 	// `wf-read-anon-inert`.
 	flow.delete_post(1).await;
+	// Every answer below is a failure, and a read never writes: the store
+	// taken after the fixture is the one the flow must still hold. Proof:
+	// `wf-read-auth-inert`, `wf-read-anon-inert` (section 12).
+	let before = flow.state();
 	let (status, json) = flow.get_tweet(Some(alice), 1).await;
 	assert_eq!((status, json), denied(), "deleted read");
 	let (status, json) = flow.get_tweet(None, 1).await;
@@ -1523,6 +1544,86 @@ async fn get_tweet_returns_the_fields_and_the_failures() {
 	// `wf-read-auth-inert`.
 	let (status, json) = flow.get_tweet(Some(alice + 500), 1).await;
 	assert_eq!((status, json), expired(), "expired read");
+
+	// None of the failed reads stored anything: no tombstone, like row,
+	// session or account moved. Proof: `wf-read-auth-inert`,
+	// `wf-read-anon-inert`.
+	assert_eq!(flow.state(), before);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
+async fn a_post_id_the_store_never_issued_is_denied() {
+	let flow = Flow::new("get-tweet-never-issued").await;
+	flow.signup("alice", "pw").await;
+	let (_status, json) = flow.login("alice", "pw").await;
+	let alice = issued_sid(&json);
+
+	// The store holds accounts and sessions and no post: `AUTOINCREMENT`
+	// counts from one, so id `0` is below the floor, id `1` is the first id
+	// the counter will hand out, and `999` and `2147483647` (the top of the
+	// backend's `i32` narrowing of the spec's `Nat`) are above it. None of
+	// them names a stored post, so `post-at` answers `nothing` for every one
+	// of them and both `get-tweet` bodies deny. Proof:
+	// `wf-post-at-no-post` (section 12.6), `t-read-post-failed-missing`; the
+	// inertness is section 12.2's `wf-read-anon-inert`, `wf-read-auth-inert`.
+	let before = flow.state();
+	assert!(before.posts.is_empty());
+	for pid in NEVER_ISSUED_PIDS {
+		let (status, json) = flow.get_tweet(Some(alice), pid).await;
+		assert_eq!((status, json), denied(), "read of never-issued {pid}");
+		let (status, json) = flow.get_tweet(None, pid).await;
+		assert_eq!(
+			(status, json),
+			denied(),
+			"anonymous read of never-issued {pid}"
+		);
+	}
+
+	// An invalid session denies before the id is looked at, and an id the
+	// store never issued does not change that. Proof: `t-access-inert`,
+	// `wf-read-auth-inert`.
+	let (status, json) = flow.get_tweet(Some(alice + 500), 0).await;
+	assert_eq!((status, json), expired(), "expired read of never-issued 0");
+
+	// The reads stored nothing: the world is exactly the one taken before
+	// them. Proof: `wf-read-anon-inert`, `wf-read-auth-inert` (section 12.2).
+	assert_eq!(flow.state(), before);
+
+	// The first publish takes id `1` — the id that was denied above — and
+	// only that id becomes readable; the others stay denied. Proof:
+	// `t-publish-post`, `wf-publish-issues-unused`, `wf-read-after-publish`,
+	// and §12.6 again for the ids the publish does not issue.
+	let (status, json) = flow.post_tweet(alice, "hello").await;
+	assert_eq!(
+		(status, json),
+		(Status::Ok, Some(serde_json::json!({ "tweet_id": "1" }))),
+		"post"
+	);
+	let (status, json) = flow.get_tweet(None, 1).await;
+	assert_eq!(
+		(status, json),
+		(
+			Status::Ok,
+			Some(serde_json::json!({
+				"username": "alice",
+				"text": "hello",
+				"likes": 0,
+				"replies": [],
+			})),
+		),
+		"read of the first post"
+	);
+	for pid in NEVER_ISSUED_PIDS.iter().filter(|pid| **pid != 1) {
+		let (status, json) = flow.get_tweet(None, *pid).await;
+		assert_eq!(
+			(status, json),
+			denied(),
+			"anonymous read of never-issued {pid}"
+		);
+		let (status, json) = flow.get_tweet(Some(alice), *pid).await;
+		assert_eq!((status, json), denied(), "read of never-issued {pid}");
+	}
 	flow.shutdown().await;
 }
 

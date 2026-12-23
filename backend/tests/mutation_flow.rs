@@ -55,6 +55,28 @@
 //! contracts of the reentrancy the loop requires (`boot-dbⁿ-idem`,
 //! `boot-preserves-data` in section 1), not spec `∀`s.
 //!
+//! # Missing and never-issued post ids
+//!
+//! A post id the store does not carry is missing for *every* id at once
+//! before the first `post-tweet` (`wf-post-at-no-post`, section 12.6), and the
+//! backend can never issue some of them at all: `0` is below the
+//! `AUTOINCREMENT` floor, `2147483647` is the top of the `i32` narrowing of the
+//! spec's `Nat` (`request.rs:27-29`), and anything above the counter is
+//! unreachable (`CreateNew`). All four endpoints deny such an id and write
+//! nothing (`wf-delete-no-post-inert`, `wf-like-no-post-inert`,
+//! `wf-unlike-no-post-inert` in section 13.4, and section 12.2's
+//! `wf-read-anon-inert`/`wf-read-auth-inert` for the reads), so the `likes`
+//! table cannot hold a row under an id no post carries. One id above the
+//! bound, `2147483648`, never reaches a step: the parse layer rejects it
+//! (`decode≤-overflow`, section 9.1).
+//!
+//! Two pre-conditions of those answers are pinned below rather than assumed:
+//! a **revoked** session — `logout` keeps the row and flips its flag —
+//! answers `expired` on a missing id, since `failed-access` is the first
+//! check (`t-access-inert`), and the `likes` table really does reject an
+//! orphan row, because `likes.post_id` is a foreign key the production
+//! `connect` enforces (`References-resolve`, section 2).
+//!
 //! # The pre-state fixture
 //!
 //! `register` always stores `everyone` (`create-account`), so a
@@ -358,17 +380,20 @@ api_route!(delete_tweet, "/api/delete-tweet");
 api_route!(like_tweet, "/api/like-tweet");
 api_route!(unlike_tweet, "/api/unlike-tweet");
 api_route!(get_tweet, "/api/get-tweet");
+api_route!(logout, "/api/logout");
 
 /// The endpoints the flow needs: the two auth endpoints to establish
-/// accounts and sessions, `follow-user` to make a followers-only post
-/// readable, the two post endpoints to build a world to mutate, `get-tweet`
-/// to read the mutations back, and the three mutation endpoints under test.
+/// accounts and sessions, `logout` to revoke one, `follow-user` to make a
+/// followers-only post readable, the two post endpoints to build a world to
+/// mutate, `get-tweet` to read the mutations back, and the three mutation
+/// endpoints under test.
 fn mutation_app() -> Rocket<Build> {
 	rocket::build().mount(
 		"/",
 		routes![
 			signup,
 			login,
+			logout,
 			follow_user,
 			post_tweet,
 			post_reply,
@@ -883,6 +908,11 @@ impl Flow {
 		self.call("unlike-tweet", &unlines_crlf(&lines)).await
 	}
 
+	async fn logout(&self, sid: i32) -> (Status, Option<Value>) {
+		let lines = vec![sid.to_string()];
+		self.call("logout", &unlines_crlf(&lines)).await
+	}
+
 	async fn get_tweet(&self, sid: Option<i32>, pid: i32) -> (Status, Option<Value>) {
 		let lines = match sid {
 			Some(sid) => vec![sid.to_string(), pid.to_string()],
@@ -911,6 +941,18 @@ impl Flow {
 			.into_iter()
 			.next()
 			.map(|row| row.seq)
+	}
+
+	/// Try to store a like row directly, the way a pre-state fixture would:
+	/// the production `connect` enforces foreign keys on every connection
+	/// (`src/db.rs:30`), so a row under a post id the store does not carry is
+	/// rejected. Proof: `References-resolve` (ImplProofs.agda section 2).
+	fn seed_like(&self, pid: i32, username: &str) -> QueryResult<usize> {
+		let mut reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+		sql_query("INSERT INTO likes (post_id, username) VALUES (?, ?)")
+			.bind::<Integer, _>(pid)
+			.bind::<Text, _>(username)
+			.execute(&mut *reader)
 	}
 
 	/// Shut the instance down, which closes its connection.
@@ -967,21 +1009,41 @@ fn sid_of(index: i32, sids: &[i32]) -> i32 {
 	}
 }
 
-/// A post id the flow has issued, or one it has not (an out-of-range index
-/// resolves to an unused id: a delete of it is `failed-delete-non-existant-post`,
-/// a like or unlike of it `failed-like-post`/`failed-unlike-post`).
+/// The post ids the flow has not issued, and the three a negative index of
+/// `Delete`, `Like`, `Unlike` and `Get` resolves to: `9999` is above any
+/// counter the flow reaches, `0` is below the `AUTOINCREMENT` floor (ids
+/// count from one), and `i32::MAX` is the top of the backend's `i32`
+/// narrowing of the spec's `Nat` (`request.rs:27-29`) — wire-legal
+/// (`decodeNat-render`) but never issued. Each is missing from the store, so
+/// a delete of one is `failed-delete-non-existant-post`, a like or unlike of
+/// one `failed-like-post`/`failed-unlike-post` and a read of one
+/// `cant-read-post-*`. Proof: `wf-post-at-no-post` (ImplProofs.agda
+/// section 12.6), and the flow-level inertness of §13.4.
+const UNUSED_PIDS: [i32; 3] = [9999, 0, i32::MAX];
+
+/// The post ids the unit tests below drive: the floor of the id space and the
+/// id the counter hands out first, `9999` above any counter the flow reaches,
+/// and `i32::MAX`, the top of the narrowing. Proof: `wf-post-at-no-post`.
+const NEVER_ISSUED_PIDS: [i32; 4] = [0, 1, 999, i32::MAX];
+
+/// A post id the flow has issued, or one it has not: a negative index picks
+/// one of [`UNUSED_PIDS`] (`-1` → `9999`, `-2` → `0`, `-3` → `i32::MAX`), an
+/// index past the ids issued so far picks the first of them.
 fn pid_of(index: i32, pids: &[i32]) -> i32 {
-	if index < 0 || index as usize >= pids.len() {
-		9999
+	if index < 0 {
+		UNUSED_PIDS[(-index - 1) as usize % UNUSED_PIDS.len()]
+	} else if index as usize >= pids.len() {
+		UNUSED_PIDS[0]
 	} else {
 		pids[index as usize]
 	}
 }
 
 /// One step of the flow, with its session and post ids as indices into the
-/// ids issued so far. A negative index means "not issued": for `Post` the
-/// parent is absent (a top-level post); any other out-of-range index
-/// resolves to the unused id `9999`.
+/// ids issued so far. A negative session index means "not issued"; for `Post`
+/// a negative parent index means the parent is absent (a top-level post), and
+/// for the four post commands a negative post index means a post id the flow
+/// never issued — one of [`UNUSED_PIDS`].
 #[derive(Clone, Debug)]
 enum Cmd {
 	Signup(usize, usize),
@@ -1049,11 +1111,23 @@ impl Cmd {
 
 impl Arbitrary for Cmd {
 	fn arbitrary(g: &mut Gen) -> Self {
-		// An index is either in `0..6` — naming an id the flow may have
-		// issued — or negative, which resolves to the unused id `9999`.
+		// A session or parent index is either in `0..6` — naming an id the
+		// flow may have issued — or `-1`, which means "not issued" (an
+		// invalid session, or no parent at all).
 		let idx = |g: &mut Gen| {
 			if bool::arbitrary(g) {
 				(i64::arbitrary(g).rem_euclid(6)) as i32 - 1
+			} else {
+				(usize::arbitrary(g) % 6) as i32
+			}
+		};
+		// A post index of a mutation or a read is either issued or negative,
+		// and every negative one names a different post id the flow never
+		// issued (`-1 .. -3` into `UNUSED_PIDS`), so the property drives the
+		// `AUTOINCREMENT` floor and the `i32` bound as well as `9999`.
+		let pid = |g: &mut Gen| {
+			if bool::arbitrary(g) {
+				(i64::arbitrary(g).rem_euclid(3)) as i32 - 3
 			} else {
 				(usize::arbitrary(g) % 6) as i32
 			}
@@ -1069,10 +1143,10 @@ impl Arbitrary for Cmd {
 			),
 			2 => Cmd::Follow(idx(g), usize::arbitrary(g) % USERS.len()),
 			3 => Cmd::Post(idx(g), usize::arbitrary(g) % TEXTS.len(), idx(g)),
-			4 => Cmd::Delete(idx(g), idx(g)),
-			5 => Cmd::Like(idx(g), idx(g)),
-			6 => Cmd::Unlike(idx(g), idx(g)),
-			_ => Cmd::Get(idx(g), idx(g)),
+			4 => Cmd::Delete(idx(g), pid(g)),
+			5 => Cmd::Like(idx(g), pid(g)),
+			6 => Cmd::Unlike(idx(g), pid(g)),
+			_ => Cmd::Get(idx(g), pid(g)),
 		}
 	}
 }
@@ -1660,6 +1734,403 @@ async fn malformed_bodies_are_rejected() {
 	assert!(state.posts.is_empty());
 	assert!(state.sessions.is_empty());
 	assert!(state.likes.is_empty());
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
+async fn a_post_id_the_store_never_issued_is_denied() {
+	let flow = Flow::new("mutation-never-issued").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+
+	// The store holds accounts and sessions and no post: `AUTOINCREMENT`
+	// counts from one, so `0` is below the floor, `1` is the id the counter
+	// hands out first, and `999` and `2147483647` (the top of the backend's
+	// `i32` narrowing of the spec's `Nat`) are above it. None of them names a
+	// stored post, so all four endpoints deny — `failed-delete-non-existant-post`,
+	// `failed-like-post`, `failed-unlike-post`, `cant-read-post-public` — and
+	// the world is exactly the one taken before them. Proof:
+	// `wf-post-at-no-post`, `wf-delete-no-post-inert`,
+	// `wf-like-no-post-inert`, `wf-unlike-no-post-inert` (ImplProofs.agda
+	// sections 12.6 and 13.4), and for the reads `t-read-post-failed-missing`
+	// with section 12.2's `wf-read-anon-inert`, `wf-read-auth-inert`.
+	let before = flow.state();
+	assert!(before.posts.is_empty());
+	for pid in NEVER_ISSUED_PIDS {
+		let (status, json) = flow.delete_tweet(alice, pid).await;
+		assert_eq!((status, json), denied(), "delete of never-issued {pid}");
+		let (status, json) = flow.like_tweet(alice, pid).await;
+		assert_eq!((status, json), denied(), "like of never-issued {pid}");
+		let (status, json) = flow.unlike_tweet(alice, pid).await;
+		assert_eq!((status, json), denied(), "unlike of never-issued {pid}");
+		let (status, json) = flow.get_tweet(Some(alice), pid).await;
+		assert_eq!((status, json), denied(), "read of never-issued {pid}");
+		let (status, json) = flow.get_tweet(None, pid).await;
+		assert_eq!(
+			(status, json),
+			denied(),
+			"anonymous read of never-issued {pid}"
+		);
+	}
+
+	// An invalid session answers `expired` before the id is looked at, on a
+	// missing post as on any other. Proof: `t-access-inert`,
+	// `wf-delete-expired-inert`, `wf-like-expired-inert`,
+	// `wf-unlike-expired-inert`, `wf-read-auth-inert`.
+	let stale = alice + 500;
+	for pid in NEVER_ISSUED_PIDS {
+		let (status, json) = flow.delete_tweet(stale, pid).await;
+		assert_eq!(
+			(status, json),
+			expired(),
+			"expired delete of never-issued {pid}"
+		);
+		let (status, json) = flow.like_tweet(stale, pid).await;
+		assert_eq!(
+			(status, json),
+			expired(),
+			"expired like of never-issued {pid}"
+		);
+		let (status, json) = flow.unlike_tweet(stale, pid).await;
+		assert_eq!(
+			(status, json),
+			expired(),
+			"expired unlike of never-issued {pid}"
+		);
+		let (status, json) = flow.get_tweet(Some(stale), pid).await;
+		assert_eq!(
+			(status, json),
+			expired(),
+			"expired read of never-issued {pid}"
+		);
+	}
+
+	// No denied step wrote anything: not a post, a like row, a session or an
+	// account. In particular the `likes` table cannot hold a row under an id
+	// no post carries — the foreign key on `likes.post_id` would reject one,
+	// and no failed constructor inserts. Proof: the `wf-*-inert` lemmas above,
+	// and the schema's references (§2, `References-resolve`).
+	assert_eq!(flow.state(), before);
+	assert!(flow.state().likes.is_empty());
+
+	// The first publish takes id `1` — the id denied above — and only that id
+	// becomes mutable; the rest stay missing. Proof: `t-publish-post`,
+	// `wf-publish-issues-unused`, and §13.4 again for the ids it does not
+	// issue.
+	let (status, json) = flow.post_tweet(alice, "hello").await;
+	assert_eq!(
+		(status, json),
+		(Status::Ok, Some(serde_json::json!({ "tweet_id": "1" }))),
+		"post"
+	);
+	let (status, json) = flow.get_tweet(None, 1).await;
+	assert_eq!(
+		(status, json),
+		(
+			Status::Ok,
+			Some(serde_json::json!({
+				"username": "alice",
+				"text": "hello",
+				"likes": 0,
+				"replies": [],
+			})),
+		),
+		"read of the first post"
+	);
+	for pid in NEVER_ISSUED_PIDS.iter().filter(|pid| **pid != 1) {
+		let (status, json) = flow.delete_tweet(alice, *pid).await;
+		assert_eq!((status, json), denied(), "delete of never-issued {pid}");
+		let (status, json) = flow.like_tweet(alice, *pid).await;
+		assert_eq!((status, json), denied(), "like of never-issued {pid}");
+		let (status, json) = flow.unlike_tweet(alice, *pid).await;
+		assert_eq!((status, json), denied(), "unlike of never-issued {pid}");
+		let (status, json) = flow.get_tweet(Some(alice), *pid).await;
+		assert_eq!((status, json), denied(), "read of never-issued {pid}");
+	}
+	assert_eq!(flow.state().posts.len(), 1);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
+async fn the_missing_id_answers_survive_a_restart() {
+	let flow = Flow::new("mutation-missing-restart").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+	let (_status, json) = flow.post_tweet(alice, "hello").await;
+	let pid = issued_pid(&json);
+
+	// A missing id denies on all four endpoints, and the answers are the
+	// ones the file holds, not the ones the connection cached. Proof: §13.4.
+	let before = flow.state();
+	let (status, json) = flow.delete_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "missing delete");
+	let (status, json) = flow.like_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "missing like");
+	let (status, json) = flow.unlike_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "missing unlike");
+	let (status, json) = flow.get_tweet(Some(alice), 999).await;
+	assert_eq!((status, json), denied(), "missing read");
+	let (status, json) = flow.get_tweet(None, 999).await;
+	assert_eq!((status, json), denied(), "missing anonymous read");
+	assert_eq!(flow.state(), before);
+
+	// The instance is shut down — which closes its connection — and the same
+	// file is served again. The negative answers are a fact about the stored
+	// world, so the reopened instance gives them again: the missing id still
+	// denies for the session that was open before the restart (the sessions
+	// table outlived it) and still answers `expired` for one that was not.
+	// Proof: the reentrancy contracts of section 1 (`boot-dbⁿ-idem`,
+	// `boot-preserves-data`) plus §13.4 for the answers.
+	let flow = flow.restart().await;
+	assert_eq!(flow.state(), before);
+	assert_eq!(flow.state().posts[&pid].status, 0);
+	let (status, json) = flow.delete_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "missing delete after restart");
+	let (status, json) = flow.like_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "missing like after restart");
+	let (status, json) = flow.unlike_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "missing unlike after restart");
+	let (status, json) = flow.get_tweet(Some(alice), 999).await;
+	assert_eq!((status, json), denied(), "missing read after restart");
+	let (status, json) = flow.get_tweet(None, 999).await;
+	assert_eq!(
+		(status, json),
+		denied(),
+		"missing anonymous read after restart"
+	);
+	let (status, json) = flow.delete_tweet(alice + 500, 999).await;
+	assert_eq!((status, json), expired(), "expired delete after restart");
+	let (status, json) = flow.get_tweet(Some(alice + 500), 999).await;
+	assert_eq!((status, json), expired(), "expired read after restart");
+	// And the post the flow published before the restart is still mutable.
+	// Proof: `t-delete`, `wf-delete-tombstone`.
+	let (status, json) = flow.delete_tweet(alice, pid).await;
+	assert_eq!((status, json), ok(), "delete after restart");
+	assert_eq!(flow.state().posts[&pid].status, 1);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
+async fn the_i32_id_bound_is_a_parse_decision() {
+	let flow = Flow::new("mutation-id-bound").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+	let before = flow.state();
+
+	// `2147483647` is `i32::MAX`, the top of the backend's narrowing of the
+	// spec's `Nat` (`request.rs:27-29`): a canonical decimal within the bound,
+	// so the body parses (`decodeNat-render`, section 9.1) and the *step*
+	// answers `denied`, because the id was never issued. Proof: `rt-num2`,
+	// `wd-delete-tweet`, `wd-like`, `wd-unlike`, `wd-get-tweet-anon`,
+	// `wf-post-at-no-post`.
+	let bound = "2147483647".to_string();
+	let token = alice.to_string();
+	for route in ["delete-tweet", "like-tweet", "unlike-tweet"] {
+		let body = unlines_crlf(&[token.clone(), bound.clone()]);
+		let (status, json) = flow.call(route, &body).await;
+		assert_eq!((status, json), denied(), "{route}: the id bound");
+	}
+	let body = unlines_crlf(std::slice::from_ref(&bound));
+	let (status, json) = flow.call("get-tweet", &body).await;
+	assert_eq!((status, json), denied(), "get-tweet: the id bound");
+	let body = unlines_crlf(&[token.clone(), bound]);
+	let (status, json) = flow.call("get-tweet", &body).await;
+	assert_eq!(
+		(status, json),
+		denied(),
+		"get-tweet: the id bound, logged in"
+	);
+
+	// `2147483648` is `2^31`, the bound itself: the parse layer rejects it as
+	// `BadNumber` before any step runs, so it never reaches the store. That is
+	// the documented narrowing, not a spec constructor. Proof:
+	// `decode≤-overflow` (section 9.1, `BOUND = 2147483648`), mapped by
+	// `server.rs` to 400.
+	let over = "2147483648".to_string();
+	let mut bodies = vec![("get-tweet", unlines_crlf(std::slice::from_ref(&over)))];
+	for route in ["delete-tweet", "like-tweet", "unlike-tweet"] {
+		bodies.push((route, unlines_crlf(&[alice.to_string(), over.clone()])));
+	}
+	for (route, body) in bodies {
+		let (status, json) = flow.call(route, &body).await;
+		assert_eq!(status, Status::BadRequest, "{route}: over the bound");
+		assert_eq!(
+			json.expect("an error body")["error"],
+			serde_json::json!("BadNumber"),
+			"{route}: over the bound"
+		);
+	}
+
+	// None of it stored anything: the bound is decided on the wire, and a
+	// denied step writes nothing. Proof: the `wf-*-inert` lemmas of §13.2.
+	assert_eq!(flow.state(), before);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
+async fn a_missing_id_answers_expired_behind_a_revoked_session() {
+	let flow = Flow::new("mutation-revoked-missing").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+	let bob = login_with(&flow, "bob", "pw").await;
+	let (_status, json) = flow.post_tweet(alice, "hello").await;
+	let pid = issued_pid(&json);
+	let (status, json) = flow.like_tweet(bob, pid).await;
+	assert_eq!((status, json), ok(), "like");
+
+	// The world is not empty: one live post, one like row on it, two
+	// sessions. The ids below are the ones the counter did not hand out
+	// (`AUTOINCREMENT` counts from one, so `0` is under the floor and `999`
+	// and `i32::MAX` are above it). Proof: `wf-post-at-no-post`.
+	let missing = [0, 999, i32::MAX];
+
+	// The wire `logout` revokes alice's session: the row is kept and its
+	// flag flipped, so the id stays used but is no longer valid. Proof:
+	// `t-logout`, `wf-logout-post`, `wf-logout-invalidates`.
+	let (status, json) = flow.logout(alice).await;
+	assert_eq!((status, json), ok(), "logout");
+	let before = flow.state();
+	assert_eq!(
+		before.sessions.get(&alice),
+		Some(&("alice".to_string(), true)),
+		"the revoked row is kept"
+	);
+	assert_eq!(
+		before.likes.get(&pid).cloned(),
+		Some(BTreeSet::from(["bob".to_string()]))
+	);
+
+	// `failed-access` is the first check of every authenticated command, so
+	// it answers before the post id is looked at: a revoked session denies
+	// a missing id exactly as it denies a stored one, and it is `expired`,
+	// not `denied`. Proof: `t-access-inert` with `wf-delete-expired-inert`,
+	// `wf-like-expired-inert`, `wf-unlike-expired-inert`,
+	// `wf-read-auth-inert` (sections 13.2, 13.4 and 12.2).
+	for probe in &missing {
+		let (status, json) = flow.delete_tweet(alice, *probe).await;
+		assert_eq!((status, json), expired(), "expired delete of {probe}");
+		let (status, json) = flow.like_tweet(alice, *probe).await;
+		assert_eq!((status, json), expired(), "expired like of {probe}");
+		let (status, json) = flow.unlike_tweet(alice, *probe).await;
+		assert_eq!((status, json), expired(), "expired unlike of {probe}");
+		let (status, json) = flow.get_tweet(Some(alice), *probe).await;
+		assert_eq!((status, json), expired(), "expired read of {probe}");
+	}
+
+	// The anonymous read carries no session to check, so the missing id is
+	// what answers: `denied`, on a post that does not exist and on every one
+	// of the ids above. Proof: `t-read-post-failed-missing`,
+	// `wf-read-anon-inert`.
+	for probe in &missing {
+		let (status, json) = flow.get_tweet(None, *probe).await;
+		assert_eq!((status, json), denied(), "anonymous read of {probe}");
+	}
+
+	// None of it moved the world: the revoked row is still revoked, the live
+	// post is still live and still carries bob's like. Proof: `t-access-inert`,
+	// `wf-read-anon-inert`, `wf-read-auth-inert`.
+	assert_eq!(flow.state(), before);
+
+	// The revocation lives in the file, not in the connection: the reopened
+	// instance gives the same answers for the same ids, and the session the
+	// revoked one leaves is not reused — a fresh login takes the next id and
+	// denies the missing ones like any other session. Proof:
+	// `boot-preserves-data` (section 1) with `wf-logout-invalidates`, and
+	// `wf-login-next-unused` under the fresh-id invariant.
+	let flow = flow.restart().await;
+	assert_eq!(flow.state(), before);
+	for probe in &missing {
+		let (status, json) = flow.delete_tweet(alice, *probe).await;
+		assert_eq!((status, json), expired(), "expired delete of {probe}");
+		let (status, json) = flow.get_tweet(Some(alice), *probe).await;
+		assert_eq!(
+			(status, json),
+			expired(),
+			"expired read of {probe} after restart"
+		);
+	}
+	let (status, json) = flow.login("alice", "pw").await;
+	assert_eq!(status, Status::Ok, "fresh login");
+	let fresh = issued_sid(&json);
+	assert_ne!(fresh, alice, "the revoked id is not reused");
+	for probe in &missing {
+		let (status, json) = flow.delete_tweet(fresh, *probe).await;
+		assert_eq!((status, json), denied(), "delete of {probe}");
+		let (status, json) = flow.like_tweet(fresh, *probe).await;
+		assert_eq!((status, json), denied(), "like of {probe}");
+		let (status, json) = flow.unlike_tweet(fresh, *probe).await;
+		assert_eq!((status, json), denied(), "unlike of {probe}");
+		let (status, json) = flow.get_tweet(Some(fresh), *probe).await;
+		assert_eq!((status, json), denied(), "read of {probe}");
+	}
+	assert_eq!(flow.state().posts.len(), 1);
+	flow.shutdown().await;
+}
+
+#[rocket::async_test]
+async fn a_like_row_cannot_be_stored_under_a_missing_post() {
+	let flow = Flow::new("mutation-orphan").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+	let before = flow.state();
+
+	// The pre-state fixture that would corrupt the missing-id answers — a
+	// like row under a post id the store does not carry — cannot be written.
+	// `likes.post_id` is a foreign key to `posts.id` and the production
+	// `connect` runs `PRAGMA foreign_keys = ON` on every connection
+	// (`src/db.rs:30`), so SQLite rejects the row on the fixture connection
+	// too. The `likes` table therefore holds no orphan, and no denied
+	// `like`/`unlike` on a missing id can be answered against one. Proof:
+	// `References-resolve` (ImplProofs.agda section 2), over the
+	// missing-post premise `wf-post-at-no-post` (section 12.6).
+	for probe in [0, 1, 999, i32::MAX] {
+		let stored = flow.seed_like(probe, "alice");
+		assert!(
+			stored.is_err(),
+			"a like under post {probe} was stored: the orphan fixture is reachable"
+		);
+	}
+	assert_eq!(flow.state(), before);
+	assert!(flow.state().likes.is_empty());
+
+	// So the four endpoints deny the missing ids on their own, on an empty
+	// `likes` table as on any other. Proof: `failed-delete-non-existant-post`,
+	// `failed-like-post`, `failed-unlike-post`, `cant-read-post-public`, with
+	// `wf-delete-no-post-inert`, `wf-like-no-post-inert`,
+	// `wf-unlike-no-post-inert`, `wf-read-auth-inert`, `wf-read-anon-inert`.
+	for probe in [0, 999, i32::MAX] {
+		let (status, json) = flow.delete_tweet(alice, probe).await;
+		assert_eq!((status, json), denied(), "delete of {probe}");
+		let (status, json) = flow.like_tweet(alice, probe).await;
+		assert_eq!((status, json), denied(), "like of {probe}");
+		let (status, json) = flow.unlike_tweet(alice, probe).await;
+		assert_eq!((status, json), denied(), "unlike of {probe}");
+		let (status, json) = flow.get_tweet(Some(alice), probe).await;
+		assert_eq!((status, json), denied(), "read of {probe}");
+		let (status, json) = flow.get_tweet(None, probe).await;
+		assert_eq!((status, json), denied(), "anonymous read of {probe}");
+	}
+	assert_eq!(flow.state(), before);
+
+	// Once a real post exists, its like row is the only one the table can
+	// hold: the denied like and unlike of a neighbouring missing id leave it
+	// where it is, and no row appears under the missing id. Proof:
+	// `t-like`, `wf-like-update` against `wf-like-denied-inert` and
+	// `wf-unlike-denied-inert`.
+	let (_status, json) = flow.post_tweet(alice, "hello").await;
+	let pid = issued_pid(&json);
+	let (status, json) = flow.like_tweet(alice, pid).await;
+	assert_eq!((status, json), ok(), "like");
+	let stored = flow.state();
+	assert_eq!(
+		stored.likes.get(&pid).cloned(),
+		Some(BTreeSet::from(["alice".to_string()]))
+	);
+	let (status, json) = flow.unlike_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "unlike of the missing neighbour");
+	let (status, json) = flow.like_tweet(alice, 999).await;
+	assert_eq!((status, json), denied(), "like of the missing neighbour");
+	let after = flow.state();
+	assert_eq!(after, stored, "a denied like/unlike moved the world");
+	assert!(
+		!after.likes.contains_key(&999),
+		"an orphan like row appeared"
+	);
 	flow.shutdown().await;
 }
 

@@ -3775,7 +3775,13 @@ wf-revoke-twice S rest sid u vis hsess hsid hvalid =
 --     new id (`wf-reply-updates-parent`);
 --   * a post the flow just published can be read back: an `everyone` post is
 --     returned to an anonymous reader with its author, text, like count and
---     (empty) reply list (`wf-read-after-publish`).
+--     (empty) reply list (`wf-read-after-publish`);
+--   * a post id the store never issued — the pre-state's empty `ts-posts`,
+--     which is where the ids below the `AUTOINCREMENT` floor, at the top of
+--     the `i32` narrowing and above the counter live — is missing for every
+--     id at once (`wf-post-at-no-post`), so both `get-tweet` bodies deny it
+--     and leave the store alone (§12.2's `wf-read-anon-inert`,
+--     `wf-read-auth-inert`; §12.6).
 --
 -- Every lemma here is postulate-free.
 --------------------------------------------------------------------------------
@@ -4151,6 +4157,46 @@ wf-read-after-publish S sid txt u h hlookup
   rewrite hlookup
   = refl
 
+-- 12.6 A post id the store never issued
+--
+-- The store the tweet flow starts from holds accounts and no posts, and no
+-- step of this flow removes a post row: an id the flow has not seen in a
+-- `created-post` answer is missing from the store, so `post-at` answers
+-- `nothing` for it. That is the premise of `cant-read-post-public` and
+-- `cant-read-post-private-deleted` — `t-read-post-failed-missing` — and
+-- `wf-read-anon-inert`/`wf-read-auth-inert` say the read leaves the store
+-- alone whatever it answers. Over a sequence, on a store that holds no post
+-- row at all — the pre-state, and every store the flow visits before its
+-- first publish — both `get-tweet` bodies deny and change nothing.
+--
+-- The ids `tests/tweet_flow.rs` and `tests/mutation_flow.rs` drive are the
+-- ones the backend can never issue: `0` is below the `AUTOINCREMENT` floor
+-- (ids count from one), `2147483647` is the top of the backend's `i32`
+-- narrowing of the spec's `Nat` (`request.rs:27-29`, section 9.1's `BOUND`),
+-- and the rest are above the counter (`CreateNew`). The two lemmas below are
+-- stated on a store whose `ts-posts` is empty — the pre-state, and every
+-- store a flow visits before its first publish — which is exactly the
+-- situation of those ids: no post row exists under any id, so the
+-- missing-post premise of the `failed-*` constructors holds for all of them
+-- at once. `cant-read-post-*` needs nothing more, since `wf-read-anon-inert`
+-- and `wf-read-auth-inert` (§12.2) already say a read leaves the store alone
+-- whatever it answers; §13.4 feeds these two to the mutation lemmas.
+
+-- `post-at` answers `nothing` for every id of a store with no post row: the
+-- missing-post premise `post-at S pid ≡ nothing` of `failed-delete-non-existant-post`,
+-- `failed-like-post`, `failed-unlike-post` and `cant-read-post-*`, for all ids
+-- at once.
+wf-post-at-no-post : ∀ S pid → ts-posts S ≡ [] → t-post-at S pid ≡ nothing
+wf-post-at-no-post S pid h rewrite h = refl
+
+-- And `can-read-post` is false for every id of such a store, which is the
+-- premise `failed-like-post` and `failed-unlike-post` take when the post does
+-- not exist (`t-can-read?` looks the post up first).
+wf-can-read?-no-post : ∀ S u pid → ts-posts S ≡ [] → t-can-read? S u pid ≡ false
+wf-can-read?-no-post S u pid h
+  with ts-posts S | h
+... | [] | refl = refl
+
 --------------------------------------------------------------------------------
 -- 13. The mutation flow over the wire: delete-tweet, like-tweet, unlike-tweet
 --
@@ -4185,7 +4231,12 @@ wf-read-after-publish S sid txt u h hlookup
 --     `unlike` takes the user out and changes nothing else
 --     (`wf-unlike-update`).  Those three are the post-state equations of
 --     `delete-post`, `like-post` and `unlike-post` composed with the rest of
---     the flow, and the properties read the same equations off the stored rows.
+--     the flow, and the properties read the same equations off the stored rows;
+--   * a post id the store never issued is missing for every id at once, so a
+--     delete, a like and an unlike of one all deny and leave the world
+--     untouched — the `likes` table cannot gain a row under an id no post
+--     carries (`wf-delete-no-post-inert`, `wf-like-no-post-inert`,
+--     `wf-unlike-no-post-inert`; §13.4).
 --
 -- The like list is a set: `Post.likes` is deduplicated (`no-duplicate-likes`)
 -- and the `likes` table's primary key `(post_id, username)` collapses a
@@ -4380,6 +4431,60 @@ wf-unlike-update S cs sid pid u vis h hcr
 ... | just (u' , vis') | refl
   with t-can-read? S u pid | hcr
 ... | true | refl = refl
+
+-- 13.4 A post id the store never issued
+--
+-- `failed-delete-non-existant-post`, `failed-like-post` and
+-- `failed-unlike-post` all take the same premise in the case that matters
+-- here: the post does not exist, so `can-read-post` is false and the delete
+-- has nothing to flip. On a store with no post row — the pre-state of
+-- `tests/mutation_flow.rs`, before its first `post-tweet` — that premise
+-- holds for *every* id at once (§12.6's `wf-post-at-no-post`), which covers
+-- the ids the backend can never issue: `0` is below the `AUTOINCREMENT`
+-- floor, `2147483647` is the top of the `i32` narrowing of the spec's `Nat`
+-- (`request.rs:27-29`, section 9.1's `BOUND`), and the rest are above the
+-- counter (`CreateNew`). The unit test below drives exactly those ids over
+-- the wire and checks that all three endpoints deny and that the stored
+-- world — accounts, sessions, posts, follows, like rows — is the one it was.
+--
+-- The `get-tweet` steps of the same test need no lemma of their own: this
+-- flow maps them to the same command (`wfm-command (wfm-get …) =
+-- tc-read-post …`), so §12.2's `wf-read-anon-inert`/`wf-read-auth-inert` say
+-- they deny and change nothing on any store, postless or not.
+
+-- A delete of a post the store never issued denies and leaves the world
+-- untouched: `failed-delete-non-existant-post`, over the sequence, with the
+-- missing-post premise discharged by §12.6.
+wf-delete-no-post-inert :
+  ∀ S cs sid pid u vis →
+  ts-posts S ≡ [] →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₁ (wfm-seq S (wfm-delete sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-delete-no-post-inert S cs sid pid u vis h hvalid =
+  wf-delete-missing-inert S cs sid pid u vis hvalid (wf-post-at-no-post S pid h)
+
+-- A like of a post the store never issued denies and leaves the world
+-- untouched — in particular it stores no like row, so the `likes` table
+-- cannot gain a row under an id no post carries: `failed-like-post`, over the
+-- sequence, with the unreadable premise discharged by §12.6.
+wf-like-no-post-inert :
+  ∀ S cs sid pid u vis →
+  ts-posts S ≡ [] →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₁ (wfm-seq S (wfm-like sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-like-no-post-inert S cs sid pid u vis h hvalid =
+  wf-like-denied-inert S cs sid pid u vis hvalid (wf-can-read?-no-post S u pid h)
+
+-- An unlike of a post the store never issued denies and leaves the world
+-- untouched: `failed-unlike-post`, over the sequence, with the unreadable
+-- premise discharged by §12.6.
+wf-unlike-no-post-inert :
+  ∀ S cs sid pid u vis →
+  ts-posts S ≡ [] →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₁ (wfm-seq S (wfm-unlike sid pid ∷ cs)) ≡ proj₁ (wfm-seq S cs)
+wf-unlike-no-post-inert S cs sid pid u vis h hvalid =
+  wf-unlike-denied-inert S cs sid pid u vis hvalid (wf-can-read?-no-post S u pid h)
 
 --------------------------------------------------------------------------------
 -- 14. The follow flow over the wire: follow-user, unfollow-user
