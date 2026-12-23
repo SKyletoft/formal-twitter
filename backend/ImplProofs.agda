@@ -12,7 +12,8 @@ open import Data.Nat                                  using (_+_; _*_; _<_; _≤
 open import Data.Nat.Properties                       using (<-trans; <-irrefl;
                                                              n<1+n; m≤n⇒m≤1+n;
                                                              m<1+n⇒m<n∨m≡n;
-                                                             m≤n⇒m<n∨m≡n; 1+n≢0; _<?_)
+                                                             m≤n⇒m<n∨m≡n; 1+n≢0; _<?_;
+                                                             ≤-refl; m≤n⇒m≤n+o)
                                           renaming (_≟_ to _≟ₙ_)
 open import Data.Product                              using (proj₁; proj₂; ∃-syntax)
 open import Data.String                               using (String)
@@ -2264,6 +2265,12 @@ t-read-post-anonymous-denied S pid p hpa hip
 -- any other character (`ax`).  `parse_nat` is modelled by the bounded decode
 -- `decode≤ BOUND` (the backend's `i32` narrowing); the endpoint parsers
 -- mirror the per-route field extraction of the reference parser.
+--
+-- 9.1 and 9.2 are the character model and the CRLF splitting, 9.3 the endpoint
+-- parsers and their round trips, 9.4 the command table, and 9.5 the
+-- transport-level contracts of the header layer (`parse_route`, the
+-- `Content-Length` walk, the body-length check) that the field parsers do not
+-- see.
 --------------------------------------------------------------------------------
 
 -- 9.1 Character model and numeric decoding
@@ -2437,6 +2444,60 @@ map-dig-pure (d ∷ ds) = map-dig-pure ds
 
 render-pure : ∀ n → pure (render n)
 render-pure n = map-dig-pure (td n)
+
+-- `parse_nat`'s own rejections: the bounded decode of 9.1 applied to one field.
+-- The decoder is deliberately lenient about non-canonical digit strings — it
+-- accepts `"007"` — because canonicity is what the spec's rendering guarantees
+-- (`render-injective` states it over the canonical renderings `to-request`
+-- emits), not a property the decoder enforces.
+
+-- the bound instances the boundary lemmas below need
+lt-0 : 0 < BOUND
+lt-0 = s≤s (m≤n⇒m≤n+o 2147483647 ≤-refl)
+
+lt-max : 2147483647 < BOUND
+lt-max = n<1+n 2147483647
+
+-- `decode≤-nothing`: the bridge from the unbounded to the bounded decode — a
+-- string that does not decode at all is rejected under every bound
+decode≤-nothing : ∀ b {ds} → decode ds ≡ nothing → decode≤ b ds ≡ nothing
+decode≤-nothing b {ds} h
+  rewrite h = refl
+
+-- `parseNat-empty-nothing`: an empty field is rejected — it does not decode at
+-- all, so the bridge rejects it under every bound
+parseNat-empty-nothing : parseNat [] ≡ nothing
+parseNat-empty-nothing = decode≤-nothing BOUND {[]} decode-empty-nothing
+
+-- `parseNat-rejects-non-digit`: `decode-rejects-non-digit` under the bound
+parseNat-rejects-non-digit : ∀ {ds} → all-dig? ds ≡ false → parseNat ds ≡ nothing
+parseNat-rejects-non-digit {[]}     ()
+parseNat-rejects-non-digit {x ∷ xs} h
+  rewrite decode-rejects-non-digit {x ∷ xs} h = refl
+
+-- `parseNat-rejects-overflow`: `decode≤-overflow` at `parseNat`'s bound
+parseNat-rejects-overflow : ∀ n → BOUND ≤ n → parseNat (render n) ≡ nothing
+parseNat-rejects-overflow n h = decode≤-overflow BOUND n h
+
+-- `parseNat-zero`, `parseNat-max`, `parseNat-bound`: the boundary instances
+-- (`parse_nat_boundaries` in `tests/request_parsing.rs`)
+parseNat-zero : parseNat (render 0) ≡ just 0
+parseNat-zero = decodeNat-render {0} lt-0
+
+parseNat-max : parseNat (render 2147483647) ≡ just 2147483647
+parseNat-max = decodeNat-render {2147483647} lt-max
+
+parseNat-bound : parseNat (render 2147483648) ≡ nothing
+parseNat-bound = parseNat-rejects-overflow 2147483648 ≤-refl
+
+-- a CR/LF-free segment that is not a number: the carrier's non-digit character
+-- (the wire's `x`) and a digit followed by one (the wire's `7x`).  These are
+-- the segments the field-level rejections of 9.3 instantiate.
+parseNat-ax-nothing : parseNat (ax ∷ []) ≡ nothing
+parseNat-ax-nothing = parseNat-rejects-non-digit {ax ∷ []} refl
+
+parseNat-dig-ax-nothing : ∀ d → parseNat (dig d ∷ ax ∷ []) ≡ nothing
+parseNat-dig-ax-nothing d = parseNat-rejects-non-digit {dig d ∷ ax ∷ []} refl
 
 -- 9.2 CRLF joining and splitting
 
@@ -2862,6 +2923,18 @@ wireLines-rejoin h t =
     (trans (cong joinCRL (wireLines-suffix (joinCRL (h ∷ t))))
            (joinCRL-splitCRL (joinCRL (h ∷ t))))
 
+-- The parser's leniency about a missing final CRLF.  `parse_action`
+-- (`request.rs:220-223`) pops the trailing empty line only when the body ends
+-- in one, so a body that ends in a non-empty line keeps every line: its
+-- extraction is the split itself.  (`dropEmptyLast` implements the same pop,
+-- and `wireLines-suffix` is the other half: the CRLF-terminated body.)
+wireLines-nosep : ∀ {p} (q : Ch) (r : List Ch) → pure p → pure (q ∷ r) →
+  wireLines (p ++ sep ++ q ∷ r) ≡ p ∷ (q ∷ r) ∷ []
+wireLines-nosep {p} q r pp pq
+  rewrite split-prefix {p} {q ∷ r} pp
+        | splitCRL-pure {q ∷ r} pq
+  = refl
+
 -- 9.3 Endpoint parsers and round trips
 --
 -- Each endpoint decodes its wire lines into fields.  Numeric fields go
@@ -3086,6 +3159,144 @@ rt-user-pass {user} {pass} huser
           (trans (cong parseUserPass (go-prefix-seg {p = user} {q = pass} huser))
                  (trans refl (cong (λ r → just (user , r)) (joinCRL-go pass))))
 
+-- The field-level rejections: the error side of the round trips above.  A body
+-- whose field count or whose numeric field the endpoint cannot read decodes to
+-- `nothing`, which `parse_action` reports as `WrongFieldCount` or `BadNumber`
+-- (`tests/request_parsing.rs`).  Each `rt-*-bad` corollary is the wire form of
+-- one: `to-request`'s body with a field the parser rejects.
+
+-- no body line at all: the three shapes whose first field is a line
+-- (`empty_field_count_rejections`)
+parseTokText-empty-nothing : parseTokText [] ≡ nothing
+parseTokText-empty-nothing = refl
+
+parseOptTok-empty-nothing : parseOptTok [] ≡ nothing
+parseOptTok-empty-nothing = refl
+
+parseUserPass-empty-nothing : parseUserPass [] ≡ nothing
+parseUserPass-empty-nothing = refl
+
+-- the token line itself is not a number: post-tweet, follow-user, unfollow-user
+parseTokText-first-bad : ∀ xs rest → parseNat xs ≡ nothing →
+                                 parseTokText (xs ∷ rest) ≡ nothing
+parseTokText-first-bad xs rest h
+  with parseNat xs | h
+... | nothing | _ = refl
+
+-- the second of two numeric lines is not a number: delete-tweet, like-tweet,
+-- unlike-tweet, private-timeline
+parseNum2-second-bad : ∀ xs ys → parseNat ys ≡ nothing →
+                               parseNum2 (xs ∷ ys ∷ []) ≡ nothing
+parseNum2-second-bad xs ys h
+  with parseNat xs | parseNat ys | h
+... | just _  | nothing | _ = refl
+... | nothing | _       | _ = refl
+
+-- get-tweet/global-timeline with a token: the second line is the tweet id
+parseOptTok-second-bad : ∀ xs ys → parseNat ys ≡ nothing →
+                                 parseOptTok (xs ∷ ys ∷ []) ≡ nothing
+parseOptTok-second-bad xs ys h
+  with parseNat xs | parseNat ys | h
+... | just _  | nothing | _ = refl
+... | nothing | _       | _ = refl
+
+-- a bad line anywhere but the first: `parseNumText` recurses to the end
+parseNumText-snoc-bad : ∀ {ls} (u : List Ch) → ls ≢ [] → parseNat u ≡ nothing →
+                                parseNumText (ls ++ u ∷ []) ≡ nothing
+parseNumText-snoc-bad {[]}      u neq _ = ⊥-elim (neq refl)
+parseNumText-snoc-bad {x ∷ []}   u _  h
+  with parseNat u | h
+... | nothing | _ = refl
+parseNumText-snoc-bad {x ∷ y ∷ ls'} u neq h
+  rewrite parseNumText-snoc-bad {y ∷ ls'} u (λ ()) h
+  = refl
+
+-- post-reply: the tweet-id line decides, whatever the text is
+parseTokTextNum-rest-bad : ∀ xs rest → parseNumText rest ≡ nothing →
+                                   parseTokTextNum (xs ∷ rest) ≡ nothing
+parseTokTextNum-rest-bad xs rest h
+  with parseNumText rest | h
+... | nothing | _ = refl
+
+-- delete-tweet/like-tweet/unlike-tweet/private-timeline whose second line is
+-- not a number (`bad_number_in_second_field`)
+rt-num2-second-bad : ∀ {tk bad} → tk < BOUND → pure bad → parseNat bad ≡ nothing →
+  parseNum2 (wireLines (joinCRL (render tk ∷ bad ∷ []) ++ sep)) ≡ nothing
+rt-num2-second-bad {tk} {bad} htk hbad hbadn
+  = trans (cong parseNum2 (wireLines-suffix (render tk ++ sep ++ bad)))
+          (trans (cong parseNum2 (go-prefix-seg {p = render tk} {q = bad} (render-pure tk)))
+                 (trans (cong (λ ls → parseNum2 (render tk ∷ ls)) (go-pure-seg {bad} hbad))
+                        (parseNum2-second-bad (render tk) bad hbadn)))
+
+-- get-tweet/global-timeline with a token whose tweet-id line is not a number
+rt-opttok-second-bad : ∀ {tk bad} → tk < BOUND → pure bad → parseNat bad ≡ nothing →
+  parseOptTok (wireLines (joinCRL (render tk ∷ bad ∷ []) ++ sep)) ≡ nothing
+rt-opttok-second-bad {tk} {bad} htk hbad hbadn
+  = trans (cong parseOptTok (wireLines-suffix (render tk ++ sep ++ bad)))
+          (trans (cong parseOptTok (go-prefix-seg {p = render tk} {q = bad} (render-pure tk)))
+                 (trans (cong (λ ls → parseOptTok (render tk ∷ ls)) (go-pure-seg {bad} hbad))
+                        (parseOptTok-second-bad (render tk) bad hbadn)))
+
+-- post-tweet/follow-user whose token line is not a number
+rt-tok-text-first-bad : ∀ {bad user} → pure bad → pure user → parseNat bad ≡ nothing →
+  parseTokText (wireLines (joinCRL (bad ∷ user ∷ []) ++ sep)) ≡ nothing
+rt-tok-text-first-bad {bad} {user} hbad huser hbadn
+  = trans (cong parseTokText (wireLines-suffix (bad ++ sep ++ user)))
+          (trans (cong parseTokText (go-prefix-seg {p = bad} {q = user} hbad))
+                 (trans (cong (λ ls → parseTokText (bad ∷ ls)) (go-pure-seg {user} huser))
+                        (parseTokText-first-bad bad (user ∷ []) hbadn)))
+
+-- post-reply whose tweet-id line (the last one) is not a number
+rt-post-reply-last-bad : ∀ {tk txt bad} → tk < BOUND → pure txt → pure bad →
+  parseNat bad ≡ nothing →
+  parseTokTextNum (wireLines (joinCRL (render tk ∷ txt ∷ bad ∷ []) ++ sep)) ≡ nothing
+rt-post-reply-last-bad {tk} {txt} {bad} htk htxt hbadp hbadn
+  = trans (cong parseTokTextNum (wireLines-suffix (render tk ++ sep ++ txt ++ sep ++ bad)))
+  (trans (cong parseTokTextNum (go-prefix-seg {p = render tk} {q = txt ++ sep ++ bad} (render-pure tk)))
+  (trans (cong (λ ls → parseTokTextNum (render tk ∷ ls)) (go-mid-seg txt bad))
+  (trans (cong (λ ls → parseTokTextNum (render tk ∷ (go txt [] [] ++ ls))) (go-pure-seg {bad} hbadp))
+                 (parseTokTextNum-rest-bad (render tk) (go txt [] [] ++ bad ∷ [])
+                    (parseNumText-snoc-bad {go txt [] []} bad (splitCRL-ne txt) hbadn)))))
+
+-- The CRLF edge cases of the free-text fields (`crlf_text_edge_cases` in
+-- `tests/request_parsing.rs`), each one named instance of the round trip above
+-- at a text the carrier forbids the split to lose: the empty text (the field
+-- is an empty line), the text that *is* a separator (the field occupies two
+-- lines, and rejoining their split recovers it), and the separator-terminated
+-- text (an empty line sits between the text and a following field).  These are
+-- the shapes a wire writer is most likely to get wrong, so each is stated
+-- rather than left to the generality of `rt-post-tweet`/`rt-post-reply`/
+-- `rt-user-pass`.
+
+-- post-tweet with the empty text: the body is the token line and one empty line
+rt-post-tweet-empty-text : ∀ {tk} → tk < BOUND →
+  parseTokText (wireLines (joinCRL (render tk ∷ [] ∷ []) ++ sep)) ≡ just (tk , [])
+rt-post-tweet-empty-text {tk} htk = rt-post-tweet {txt = []} htk
+
+-- post-tweet whose text is exactly one CRLF: two lines, both empty
+rt-post-tweet-crlf-text : ∀ {tk} → tk < BOUND →
+  parseTokText (wireLines (joinCRL (render tk ∷ sep ∷ []) ++ sep)) ≡ just (tk , sep)
+rt-post-tweet-crlf-text {tk} htk = rt-post-tweet {txt = sep} htk
+
+-- post-reply with the empty text: the token line, the empty text line, the id
+rt-post-reply-empty-text : ∀ {tk twt} → tk < BOUND → twt < BOUND →
+  parseTokTextNum (wireLines (joinCRL (render tk ∷ [] ∷ render twt ∷ []) ++ sep)) ≡
+  just (tk , ([] , twt))
+rt-post-reply-empty-text {tk} {twt} htk htwt = rt-post-reply {tk} {twt} {[]} htk htwt
+
+-- post-reply whose text ends in CRLF: the empty line before the id belongs to
+-- the text, which is what makes the last line the id unambiguous
+rt-post-reply-crlf-text : ∀ {tk twt} → tk < BOUND → twt < BOUND →
+  parseTokTextNum
+    (wireLines (joinCRL (render tk ∷ sep ∷ render twt ∷ []) ++ sep)) ≡
+  just (tk , (sep , twt))
+rt-post-reply-crlf-text {tk} {twt} htk htwt = rt-post-reply {tk} {twt} {sep} htk htwt
+
+-- login/signup with the empty password: the username line and one empty line
+rt-login-empty-pass : ∀ {user} → pure user →
+  parseUserPass (wireLines (joinCRL (user ∷ [] ∷ []) ++ sep)) ≡ just (user , [])
+rt-login-empty-pass {user} huser = rt-user-pass {pass = []} huser
+
 -- 9.4 `from-input`: the command an action dispatches to
 --
 -- `Interface.agda:346` maps every `Action` constructor to exactly one
@@ -3170,6 +3381,202 @@ fi-logout _         = refl
 fi-signup           : ∀ user pass → t-from-input (ta-signup user pass) ≡ tc-register user pass
 fi-signup _ _       = refl
 
+--------------------------------------------------------------------------------
+-- 9.5 Transport-level rejection contracts
+--
+-- `backend/src/request.rs` reads the parts of a request the section 9.3 field
+-- parsers do not see: the blank line that separates the header block from the
+-- body, the request line, the `Content-Length` header, and the body length
+-- against it.  `Interface.agda` defines no parsing — it fixes only
+-- `to-request` — so this layer is a transport contract rather than a
+-- spec-pinned property; the lemmas below state that contract over the same
+-- models as 9.1-9.3 (the character carrier for the body, `String` for the
+-- header names), and every transport unit test in `tests/request_parsing.rs`
+-- cites one.
+--------------------------------------------------------------------------------
+
+-- The request line: the three tokens the spec's `to-request`
+-- (`Interface.agda:52`) emits — `POST`, `/api/<name>`, `HTTP/1.1` — and the
+-- five shapes `parse_route` (`request.rs:150-166`) rejects: a method other
+-- than `POST`, a version other than `HTTP/1.1`, tokens after the version, a
+-- path that is not under `/api/`, or fewer than three tokens (an empty request
+-- line).
+data RLine : Set where
+  line    : String → RLine
+  method  : RLine
+  version : RLine
+  extra   : RLine
+  path    : RLine
+  short   : RLine
+
+-- The route table: the 13 `<name>`s, one per `Action` constructor
+-- (`Interface.agda:34`).
+routes : List String
+routes = "post-tweet" ∷ "post-reply" ∷ "delete-tweet" ∷ "like-tweet" ∷
+         "unlike-tweet" ∷ "follow-user" ∷ "unfollow-user" ∷ "get-tweet" ∷
+         "global-timeline" ∷ "private-timeline" ∷ "logout" ∷ "login" ∷ "signup" ∷ []
+
+routes-13 : length routes ≡ 13
+routes-13 = refl
+
+-- The table lookup of `parse_route`'s `match name`: `just <name>` for a route,
+-- `nothing` for anything else.
+name? : String → List String → Maybe String
+name? n []       = nothing
+name? n (r ∷ rs) with n ≟ₛ r
+... | yes _ = just n
+... | no  _  = name? n rs
+
+-- `parse_route`'s answer: the route name, or `BadRoute`.
+route? : RLine → Maybe String
+route? (line n) = name? n routes
+route? method   = nothing
+route? version  = nothing
+route? extra    = nothing
+route? path     = nothing
+route? short    = nothing
+
+-- each rejected shape is `BadRoute` (`malformed_request_line_is_bad_route`)
+route?-method-rejected  : route? method  ≡ nothing
+route?-method-rejected  = refl
+
+route?-version-rejected : route? version ≡ nothing
+route?-version-rejected = refl
+
+route?-extra-rejected   : route? extra   ≡ nothing
+route?-extra-rejected   = refl
+
+route?-path-rejected    : route? path    ≡ nothing
+route?-path-rejected    = refl
+
+-- an empty request line has fewer than three tokens
+route?-short-rejected   : route? short   ≡ nothing
+route?-short-rejected   = refl
+
+-- `route?-known`: every name of the table is accepted, as itself.  The thirteen
+-- clauses are the thirteen `Action` constructors; each unifies `<name>` with
+-- its route and computes the lookup.
+route?-known : ∀ {n} → n ∈ routes → route? (line n) ≡ just n
+route?-known {n} here = refl
+route?-known {n} (there here) = refl
+route?-known {n} (there (there here)) = refl
+route?-known {n} (there (there (there here))) = refl
+route?-known {n} (there (there (there (there here)))) = refl
+route?-known {n} (there (there (there (there (there here))))) = refl
+route?-known {n} (there (there (there (there (there (there here)))))) = refl
+route?-known {n} (there (there (there (there (there (there (there here))))))) = refl
+route?-known {n} (there (there (there (there (there (there (there (there here)))))))) = refl
+route?-known {n} (there (there (there (there (there (there (there (there (there here))))))))) = refl
+route?-known {n} (there (there (there (there (there (there (there (there (there (there here)))))))))) = refl
+route?-known {n} (there (there (there (there (there (there (there (there (there (there (there here))))))))))) = refl
+route?-known {n} (there (there (there (there (there (there (there (there (there (there (there (there here)))))))))))) = refl
+
+-- `route?-unknown-rejected`: the lookup's `nothing` is exactly the names off
+-- the table, so a request whose `<name>` is not one of the 13 is `BadRoute`.
+route?-unknown-rejected : ∀ {n} → route? (line n) ≡ nothing → n ∉ routes
+route?-unknown-rejected {n} eq m∈ = nothing≢just (trans (sym eq) (route?-known m∈))
+
+-- The `Content-Length` header.  `content_length` (`request.rs:172-186`) walks
+-- the header block in order and decodes *every* matching value: the first
+-- value `parseNat` rejects fails the whole request, and otherwise the *last*
+-- matching value is the length.  The model carries each line as its value if
+-- the line is `Content-Length` and `nothing` otherwise (the name test is the
+-- case-insensitive `eq_ignore_ascii_case` of the Rust, an ASCII-only
+-- refinement of the carrier, as `octet-strlen` is for `Data.String`).
+
+-- The three outcomes: the length, the absent header (`MissingContentLength`),
+-- or a value that is not a decimal within the bound (`BadContentLength`).
+data CLOut : Set where
+  cl-ok   : Nat → CLOut
+  cl-none : CLOut
+  cl-bad  : CLOut
+
+-- `content_length` (`request.rs:172-186`): the decode-all walk.  A malformed
+-- value aborts the walk (`request.rs:181`'s `?`); otherwise the last decoded
+-- value is the answer, and a block with no matching line has none.  `cl-cont`
+-- combines one decoded value with the answer of the rest of the walk.
+cl-cont : Maybe Nat → CLOut → CLOut
+cl-cont nothing  _         = cl-bad
+cl-cont (just n) cl-none   = cl-ok n
+cl-cont (just n) cl-bad    = cl-bad
+cl-cont (just n) (cl-ok m) = cl-ok m
+
+cl-all : List (Maybe (List Ch)) → CLOut
+cl-all []             = cl-none
+cl-all (nothing ∷ hs) = cl-all hs
+cl-all (just v ∷ hs)  = cl-cont (parseNat v) (cl-all hs)
+
+-- a line that is not `Content-Length` is skipped
+cl-all-skip : ∀ (hs : List (Maybe (List Ch))) → cl-all (nothing ∷ hs) ≡ cl-all hs
+cl-all-skip hs = refl
+
+-- a malformed value rejects at once, whatever follows it
+cl-all-bad : ∀ (v : List Ch) (hs : List (Maybe (List Ch))) →
+  parseNat v ≡ nothing → cl-all (just v ∷ hs) ≡ cl-bad
+cl-all-bad v hs h
+  with parseNat v | h
+... | nothing | _ = refl
+
+-- a single valid value is the length
+cl-all-ok : ∀ (v : List Ch) (n : Nat) → parseNat v ≡ just n →
+  cl-all (just v ∷ []) ≡ cl-ok n
+cl-all-ok v n h
+  with parseNat v | h
+... | just x | refl = refl
+... | nothing | ()
+
+-- a header block of non-matching lines (`Host`, `Accept`, `Content-Type`): no
+-- `Content-Length` at all
+nones : Nat → List (Maybe (List Ch))
+nones zero    = []
+nones (suc n) = nothing ∷ nones n
+
+cl-all-nones : ∀ n → cl-all (nones n) ≡ cl-none
+cl-all-nones zero    = refl
+cl-all-nones (suc n) = trans (cl-all-skip (nones n)) (cl-all-nones n)
+
+-- a duplicate whose first value is malformed rejects even when the last is
+-- right (`malformed_content_length_is_rejected`, and the `None` branch of
+-- `prop_content_length_last_wins`)
+cl-all-bad-earlier : ∀ (v w : List Ch) (hs : List (Maybe (List Ch))) →
+  parseNat v ≡ nothing → cl-all (just v ∷ just w ∷ hs) ≡ cl-bad
+cl-all-bad-earlier v w hs h = cl-all-bad v (just w ∷ hs) h
+
+-- two valid duplicates: the last value is the length (the duplicate case of
+-- `malformed_content_length_is_rejected`, and the `Some` branch of
+-- `prop_content_length_last_wins`)
+cl-all-ok-dup : ∀ (v w : List Ch) (n m : Nat) →
+  parseNat v ≡ just n → parseNat w ≡ just m →
+  cl-all (just v ∷ just w ∷ []) ≡ cl-ok m
+cl-all-ok-dup v w n m hv hw
+  = trans (cong (λ X → cl-cont (parseNat v) X) (cl-all-ok w m hw))
+          (trans (cong (λ Y → cl-cont Y (cl-ok m)) hv)
+                 refl)
+
+-- The body-length check (`request.rs:214-218`): a body shorter than the
+-- advertised length is truncated, a longer one is malformed (anything past the
+-- body would belong to the next request), an equal one is the body.
+data BodyErr : Set where
+  truncated : BodyErr
+  too-long  : BodyErr
+
+body? : Nat → Nat → Maybe BodyErr
+body? adv act with act <? adv
+... | yes _ = just truncated
+... | no  _ with adv <? act
+...   | yes _ = just too-long
+...   | no  _ = nothing
+
+-- the three cases at the byte counts the transport tests use
+-- (`wrong_content_length_is_rejected`)
+body?-less   : body? 9 3 ≡ just truncated
+body?-less   = refl
+
+body?-long   : body? 1 3 ≡ just too-long
+body?-long   = refl
+
+body?-equal  : body? 7 7 ≡ nothing
+body?-equal  = refl
 --------------------------------------------------------------------------------
 -- 10. Rocket dispatch: from the wire request to the command response
 --
