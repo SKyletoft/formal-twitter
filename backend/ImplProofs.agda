@@ -4684,3 +4684,137 @@ wf-global-expired-answer :
 wf-global-expired-answer S cs sid n h
   with t-valid? S sid | h
 ... | nothing | refl = refl
+
+--------------------------------------------------------------------------------
+-- 16. The private-timeline flow over the wire: get-personal-timeline
+--
+-- `tests/private_timeline_flow.rs` drives the private-timeline endpoint over
+-- the local Rocket client against a database *file*, and checks every answer
+-- and the whole stored world against a model of the spec's `Step`
+-- constructors.  The wire half of that pipeline is settled in section 10: the
+-- two-line body `show tk ∷ show len ∷ []` of `to-request (private-timeline
+-- (token tk) len)` (`Interface.agda:162-171`) decodes to `tc-personal`
+-- (`wd-private-timeline`, over the section 9 numeric decoder `parseNum2`);
+-- `fi-private-timeline` and `w-from-input (wa-private-timeline …)` name the
+-- same equation one level down.  This section states what the *flow* adds on
+-- top of the single-step equations of section 8.6 — `t-timelines`
+-- (`get-personal-timeline`) and `t-timelines-expired` (the `tc-personal`
+-- clause of `failed-access`, also carried by `t-access-inert`) — in the shape
+-- the properties drive it:
+--
+--   * a personal read — with a valid session, or with an expired one — is
+--     inert: it leaves the world untouched (`wf-personal-inert`,
+--     `wf-personal-expired-inert`).  That is the properties' "the stored world
+--     equals the modelled one after every step" check on a read step, observed
+--     over a sequence: the read's post-state is its pre-state, so the rest of
+--     the flow starts from the same world;
+--   * the answer a read step gives, over the sequence: the head of the result
+--     list is exactly the section 8.6 timeline expression —
+--     `t-take n (t-filter? (t-follows-author? S u) (t-filter? (t-can-read? S u)
+--     (ts-tls S)))`, the spec's `take n ∘ filterᵇ (follows-post-author user)
+--     ∘ filter (can-read-post sid)` over the stored newest-first list — and
+--     `tr-expired` for an invalid session (`wf-personal-answer`,
+--     `wf-personal-expired-answer`).  The properties read the same list off the
+--     wire and check it against the model's `take` of the two `filter`s.
+--
+-- The endpoint has no anonymous form: `private-timeline` carries a token, so
+-- there is no token-less read to state.  The list is filtered twice — first
+-- readability (`can-read-post`), then the author follow
+-- (`follows-post-author`) — and truncated last; the order is the stored
+-- `timelines` table's `seq` order (`seq = pid`, newest-first).  Section 16
+-- carries those equations through the rest of the flow's sequence; it adds no
+-- new single-step `∀` (the spec's `∀` for this endpoint is section 8.6's
+-- `get-personal-timeline`).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 16.1 The flow as a sequence
+
+-- The eight steps of the private-timeline flow: the setup endpoints of the
+-- auth, tweet, mutation and follow flows (sections 11–14) and the
+-- private-timeline read under test.  The session ids and post ids are
+-- variables, so the lemmas below drive the stuck decisions the dispatcher
+-- makes on them.
+data WFPersonal : Set where
+  wfp-signup   : String → String → WFPersonal
+  wfp-login    : String → String → WFPersonal
+  wfp-logout   : Nat → WFPersonal
+  wfp-publish  : Nat → String → Maybe Nat → WFPersonal
+  wfp-delete   : Nat → Nat → WFPersonal
+  wfp-follow   : Nat → String → WFPersonal
+  wfp-unfollow : Nat → String → WFPersonal
+  wfp-personal : Nat → Nat → WFPersonal
+
+-- The command each step is: the `from-input` image of the endpoint's action
+-- (`wd-private-timeline` decodes the read body to exactly `tc-personal`; the
+-- setup endpoints are sections 11–14's commands).
+wfp-command : WFPersonal → TCommand
+wfp-command (wfp-signup u pw)        = tc-register u pw
+wfp-command (wfp-login u pw)         = tc-auth u pw
+wfp-command (wfp-logout sid)         = tc-revoke sid
+wfp-command (wfp-publish sid txt mp) = tc-publish sid txt mp
+wfp-command (wfp-delete sid pid)     = tc-delete sid pid
+wfp-command (wfp-follow sid f)       = tc-follow sid f
+wfp-command (wfp-unfollow sid f)     = tc-unfollow sid f
+wfp-command (wfp-personal sid n)     = tc-personal sid n
+
+-- The flow as a sequence: the store it leaves, and the answers it gave.
+wfp-seq : TStore → List WFPersonal → TStore × List TResult
+wfp-seq S []         = (S , [])
+wfp-seq S (a ∷ cs) with t-step S (wfp-command a)
+... | (S′ , r) with wfp-seq S′ cs
+...   | (S″ , rs) = (S″ , r ∷ rs)
+
+-- 16.2 A personal read leaves the world untouched
+--
+-- Both forms of the read — valid session, expired session — state
+-- `Step before cmd before result` with the same world on both sides: the read
+-- observes the timeline, it does not write.  Stated over the sequence, the
+-- store the rest of the flow starts from is the one the read saw.
+
+wf-personal-inert :
+  ∀ S cs sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₁ (wfp-seq S (wfp-personal sid n ∷ cs)) ≡ proj₁ (wfp-seq S cs)
+wf-personal-inert S cs sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wf-personal-expired-inert :
+  ∀ S cs sid n →
+  t-valid? S sid ≡ nothing →
+  proj₁ (wfp-seq S (wfp-personal sid n ∷ cs)) ≡ proj₁ (wfp-seq S cs)
+wf-personal-expired-inert S cs sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
+
+-- 16.3 The answer a read gives, over the sequence
+--
+-- Each lemma below says the head of the result list the flow produces is
+-- exactly the section 8.6 timeline expression for that read form — the
+-- single-step equation of `t-timelines` / `t-timelines-expired`, carried
+-- through the rest of the sequence.  The properties check the same list off
+-- the wire: `take n` of the `follows-post-author` filter of the
+-- `can-read-post` filter of the stored newest-first timeline, in that order.
+
+wf-personal-answer :
+  ∀ S cs sid n u vis →
+  t-valid? S sid ≡ just (u , vis) →
+  proj₂ (wfp-seq S (wfp-personal sid n ∷ cs)) ≡
+  tr-returned-timeline
+    (t-take n (t-filter? (t-follows-author? S u)
+                         (t-filter? (t-can-read? S u) (ts-tls S))))
+  ∷ proj₂ (wfp-seq S cs)
+wf-personal-answer S cs sid n u vis h
+  with t-valid? S sid | h
+... | just (u' , vis') | refl = refl
+
+wf-personal-expired-answer :
+  ∀ S cs sid n →
+  t-valid? S sid ≡ nothing →
+  proj₂ (wfp-seq S (wfp-personal sid n ∷ cs)) ≡
+  tr-expired ∷ proj₂ (wfp-seq S cs)
+wf-personal-expired-answer S cs sid n h
+  with t-valid? S sid | h
+... | nothing | refl = refl
