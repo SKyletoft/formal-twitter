@@ -1805,6 +1805,66 @@ t-register-duplicate S u pw c h
   with accs-lookup (ts-accs S) u | h
 ... | just c' | refl = refl
 
+-- The frame clause of `create-account`, pointwise over `account-at`: a name
+-- other than the registered one keeps its answer — the head's decision is
+-- the name's inequality (the schema's primary key keeps the usernames
+-- distinct, §6).  ↔ the pointwise check of `prop_create_account_frame`.
+t-accs-lookup-cons-no :
+  ∀ (c : String × Visibility) (xs : List (String × (String × Visibility)))
+    (u u' : String) →
+  u ≢ u' →
+  accs-lookup ((u , c) ∷ xs) u' ≡ accs-lookup xs u'
+t-accs-lookup-cons-no c xs u u' ne
+  with u ≟ₛ u'
+... | yes eq = ⊥-elim (ne eq)
+... | no  _  = refl
+
+-- `create-account` in the shape of the spec's clause: the fresh name is
+-- stored as `account passwd everyone`, and everything else — every other
+-- account, every session, every post, every follow, the timeline — is
+-- untouched.  The frame clause is the spec's `∀ {sid pid u1 u2}`.  The
+-- head's self-decision `u ≟ₛ u` is driven and its `no` branch ruled out by
+-- reflexivity — the schema's primary key stores the name just registered
+-- under its own name.  ↔ `prop_create_account_frame`.
+t-create-account-frame :
+  ∀ S u pw →
+  accs-lookup (ts-accs S) u ≡ nothing →
+  t-account-at (proj₁ (t-step S (tc-register u pw))) u ≡ just (pw , everyone)
+  × (∀ {sid pid u1 u2} →
+      u ≢ u1 → u ≢ u2 →
+      t-account-at (proj₁ (t-step S (tc-register u pw))) u1 ≡ t-account-at S u1
+      ∧ t-session-at (proj₁ (t-step S (tc-register u pw))) sid ≡ t-session-at S sid
+      ∧ t-post-at (proj₁ (t-step S (tc-register u pw))) pid ≡ t-post-at S pid
+      ∧ t-follows (proj₁ (t-step S (tc-register u pw))) u1 u2 ≡ t-follows S u1 u2
+      ∧ t-newest-first (proj₁ (t-step S (tc-register u pw))) ≡ t-newest-first S)
+t-create-account-frame S u pw h
+  with accs-lookup (ts-accs S) u | h
+... | nothing | refl
+  with u ≟ₛ u
+... | yes _ =
+     refl
+   , λ {sid} {pid} {u1} {u2} ne1 ne2 →
+       t-accs-lookup-cons-no (pw , everyone) (ts-accs S) u u1 ne1
+     , refl , refl , refl , refl
+... | no ne = ⊥-elim (ne refl)
+
+-- `failed-create-account` in the shape the property's whole-world snapshot
+-- checks: every accessor — and the store itself — is identical before and
+-- after the duplicate signup.  ↔ `prop_create_account_duplicate`.
+t-register-duplicate-inert :
+  ∀ S u pw →
+  accs-lookup (ts-accs S) u ≢ nothing →
+  (∀ {u'} → t-account-at (proj₁ (t-step S (tc-register u pw))) u' ≡ t-account-at S u')
+  × (∀ {sid} → t-session-at (proj₁ (t-step S (tc-register u pw))) sid ≡ t-session-at S sid)
+  × (∀ {pid} → t-post-at (proj₁ (t-step S (tc-register u pw))) pid ≡ t-post-at S pid)
+  × (∀ {u1 u2} → t-follows (proj₁ (t-step S (tc-register u pw))) u1 u2 ≡ t-follows S u1 u2)
+  × (t-newest-first (proj₁ (t-step S (tc-register u pw))) ≡ t-newest-first S)
+  × (proj₁ (t-step S (tc-register u pw)) ≡ S)
+t-register-duplicate-inert S u pw h
+  with accs-lookup (ts-accs S) u
+... | just _  = refl , refl , refl , refl , refl , refl
+... | nothing = ⊥-elim (h refl)
+
 -- `login`: a matching password appends the session row and issues its id.
 t-login-success :
   ∀ S u pw vis →
@@ -4286,7 +4346,12 @@ near-miss-unknown = refl
 --     flip as the post-state of `t-step` (`wf-revoke-sess-flag`), the
 --     session is no longer valid (`wf-logout-invalidates`), and every later
 --     command carrying the id answers `expired` (`wf-read-after-logout`,
---     `wf-revoke-twice`) — `logout` plus `failed-access`.
+--     `wf-revoke-twice`) — `logout` plus `failed-access`;
+--   * an account record survives the whole sequence: what `create-account`
+--     stores is what `accs-lookup` answers for the name afterwards
+--     (`wf-created-persists`, `wf-accs-persist`), and a duplicate signup
+--     changes no name's answer (`wf-duplicate-inert-accs`) — 11.5, the
+--     invariants `tests/step.rs`'s account properties check.
 --
 -- The session id a later step carries is the one this flow issued, and no
 -- other step of the flow touches a session row it does not name: `login`
@@ -4615,6 +4680,416 @@ wf-revoke-twice S rest sid u vis hsess hsid hvalid =
                      (sym (cong proj₁
                        (wf-logout-post S rest sid u vis hsess hsid hvalid)))))
 
+-- 11.5 Account creation and lookup invariants
+--
+-- The account-lookup invariants `tests/step.rs`'s `prop_account_persistence`
+-- checks after every step of the auth sequence: the record `create-account`
+-- stores is what `accs-lookup` answers for the name for the rest of the flow,
+-- an account is never lost or altered by a later step, and a duplicate
+-- signup changes no name's answer.  The single-step shapes are §8.6's
+-- `t-create-account-frame` and `t-register-duplicate-inert`.
+
+-- The account just created under its own name: the head row of the store
+-- `create-account` leaves answers to the registered name — the schema's
+-- primary key decides the self-equality `u ≟ₛ u`, whose `no` branch
+-- reflexivity rules out (`t-create-account-frame`'s head clause, factored
+-- out).
+wf-accs-head-self :
+  ∀ (c : String × Visibility)
+    (xs : List (String × (String × Visibility))) (u : String) →
+  accs-lookup ((u , c) ∷ xs) u ≡ just c
+wf-accs-head-self c xs u
+  with u ≟ₛ u
+... | yes _ = refl
+... | no ne = ⊥-elim (ne refl)
+
+-- The signup step of the persistence induction, for a signup of a *different*
+-- name: the lookup decides duplicate or fresh; the fresh row is prepended and
+-- `t-accs-lookup-cons-no` keeps the account.  The tail of the sequence is the
+-- induction hypothesis `ih`, passed as a premise so the induction stays
+-- structural.
+wf-signup-diff-persist :
+  ∀ cs S u₀ pw₀ u c →
+  u₀ ≢ u →
+  accs-lookup (ts-accs S) u ≡ just c →
+  (∀ S′ u′ c′ →
+     accs-lookup (ts-accs S′) u′ ≡ just c′ →
+     accs-lookup (ts-accs (proj₁ (wf-seq S′ cs))) u′ ≡ just c′) →
+  accs-lookup (ts-accs (proj₁ (wf-seq S (wfa-signup u₀ pw₀ ∷ cs)))) u ≡
+  just c
+wf-signup-diff-persist cs S u₀ pw₀ u c ne h ih
+  with accs-lookup (ts-accs S) u₀
+... | just _ = ih S u c h
+... | nothing = ih (tstore ((u₀ , (pw₀ , everyone)) ∷ ts-accs S) (ts-posts S) (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) u c (trans (t-accs-lookup-cons-no (pw₀ , everyone) (ts-accs S) u₀ u ne) h)
+
+-- An account survives the whole flow: `accs-lookup` answers the same record
+-- for it after every sequence of signup, login and logout.  Each case splits
+-- on the head step's own decision — `accs-lookup (ts-accs S) u₀` for signup
+-- and login, `t-valid? S sid` for logout — which refines the step and leaves
+-- the tail of the sequence to the induction.  A fresh signup of the
+-- invariant's own name is contradictory: transporting the account equation
+-- along `u₀ ≡ u` and co-driving it with the lookup leaves no `nothing`
+-- branch (`failed-create-account`'s premise).
+wf-accs-persist :
+  ∀ cs S u c →
+  accs-lookup (ts-accs S) u ≡ just c →
+  accs-lookup (ts-accs (proj₁ (wf-seq S cs))) u ≡ just c
+wf-accs-persist [] S u c h = h
+wf-accs-persist (wfa-signup u₀ pw₀ ∷ cs) S u c h
+  with u₀ ≟ₛ u
+... | no ne = wf-signup-diff-persist cs S u₀ pw₀ u c ne h (wf-accs-persist cs)
+... | yes eq
+  with accs-lookup (ts-accs S) u₀ | subst (λ w → accs-lookup (ts-accs S) w ≡ just c) (sym eq) h
+... | just _ | refl = wf-accs-persist cs S u c h
+wf-accs-persist (wfa-login u₀ pw₀ ∷ cs) S u c h
+  with accs-lookup (ts-accs S) u₀
+... | nothing = wf-accs-persist cs S u c h
+... | just (st , vi)
+  with st ≟ₛ pw₀
+... | no _ = wf-accs-persist cs S u c h
+... | yes _ = wf-accs-persist cs (tstore (ts-accs S) (ts-posts S) ((ts-nsid S , u₀ , false) ∷ ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S))) u c h
+wf-accs-persist (wfa-logout sid₀ ∷ cs) S u c h
+  with t-valid? S sid₀
+... | nothing = wf-accs-persist cs S u c h
+... | just _ = wf-accs-persist cs (tstore (ts-accs S) (ts-posts S) (t-revoke-sess (ts-sess S) sid₀) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) u c h
+
+-- The record a fresh signup stores is what `accs-lookup` answers for the
+-- name for the rest of the flow: `create-account`'s row `(u , (pw ,
+-- everyone))` is the head the self-decision finds (`wf-accs-head-self`), and
+-- `wf-accs-persist` carries it through the rest of the sequence.
+wf-created-persists :
+  ∀ cs S u pw →
+  accs-lookup (ts-accs S) u ≡ nothing →
+  accs-lookup (ts-accs (proj₁ (wf-seq S (wfa-signup u pw ∷ cs)))) u ≡
+  just (pw , everyone)
+wf-created-persists cs S u pw h₀
+  with accs-lookup (ts-accs S) u | h₀
+... | nothing | refl = wf-accs-persist cs (tstore ((u , (pw , everyone)) ∷ ts-accs S) (ts-posts S) (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) u (pw , everyone) (wf-accs-head-self (pw , everyone) (ts-accs S) u)
+
+-- A duplicate signup changes no name's answer over the whole sequence: the
+-- head step leaves the world untouched (`wf-signup-failed-inert`), so the
+-- answers after `dup ∷ cs` are the answers after `cs` — the tail runs on the
+-- same account table.
+wf-duplicate-inert-accs :
+  ∀ cs S u pw c u′ →
+  accs-lookup (ts-accs S) u ≡ just c →
+  accs-lookup (ts-accs (proj₁ (wf-seq S (wfa-signup u pw ∷ cs)))) u′ ≡
+  accs-lookup (ts-accs (proj₁ (wf-seq S cs))) u′
+wf-duplicate-inert-accs cs S u pw c u′ h
+  rewrite wf-signup-failed-inert S cs u pw c h = refl
+
+-- The world invariant `only-valid-sessions` (spec `World` record, :84) at
+-- the store level: every `active` session is owned by a name `account-at`
+-- answers for.  The flow keeps it at every step — `create-account` only adds
+-- accounts (`wf-signup-valid-sessions`), `login` only issues a session to an
+-- account (`wf-login-valid-sessions`), `logout` only flips a flag
+-- (`wf-logout-valid-sessions`) — and the induction carries it through the
+-- whole sequence (`wf-valid-sessions-flow`).  ↔ the session-owner check of
+-- `prop_account_persistence`.
+wf-valid-sessions : TStore → Set
+wf-valid-sessions S =
+  ∀ {sid u} → t-session-at S sid ≡ active u → ∃[ acc ] t-account-at S u ≡ just acc
+
+-- `active` and `revoked`/`unused` are distinct constructors.
+wf-active≢revoked : ∀ {u : String} → active u ≢ revoked
+wf-active≢revoked ()
+
+wf-active≢unused : ∀ {u : String} → active u ≢ unused
+wf-active≢unused ()
+
+-- `create-account` keeps the invariant: a fresh signup only adds an account,
+-- so every session that was active still is and still has an account — for
+-- the registered name itself the new row is the answer (`wf-accs-head-self`,
+-- transported along the name equation), for every other name the head row
+-- keeps the tail's answer (`t-accs-lookup-cons-no`).  The clause form
+-- introduces the session and its owner directly (`wf-valid-sessions`
+-- unfolds to a `∀`), so each branch drives one decision.
+wf-signup-new :
+  ∀ S u pw →
+  wf-valid-sessions S →
+  wf-valid-sessions
+    (tstore ((u , (pw , everyone)) ∷ ts-accs S) (ts-posts S) (ts-sess S)
+            (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+wf-signup-new S u pw hvs {sid} {u′} hsess
+  with u′ ≟ₛ u
+... | yes eq =
+  (pw , everyone)
+  , subst (λ w → accs-lookup ((u , (pw , everyone)) ∷ ts-accs S) w
+             ≡ just (pw , everyone))
+          (sym eq)
+          (wf-accs-head-self (pw , everyone) (ts-accs S) u)
+... | no ne =
+  let (acc , hacc) = hvs hsess
+  in (acc , trans (t-accs-lookup-cons-no (pw , everyone) (ts-accs S) u u′
+           (λ p → ne (sym p)))
+        hacc)
+
+wf-signup-valid-sessions :
+  ∀ S u pw →
+  wf-valid-sessions S →
+  wf-valid-sessions (proj₁ (t-step S (tc-register u pw)))
+wf-signup-valid-sessions S u pw hvs
+  with accs-lookup (ts-accs S) u
+... | just _ = hvs
+... | nothing = wf-signup-new S u pw hvs
+
+-- `login` keeps the invariant.  The step equations are stated with the
+-- account equation as a premise (the §8.6 idiom); the equation-free form is
+-- recovered by inspecting the lookup (`wf-inspect` — the scrutinee does not
+-- refine the goal), and the invariant is transported through `subst`.
+wf-inspect : ∀ {a} {A : Set a} (x : A) → ∃[ y ] (y ≡ x)
+wf-inspect x = x , refl
+
+tstep-no :
+  ∀ S u pw → accs-lookup (ts-accs S) u ≡ nothing →
+  t-step S (tc-auth u pw) ≡ (S , tr-login-failed)
+tstep-no S u pw h
+  with accs-lookup (ts-accs S) u | h
+... | nothing | refl = refl
+
+tstep-failed :
+  ∀ S u pw st vis → accs-lookup (ts-accs S) u ≡ just (st , vis) → st ≢ pw →
+  t-step S (tc-auth u pw) ≡ (S , tr-login-failed)
+tstep-failed S u pw st vis h hne
+  with accs-lookup (ts-accs S) u | h
+... | just (st′ , vis′) | refl
+  with st′ ≟ₛ pw
+... | yes p = ⊥-elim (hne p)
+... | no _ = refl
+
+tstep-succ :
+  ∀ S u pw st vis → accs-lookup (ts-accs S) u ≡ just (st , vis) → st ≡ pw →
+  t-step S (tc-auth u pw) ≡
+  (tstore (ts-accs S) (ts-posts S)
+          ((ts-nsid S , u , false) ∷ ts-sess S)
+          (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S))
+  , tr-issued-session (ts-nsid S))
+tstep-succ S u pw st vis h heq
+  with accs-lookup (ts-accs S) u | h
+... | just (st′ , vis′) | refl
+  with st′ ≟ₛ pw
+... | yes _ = refl
+... | no np = ⊥-elim (np heq)
+
+-- The success store keeps the invariant: the new row is `active u` for the
+-- account's owner `u`, and the account table is untouched, so the account
+-- equation `h` is the answer.  Every other session is the one it was (the
+-- head decision `ts-nsid S ≟ₙ sid` is driven, and then `t-session-at` of
+-- the new store is `t-session-at` of the old one).
+wf-login-succ-eq :
+  ∀ S u st vis →
+  accs-lookup (ts-accs S) u ≡ just (st , vis) →
+  wf-valid-sessions S →
+  wf-valid-sessions
+    (tstore (ts-accs S) (ts-posts S)
+            ((ts-nsid S , u , false) ∷ ts-sess S)
+            (ts-fols S) (ts-tls S) (ts-npid S) (suc (ts-nsid S)))
+wf-login-succ-eq S u st vis h hvs {sid} {u′} hsess
+  with ts-nsid S ≟ₙ sid
+... | no _ = hvs hsess
+... | yes _
+  with hsess
+... | refl = (st , vis) , h
+
+wf-login-just :
+  ∀ S u pw st vis →
+  accs-lookup (ts-accs S) u ≡ just (st , vis) →
+  wf-valid-sessions S →
+  wf-valid-sessions (proj₁ (t-step S (tc-auth u pw)))
+wf-login-just S u pw st vis h hvs
+  with st ≟ₛ pw
+... | no np =
+  subst (λ p → wf-valid-sessions (proj₁ p))
+        (sym (tstep-failed S u pw st vis h np)) hvs
+... | yes p =
+  subst (λ p → wf-valid-sessions (proj₁ p))
+        (sym (tstep-succ S u pw st vis h p))
+        (wf-login-succ-eq S u st vis h hvs)
+
+wf-login-valid-sessions :
+  ∀ S u pw →
+  wf-valid-sessions S →
+  wf-valid-sessions (proj₁ (t-step S (tc-auth u pw)))
+wf-login-valid-sessions S u pw hvs
+  with wf-inspect (accs-lookup (ts-accs S) u)
+... | (nothing , eq) =
+  subst (λ p → wf-valid-sessions (proj₁ p))
+        (sym (tstep-no S u pw (sym eq))) hvs
+... | (just (st , vis) , eq) =
+  wf-login-just S u pw st vis (sym eq) hvs
+
+-- The flip `logout` performs, read off the looked-up row: the row with the
+-- revoked id answers `just (u , true)` when it was there, `nothing` when it
+-- was not.
+wf-revoke-flag : Maybe (String × Bool) → Maybe (String × Bool)
+wf-revoke-flag nothing        = nothing
+wf-revoke-flag (just (u , _)) = just (u , true)
+
+-- `sess-lookup` on a cons head, one stage at a time: the decision the head
+-- row's own key makes sits directly under the cons, so a single `with`
+-- drives it.  Chaining these lemmas keeps every refinement stage explicit —
+-- a `t-revoke-sess` reduction exposes the tail's decision only after the
+-- head's own has been driven, which no single `with` pass can catch.
+wf-sess-lookup-cons-yes :
+  ∀ (s k : Nat) (u : String) (r : Bool)
+    (xs : List (Nat × String × Bool)) →
+  s ≡ k → sess-lookup ((s , u , r) ∷ xs) k ≡ just (u , r)
+wf-sess-lookup-cons-yes s k u r xs eq
+  with s ≟ₙ k
+... | yes _ = refl
+... | no ne = ⊥-elim (ne eq)
+
+wf-sess-lookup-cons-no :
+  ∀ (s k : Nat) (u : String) (r : Bool)
+    (xs : List (Nat × String × Bool)) →
+  s ≢ k → sess-lookup ((s , u , r) ∷ xs) k ≡ sess-lookup xs k
+wf-sess-lookup-cons-no s k u r xs ne
+  with s ≟ₙ k
+... | yes eq = ⊥-elim (ne eq)
+... | no _ = refl
+
+-- The flip read off the looked-up row: the head row's equation chains the
+-- two single-stage lemmas above (the `no` branch falls through to the tail,
+-- the `yes` branch flips the head's own flag).
+wf-revoke-sess-lookup :
+  ∀ (es : List (Nat × String × Bool)) (sid : Nat) →
+  sess-lookup (t-revoke-sess es sid) sid ≡ wf-revoke-flag (sess-lookup es sid)
+wf-revoke-sess-lookup [] sid = refl
+wf-revoke-sess-lookup ((s , u , r) ∷ es) sid
+  with s ≟ₙ sid
+... | no ne =
+  trans (wf-sess-lookup-cons-no s sid u r (t-revoke-sess es sid) ne)
+        (wf-revoke-sess-lookup es sid)
+... | yes pe =
+  wf-sess-lookup-cons-yes s sid u true (t-revoke-sess es sid) pe
+
+-- The flip changes the answer of every id but its own.  The head's equation
+-- `s ≡ sid` and the side condition `sid₀ ≢ sid` give `s ≢ sid₀`, so both
+-- lookups fall through to the tail (helper-chained); the remaining branch
+-- drives the head's own decision against `sid₀`.
+wf-revoke-sess-lookup-other :
+  ∀ (es : List (Nat × String × Bool)) (sid sid₀ : Nat) →
+  sid₀ ≢ sid →
+  sess-lookup (t-revoke-sess es sid) sid₀ ≡ sess-lookup es sid₀
+wf-revoke-sess-lookup-other [] sid sid₀ ne = refl
+wf-revoke-sess-lookup-other ((s , u , r) ∷ es) sid sid₀ ne
+  with s ≟ₙ sid
+... | yes ps =
+  trans (wf-sess-lookup-cons-no s sid₀ u true (t-revoke-sess es sid)
+          (λ p → ne (trans (sym p) ps)))
+    (trans (wf-revoke-sess-lookup-other es sid sid₀ ne)
+       (sym (wf-sess-lookup-cons-no s sid₀ u r es
+             (λ p → ne (trans (sym p) ps)))))
+... | no _
+  with s ≟ₙ sid₀
+... | yes pe = refl
+... | no ne' = wf-revoke-sess-lookup-other es sid sid₀ ne
+
+wf-status : Maybe (String × Bool) → SessionStatus
+wf-status nothing           = unused
+wf-status (just (u , false)) = active u
+wf-status (just (u , true))  = revoked
+
+-- `t-session-at` reads off the looked-up row: driving the lookup refines both
+-- sides to the same constructor.
+wf-t-session-at :
+  ∀ S sid →
+  t-session-at S sid ≡ wf-status (sess-lookup (ts-sess S) sid)
+wf-t-session-at S sid
+  with sess-lookup (ts-sess S) sid
+... | nothing = refl
+... | just (u , false) = refl
+... | just (u , true) = refl
+
+-- The revoked id's own answer, read off the flip: `revoked` or `unused`,
+-- never `active`.
+wf-revoke-kills-eq :
+  ∀ S sid →
+  t-session-at (tstore (ts-accs S) (ts-posts S)
+    (t-revoke-sess (ts-sess S) sid)
+    (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) sid ≡
+  wf-status (wf-revoke-flag (sess-lookup (ts-sess S) sid))
+wf-revoke-kills-eq S sid =
+  trans (wf-t-session-at
+    (tstore (ts-accs S) (ts-posts S)
+      (t-revoke-sess (ts-sess S) sid)
+      (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) sid)
+  (cong wf-status (wf-revoke-sess-lookup (ts-sess S) sid))
+
+wf-revoke-kills :
+  ∀ S sid {u : String} →
+  wf-status (wf-revoke-flag (sess-lookup (ts-sess S) sid)) ≡ active u → ⊥
+wf-revoke-kills S sid {u} h
+  with sess-lookup (ts-sess S) sid
+... | just (u₁ , _) = ⊥-elim (wf-active≢revoked (sym h))
+... | nothing = ⊥-elim (wf-active≢unused (sym h))
+
+-- The flip changes the session answer of every id but its own.
+wf-revoke-sess-session-at-no :
+  ∀ S sid sid₀ →
+  sid₀ ≢ sid →
+  t-session-at (tstore (ts-accs S) (ts-posts S)
+    (t-revoke-sess (ts-sess S) sid)
+    (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) sid₀ ≡
+  t-session-at S sid₀
+wf-revoke-sess-session-at-no S sid sid₀ ne =
+  trans (wf-t-session-at
+    (tstore (ts-accs S) (ts-posts S)
+      (t-revoke-sess (ts-sess S) sid)
+      (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) sid₀)
+  (trans (cong wf-status
+    (wf-revoke-sess-lookup-other (ts-sess S) sid sid₀ ne))
+  (sym (wf-t-session-at S sid₀)))
+
+-- The flip keeps the invariant: a session other than the revoked one is the
+-- one it was (`wf-revoke-sess-session-at-no`), and the revoked id itself
+-- answers `revoked` or `unused` after the flip — never `active`, so the
+-- session equation is contradictory (`wf-revoke-kills`, fed by the session
+-- equation transported along `sid₀ ≡ sid`).
+wf-revoke-preserves :
+  ∀ S sid →
+  wf-valid-sessions S →
+  wf-valid-sessions
+    (tstore (ts-accs S) (ts-posts S)
+            (t-revoke-sess (ts-sess S) sid)
+            (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+wf-revoke-preserves S sid hvs {sid₀} {u₀} hsess
+  with sid₀ ≟ₙ sid
+... | yes p =
+  ⊥-elim (wf-revoke-kills S sid
+    (trans (sym (wf-revoke-kills-eq S sid))
+      (subst (λ w → t-session-at
+        (tstore (ts-accs S) (ts-posts S)
+          (t-revoke-sess (ts-sess S) sid)
+          (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S)) w
+        ≡ active u₀)
+        p hsess)))
+... | no ne =
+  hvs (trans (sym (wf-revoke-sess-session-at-no S sid sid₀ ne)) hsess)
+
+-- `logout` keeps the invariant: an unused or revoked id is `failed-access`
+-- (the world untouched), and a valid session's flip keeps every other
+-- session's answer and revokes the logged-out one.
+wf-logout-valid-sessions :
+  ∀ S sid →
+  wf-valid-sessions S →
+  wf-valid-sessions (proj₁ (t-step S (tc-revoke sid)))
+wf-logout-valid-sessions S sid hvs
+  with t-valid? S sid
+... | nothing = hvs
+... | just _ = wf-revoke-preserves S sid hvs
+
+-- The flow keeps the invariant: every step preserves it, so it holds for
+-- every store the flow visits.
+wf-valid-sessions-flow :
+  ∀ cs S → wf-valid-sessions S → wf-valid-sessions (proj₁ (wf-seq S cs))
+wf-valid-sessions-flow [] S hvs = hvs
+wf-valid-sessions-flow (wfa-signup u pw ∷ cs) S hvs =
+  wf-valid-sessions-flow cs _ (wf-signup-valid-sessions S u pw hvs)
+wf-valid-sessions-flow (wfa-login u pw ∷ cs) S hvs =
+  wf-valid-sessions-flow cs _ (wf-login-valid-sessions S u pw hvs)
+wf-valid-sessions-flow (wfa-logout sid ∷ cs) S hvs =
+  wf-valid-sessions-flow cs _ (wf-logout-valid-sessions S sid hvs)
 --------------------------------------------------------------------------------
 -- 12. The tweet-creation flow over the wire: post-tweet, post-reply, get-tweet
 --

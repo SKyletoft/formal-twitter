@@ -606,6 +606,20 @@ mod tests {
 		);
 	}
 
+	/// The stored accounts, ascending by username: the `account-at` answers
+	/// of every registered name at once.
+	fn account_rows(conn: &mut SqliteConnection) -> Vec<(String, String, i32)> {
+		accounts::table
+			.select((
+				accounts::username,
+				accounts::password,
+				accounts::default_visibility,
+			))
+			.order(accounts::username.asc())
+			.load::<(String, String, i32)>(conn)
+			.expect("the accounts table satisfies its schema constraints")
+	}
+
 	// -- register -------------------------------------------------------------
 
 	/// A fresh name registers with `account passwd everyone` and the outcome
@@ -640,6 +654,69 @@ mod tests {
 			world.account_at("alice").map(|a| a.password),
 			Some("secret".to_string())
 		);
+
+		drop(db);
+	}
+
+	/// `create-account`'s frame clause, pointwise: a fresh signup stores
+	/// `account passwd everyone` under its own name and leaves every other
+	/// answer — the other accounts, every session, every post, every follow,
+	/// the timeline — unchanged.
+	/// Proof: `t-create-account-frame` in ImplProofs.agda.
+	#[test]
+	fn register_leaves_other_accounts_and_state_unchanged() {
+		let (db, mut conn) = setup("register-frame");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let pid = publish_id(&mut conn, alice, "hello", None);
+		follow(&mut conn, bob, "alice");
+		let before_accounts = account_rows(&mut conn);
+		let before_post = {
+			let mut world = World::new(&mut conn);
+			world.post_at(pid)
+		};
+		let before_timeline = {
+			let mut world = World::new(&mut conn);
+			world.newest_first()
+		};
+
+		assert_eq!(register(&mut conn, "carol", "pw"), Outcome::Success);
+
+		// The accounts table gained exactly carol's row: every other name's
+		// answer is unchanged (the `∀ u1` clause of `create-account`).
+		let mut expected = before_accounts;
+		expected.push((
+			"carol".to_string(),
+			"pw".to_string(),
+			Visibility::Everyone as i32,
+		));
+		expected.sort();
+		assert_eq!(account_rows(&mut conn), expected);
+
+		let mut world = World::new(&mut conn);
+		assert_eq!(
+			world
+				.account_at("carol")
+				.map(|a| (a.password, a.default_visibility)),
+			Some(("pw".to_string(), Visibility::Everyone))
+		);
+		// Sessions, posts, follows and the timeline are untouched (the
+		// `∀ {sid pid u1 u2}` clause).
+		assert_eq!(
+			world.session_at(alice),
+			SessionStatus::Active("alice".to_string())
+		);
+		assert_eq!(
+			world.session_at(bob),
+			SessionStatus::Active("bob".to_string())
+		);
+		assert_eq!(world.post_at(pid), before_post);
+		assert_eq!(world.newest_first(), before_timeline);
+		assert!(world.follows("bob", "alice"));
+		assert!(!world.follows("carol", "alice"));
+		assert!(!world.follows("alice", "carol"));
 
 		drop(db);
 	}

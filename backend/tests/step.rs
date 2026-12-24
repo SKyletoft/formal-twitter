@@ -521,22 +521,31 @@ impl Arbitrary for Cmd {
 	}
 }
 
-/// A generated scenario: a setup phase and a random action sequence.
+/// A generated scenario: a setup phase, a random action sequence, and the
+/// action index the restart variants cut at (`None` when there is no action
+/// to cut at).
 #[derive(Clone, Debug)]
 struct Scenario {
 	setup_users: usize,
 	setup_posts: usize,
 	actions: Vec<Cmd>,
+	cut: Option<usize>,
 }
 
 impl Arbitrary for Scenario {
 	fn arbitrary(g: &mut Gen) -> Self {
+		let actions: Vec<Cmd> = (0..usize::arbitrary(g) % 13)
+			.map(|_| Cmd::arbitrary(g))
+			.collect();
+		let cut = match actions.is_empty() {
+			true => None,
+			false => Some(usize::arbitrary(g) % actions.len()),
+		};
 		Scenario {
 			setup_users: 1 + usize::arbitrary(g) % 4,
 			setup_posts: usize::arbitrary(g) % 5,
-			actions: (0..usize::arbitrary(g) % 13)
-				.map(|_| Cmd::arbitrary(g))
-				.collect(),
+			actions,
+			cut,
 		}
 	}
 }
@@ -762,7 +771,7 @@ fn apply_one(
 	posts: &mut Vec<i32>,
 	cmd: &Cmd,
 	ctx: &str,
-) -> Result<(), String> {
+) -> Result<Outcome, String> {
 	let command = cmd.to_command(sids, posts);
 	// `failed-access` reads the `before` world: a session that the command
 	// itself revokes is still valid for this step.
@@ -796,7 +805,7 @@ fn apply_one(
 			"{ctx}: {command:?} answered {outcome:?} but the worlds disagree:\nstored {stored:?}\nmodel {modelled_state:?}"
 		));
 	}
-	Ok(())
+	Ok(outcome)
 }
 
 /// Drive a whole scenario: the setup phase (register and log in the cast,
@@ -855,6 +864,265 @@ fn run_scenario(sc: &Scenario, keep: Option<fn(&Cmd) -> bool>) -> Result<(), Str
 	Ok(())
 }
 
+/// Drive a scenario of the auth flow, checking the account-lookup invariant
+/// after every step: the stored accounts table is exactly the set of records
+/// `create-account` stored — a successful signup adds `(password, everyone)`
+/// under its name, and every other step (a duplicate signup, a login, a
+/// logout) leaves every answer unchanged — and every `active` stored session
+/// is owned by a created name (`only-valid-sessions`).
+/// Proof: `wf-accs-persist`, `wf-created-persists`, `wf-duplicate-inert-accs`
+/// and the `wf-valid-sessions` family in ImplProofs.agda section 11.5; the
+/// single-step shapes are `t-create-account-frame` and
+/// `t-register-duplicate-inert`.
+fn run_account_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+	let mut created: BTreeMap<String, (String, i32)> = BTreeMap::new();
+
+	for (u, name) in NAMES.iter().enumerate().take(sc.setup_users) {
+		let outcome = apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Register(u, u + 1),
+			"setup register",
+		)?;
+		if outcome == Outcome::Success {
+			created.insert(
+				name.to_string(),
+				(format!("pw{}", u + 1), Visibility::Everyone as i32),
+			);
+		}
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Authenticate(u, u + 1),
+			"setup login",
+		)?;
+	}
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			// Close the database and open it again: the file holds exactly
+			// what the flow stored, and the steps after the restart behave
+			// as if it had not happened (the reentrancy contract).
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = state_from_db(&mut conn);
+			if reopened != state_from_model(&model) {
+				return Err(format!(
+					"restart at {i}: the reopened database disagrees:\nstored {reopened:?}\nmodel {:?}",
+					state_from_model(&model)
+				));
+			}
+		}
+		if !is_register_logout(cmd) {
+			continue;
+		}
+		let outcome = apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		if let Cmd::Register(u, p) = cmd
+			&& outcome == Outcome::Success
+		{
+			created.insert(
+				NAMES[*u].to_string(),
+				(format!("pw{p}"), Visibility::Everyone as i32),
+			);
+		}
+		let stored = state_from_db(&mut conn);
+		if stored.accounts != created {
+			return Err(format!(
+				"action {i}: {cmd:?}: accounts {:?} are not the created records {:?}",
+				stored.accounts, created
+			));
+		}
+		// `only-valid-sessions`: an `active` session is owned by a name
+		// `create-account` stored.
+		for (sid, (owner, revoked)) in &stored.sessions {
+			if !revoked && !created.contains_key(owner) {
+				return Err(format!(
+					"action {i}: {cmd:?}: session {sid} is active for {owner}, which has no account"
+				));
+			}
+		}
+	}
+	Ok(())
+}
+
+/// The setup phase shared by the account-creation runners: register and log
+/// in the cast, recording the names that were actually created.
+fn setup_cast(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	sids: &mut Vec<i32>,
+	posts: &mut Vec<i32>,
+	sc: &Scenario,
+	registered: &mut BTreeSet<String>,
+) -> Result<(), String> {
+	for (u, name) in NAMES.iter().enumerate().take(sc.setup_users) {
+		let outcome = apply_one(
+			conn,
+			model,
+			sids,
+			posts,
+			&Cmd::Register(u, u + 1),
+			"setup register",
+		)?;
+		if outcome == Outcome::Success {
+			registered.insert(name.to_string());
+		}
+		apply_one(
+			conn,
+			model,
+			sids,
+			posts,
+			&Cmd::Authenticate(u, u + 1),
+			"setup login",
+		)?;
+	}
+	Ok(())
+}
+
+/// Drive a scenario checking the `create-account` frame at every *fresh*
+/// signup: the stored world gains exactly the account row `(name,
+/// (password, everyone))` — sessions, posts, follows and the timeline are
+/// identical before and after.  Duplicate signups belong to
+/// `run_account_duplicate`.  With `restart`, the database is closed and
+/// reopened at the scenario's cut, and the signups after it frame exactly
+/// their account rows as before.
+fn run_account_frame(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+	let mut registered: BTreeSet<String> = BTreeSet::new();
+	setup_cast(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		sc,
+		&mut registered,
+	)?;
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = state_from_db(&mut conn);
+			if reopened != state_from_model(&model) {
+				return Err(format!(
+					"restart at {i}: the reopened database disagrees:\nstored {reopened:?}\nmodel {:?}",
+					state_from_model(&model)
+				));
+			}
+		}
+		let before = if matches!(cmd, Cmd::Register(..)) {
+			Some(state_from_db(&mut conn))
+		} else {
+			None
+		};
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		if let (Some(before), Cmd::Register(u, p)) = (before, cmd)
+			&& !registered.contains(NAMES[*u])
+		{
+			let after = state_from_db(&mut conn);
+			let name = NAMES[*u].to_string();
+			let mut expected = before.clone();
+			expected.accounts.insert(
+				name.clone(),
+				(format!("pw{p}"), Visibility::Everyone as i32),
+			);
+			if after != expected {
+				return Err(format!(
+					"action {i}: the fresh signup of {name} changed more than its account row:\nbefore {before:?}\nafter {after:?}"
+				));
+			}
+			registered.insert(name);
+		}
+	}
+	Ok(())
+}
+
+/// Drive a scenario checking `failed-create-account` at every *duplicate*
+/// signup: the whole stored world — every accessor and the store itself — is
+/// identical before and after the step.  Fresh signups belong to
+/// `run_account_frame`.  With `restart`, the database is closed and reopened
+/// at the scenario's cut, and the duplicate signups after it stay inert as
+/// before.
+fn run_account_duplicate(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+	let mut registered: BTreeSet<String> = BTreeSet::new();
+	setup_cast(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		sc,
+		&mut registered,
+	)?;
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = state_from_db(&mut conn);
+			if reopened != state_from_model(&model) {
+				return Err(format!(
+					"restart at {i}: the reopened database disagrees:\nstored {reopened:?}\nmodel {:?}",
+					state_from_model(&model)
+				));
+			}
+		}
+		let before = if matches!(cmd, Cmd::Register(..)) {
+			Some(state_from_db(&mut conn))
+		} else {
+			None
+		};
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		if let (Some(before), Cmd::Register(u, _)) = (before, cmd)
+			&& registered.contains(NAMES[*u])
+		{
+			let after = state_from_db(&mut conn);
+			if before != after {
+				return Err(format!(
+					"action {i}: the duplicate signup of {} changed the world:\nbefore {before:?}\nafter {after:?}",
+					NAMES[*u]
+				));
+			}
+		}
+	}
+	Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The properties
 // ---------------------------------------------------------------------------
@@ -901,6 +1169,48 @@ quickcheck! {
 	/// `t-login-failed`, `t-logout`, `t-access-inert` in ImplProofs.agda.
 	fn prop_register_logout(sc: Scenario) -> bool {
 		run_scenario(&sc, Some(is_register_logout)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The `create-account` frame over a random sequence: every fresh signup
+	/// stores `(password, everyone)` under its name and changes no other
+	/// accessor — the accounts table gains exactly that row, while sessions,
+	/// posts, follows and the timeline stay identical.
+	/// Proof: `t-create-account-frame` and its frame clause
+	/// `t-accs-lookup-cons-no`, ImplProofs.agda section 8.6.
+	fn prop_create_account_frame(sc: Scenario) -> bool {
+		run_account_frame(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The same flow with the database closed and reopened at the cut: the
+	/// reopened file holds exactly what the flow stored, and the signups after
+	/// the restart frame exactly their account rows as before.
+	/// Proof: `t-create-account-frame` and its frame clause
+	/// `t-accs-lookup-cons-no`, ImplProofs.agda section 8.6; the restart
+	/// checks the reentrancy contract `boot-preserves-data` (section 1).
+	fn prop_create_account_frame_restarts(sc: Scenario) -> bool {
+		run_account_frame(&sc, true).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// `failed-create-account` over a random sequence: a duplicate signup
+	/// answers `signup-failed` and leaves the whole stored world — every
+	/// accessor and the store itself — identical before and after.
+	/// Proof: `t-register-duplicate-inert`, ImplProofs.agda section 8.6.
+	fn prop_create_account_duplicate(sc: Scenario) -> bool {
+		run_account_duplicate(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The same flow with the database closed and reopened at the cut: the
+	/// reopened file holds exactly what the flow stored, and the duplicate
+	/// signups after the restart stay inert as before.
+	/// Proof: `t-register-duplicate-inert`, ImplProofs.agda section 8.6; the
+	/// restart checks the reentrancy contract `boot-preserves-data`
+	/// (section 1).
+	fn prop_create_account_duplicate_restarts(sc: Scenario) -> bool {
+		run_account_duplicate(&sc, true).unwrap_or_else(|e| panic!("{e}"));
 		true
 	}
 
@@ -972,6 +1282,34 @@ quickcheck! {
 	/// Proof: `t-access-inert` in ImplProofs.agda.
 	fn prop_expired_inert(sc: Scenario) -> bool {
 		run_scenario(&sc, None).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Account creation and lookup invariants over a random auth sequence
+	/// (signup, login, logout), checked after every step: the stored accounts
+	/// table is exactly the records `create-account` stored — a fresh signup
+	/// adds `(password, everyone)` under its name, a duplicate answers
+	/// `signup-failed` and changes no answer, and no later step loses or
+	/// alters an account — and every `active` stored session is owned by a
+	/// created name (`only-valid-sessions`).
+	/// Proof: `wf-accs-persist`, `wf-created-persists`,
+	/// `wf-duplicate-inert-accs` and the `wf-valid-sessions` family in
+	/// ImplProofs.agda section 11.5; the single-step shapes are
+	/// `t-create-account-frame` and `t-register-duplicate-inert`.
+	fn prop_account_persistence(sc: Scenario) -> bool {
+		run_account_scenario(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The same flow with the database closed and reopened at the cut: the
+	/// reopened file holds exactly what the flow stored — accounts and active
+	/// sessions alike — and the invariants after the restart are the ones the
+	/// steps keep proving.
+	/// Proof: the `wf-valid-sessions` family and `wf-accs-persist`,
+	/// ImplProofs.agda section 11.5; the restart checks the reentrancy
+	/// contract `boot-preserves-data` (section 1).
+	fn prop_account_persistence_restarts(sc: Scenario) -> bool {
+		run_account_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
 		true
 	}
 }
