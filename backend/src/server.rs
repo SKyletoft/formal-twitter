@@ -88,7 +88,13 @@ pub fn rebuild(method: Method, target: &str, headers: &HeaderMap<'_>, body: &str
 
 /// The status and JSON body a [`ParseError`] maps to: an unknown route or
 /// method is a 404, every other rejection a 400.
-fn parse_error_response(e: ParseError) -> (Status, Json<ApiError>) {
+///
+/// Public so `tests/response_serialization.rs` can pin all six variants at
+/// the function level: three of them (`MissingContentLength`,
+/// `BadContentLength`, `TruncatedBody`) are unreachable over the wire (the
+/// module docs above), and the integration-test crate cannot see a private
+/// function.
+pub fn parse_error_response(e: ParseError) -> (Status, Json<ApiError>) {
 	let (status, error, message) = match e {
 		ParseError::BadRoute => (
 			Status::NotFound,

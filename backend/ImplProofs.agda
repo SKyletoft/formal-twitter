@@ -3789,6 +3789,322 @@ wd-signup {user} {pass} huser
   rewrite rt-user-pass {user} {pass} huser
   = refl
 
+-- 10.1 Response serialization: the JSON shape of commands and errors
+--
+-- The spec fixes `Command` (`Twitter.agda:111`) and `from-input`
+-- (`Interface.agda:346`), but no JSON encoding: the wire body of a response
+-- is a transport contract of the backend.  `backend/src/server.rs` answers a
+-- successful dispatch with serde's default externally tagged encoding of
+-- `Command` (`step.rs`): the variant name (`Publish`, `ReadPost`, …) is the
+-- single key, the variant's fields the value in declaration order, and
+-- `Option` as the number or `null`.  The lemmas below model that encoding
+-- over the section 8.1 `TCommand` (the `String` carrier of `step.rs`'s
+-- `Command`), in the style of 9.5: postulate-free `refl` equations pinning
+-- the shape, each cited by the test in `tests/response_serialization.rs`
+-- that checks it.  The twelve `js-*` lemmas pin the exact object of every
+-- constructor (`command_json_shape_is_externally_tagged`); `jmaybe-just`
+-- and `jmaybe-nothing` pin the `Some`/`none` rendering the same test checks
+-- in both shapes; `ser-key∈names` states the ∀-shaped fact
+-- `prop_command_json_names_the_constructor` checks: every command
+-- serializes under one of the twelve variant names.
+--
+-- The same subsection pins the error responses: `parse_error_response` maps
+-- every `ParseError` to a status and the two-field JSON body
+-- `{"error": …, "message": …}` (`ApiError`).  The six `er-*` lemmas copy the
+-- Rust table and the six `er-body-*` lemmas its two-key body; the three
+-- transport variants unreachable over the wire (`MissingContentLength`,
+-- `BadContentLength`, `TruncatedBody` — Rocket's HTTP parsing rejects those
+-- requests first) are checked at the function level by
+-- `tests/response_serialization.rs` (the reachable ones are also checked
+-- over the wire in `tests/server.rs`).
+
+-- The JSON carrier: numbers, strings, `null`, and objects as field lists
+-- (serde_json's value tree, restricted to what the responses contain).
+data JValue : Set where
+  jnum  : Nat → JValue
+  jstr  : String → JValue
+  jnull : JValue
+  jobj  : List (String × JValue) → JValue
+
+-- `Option<i32>` as serde renders it: `just n` is the number, `nothing` is
+-- `null` (the `parent` field of `publish`, the `sid` of the two timeline
+-- reads).
+jmaybe : Maybe Nat → JValue
+jmaybe (just n) = jnum n
+jmaybe nothing  = jnull
+
+-- The two rendering equations, at the shapes of the table test.
+jmaybe-just : ∀ n → jmaybe (just n) ≡ jnum n
+jmaybe-just _ = refl
+
+jmaybe-nothing : jmaybe nothing ≡ jnull
+jmaybe-nothing = refl
+
+-- The externally tagged encoding of `Command` (`step.rs`): one clause per
+-- constructor, the variant name as the single key, the fields in
+-- declaration order (the argument order of `TCommand`).
+ser-command : TCommand → JValue
+ser-command (tc-publish sid txt parent) =
+  jobj ( ("Publish" , jobj ( ("sid" , jnum sid)
+                           ∷ ("text" , jstr txt)
+                           ∷ ("parent" , jmaybe parent)
+                           ∷ [] ))
+       ∷ [] )
+ser-command (tc-delete sid pid) =
+  jobj ( ("Delete" , jobj ( ("sid" , jnum sid) ∷ ("pid" , jnum pid) ∷ [] ))
+       ∷ [] )
+ser-command (tc-read-post msid pid) =
+  jobj ( ("ReadPost" , jobj ( ("sid" , jmaybe msid) ∷ ("pid" , jnum pid) ∷ [] ))
+       ∷ [] )
+ser-command (tc-personal sid n) =
+  jobj ( ("ReadPersonalTimeline" , jobj ( ("sid" , jnum sid) ∷ ("n" , jnum n) ∷ [] ))
+       ∷ [] )
+ser-command (tc-global msid n) =
+  jobj ( ("ReadGlobalTimeline" , jobj ( ("sid" , jmaybe msid) ∷ ("n" , jnum n) ∷ [] ))
+       ∷ [] )
+ser-command (tc-auth username password) =
+  jobj ( ("Authenticate" , jobj ( ("username" , jstr username)
+                                 ∷ ("password" , jstr password)
+                                 ∷ [] ))
+       ∷ [] )
+ser-command (tc-revoke sid) =
+  jobj ( ("RevokeToken" , jobj ( ("sid" , jnum sid) ∷ [] )) ∷ [] )
+ser-command (tc-register username password) =
+  jobj ( ("Register" , jobj ( ("username" , jstr username)
+                             ∷ ("password" , jstr password)
+                             ∷ [] ))
+       ∷ [] )
+ser-command (tc-follow sid followee) =
+  jobj ( ("Follow" , jobj ( ("sid" , jnum sid) ∷ ("followee" , jstr followee) ∷ [] ))
+       ∷ [] )
+ser-command (tc-unfollow sid followee) =
+  jobj ( ("Unfollow" , jobj ( ("sid" , jnum sid) ∷ ("followee" , jstr followee) ∷ [] ))
+       ∷ [] )
+ser-command (tc-like sid pid) =
+  jobj ( ("Like" , jobj ( ("sid" , jnum sid) ∷ ("pid" , jnum pid) ∷ [] )) ∷ [] )
+ser-command (tc-unlike sid pid) =
+  jobj ( ("Unlike" , jobj ( ("sid" , jnum sid) ∷ ("pid" , jnum pid) ∷ [] )) ∷ [] )
+
+-- The exact object of every constructor (the rows of
+-- `command_json_shape_is_externally_tagged`; the optional fields in both
+-- shapes go through `jmaybe`, pinned by its two equations above).
+js-publish : ∀ sid txt parent →
+  ser-command (tc-publish sid txt parent)
+  ≡ jobj ( ("Publish" , jobj ( ("sid" , jnum sid)
+                             ∷ ("text" , jstr txt)
+                             ∷ ("parent" , jmaybe parent)
+                             ∷ [] ))
+         ∷ [] )
+js-publish _ _ _ = refl
+
+js-delete : ∀ sid pid →
+  ser-command (tc-delete sid pid)
+  ≡ jobj ( ("Delete" , jobj ( ("sid" , jnum sid) ∷ ("pid" , jnum pid) ∷ [] )) ∷ [] )
+js-delete _ _ = refl
+
+js-read-post : ∀ msid pid →
+  ser-command (tc-read-post msid pid)
+  ≡ jobj ( ("ReadPost" , jobj ( ("sid" , jmaybe msid) ∷ ("pid" , jnum pid) ∷ [] )) ∷ [] )
+js-read-post _ _ = refl
+
+js-personal-timeline : ∀ sid n →
+  ser-command (tc-personal sid n)
+  ≡ jobj ( ("ReadPersonalTimeline" , jobj ( ("sid" , jnum sid) ∷ ("n" , jnum n) ∷ [] )) ∷ [] )
+js-personal-timeline _ _ = refl
+
+js-global-timeline : ∀ msid n →
+  ser-command (tc-global msid n)
+  ≡ jobj ( ("ReadGlobalTimeline" , jobj ( ("sid" , jmaybe msid) ∷ ("n" , jnum n) ∷ [] )) ∷ [] )
+js-global-timeline _ _ = refl
+
+js-auth : ∀ username password →
+  ser-command (tc-auth username password)
+  ≡ jobj ( ("Authenticate" , jobj ( ("username" , jstr username)
+                                  ∷ ("password" , jstr password)
+                                  ∷ [] ))
+         ∷ [] )
+js-auth _ _ = refl
+
+js-revoke : ∀ sid →
+  ser-command (tc-revoke sid)
+  ≡ jobj ( ("RevokeToken" , jobj ( ("sid" , jnum sid) ∷ [] )) ∷ [] )
+js-revoke _ = refl
+
+js-register : ∀ username password →
+  ser-command (tc-register username password)
+  ≡ jobj ( ("Register" , jobj ( ("username" , jstr username)
+                              ∷ ("password" , jstr password)
+                              ∷ [] ))
+         ∷ [] )
+js-register _ _ = refl
+
+js-follow : ∀ sid followee →
+  ser-command (tc-follow sid followee)
+  ≡ jobj ( ("Follow" , jobj ( ("sid" , jnum sid) ∷ ("followee" , jstr followee) ∷ [] )) ∷ [] )
+js-follow _ _ = refl
+
+js-unfollow : ∀ sid followee →
+  ser-command (tc-unfollow sid followee)
+  ≡ jobj ( ("Unfollow" , jobj ( ("sid" , jnum sid) ∷ ("followee" , jstr followee) ∷ [] )) ∷ [] )
+js-unfollow _ _ = refl
+
+js-like : ∀ sid pid →
+  ser-command (tc-like sid pid)
+  ≡ jobj ( ("Like" , jobj ( ("sid" , jnum sid) ∷ ("pid" , jnum pid) ∷ [] )) ∷ [] )
+js-like _ _ = refl
+
+js-unlike : ∀ sid pid →
+  ser-command (tc-unlike sid pid)
+  ≡ jobj ( ("Unlike" , jobj ( ("sid" , jnum sid) ∷ ("pid" , jnum pid) ∷ [] )) ∷ [] )
+js-unlike _ _ = refl
+
+-- The twelve variant names, in declaration order (the mirror of the `NAMES`
+-- array of `tests/response_serialization.rs`), and the table's size.
+cmd-names : List String
+cmd-names = "Publish" ∷ "Delete" ∷ "ReadPost" ∷ "ReadPersonalTimeline" ∷
+            "ReadGlobalTimeline" ∷ "Authenticate" ∷ "RevokeToken" ∷ "Register" ∷
+            "Follow" ∷ "Unfollow" ∷ "Like" ∷ "Unlike" ∷ []
+
+names-12 : length cmd-names ≡ 12
+names-12 = refl
+
+-- The serialization key of a command: the variant name.
+ser-key : TCommand → String
+ser-key (tc-publish _ _ _)  = "Publish"
+ser-key (tc-delete _ _)     = "Delete"
+ser-key (tc-read-post _ _)  = "ReadPost"
+ser-key (tc-personal _ _)   = "ReadPersonalTimeline"
+ser-key (tc-global _ _)     = "ReadGlobalTimeline"
+ser-key (tc-auth _ _)       = "Authenticate"
+ser-key (tc-revoke _)       = "RevokeToken"
+ser-key (tc-register _ _)   = "Register"
+ser-key (tc-follow _ _)     = "Follow"
+ser-key (tc-unfollow _ _)   = "Unfollow"
+ser-key (tc-like _ _)       = "Like"
+ser-key (tc-unlike _ _)     = "Unlike"
+
+-- `ser-key∈names`: every command serializes under one of the twelve names
+-- (the ∀-shaped fact `prop_command_json_names_the_constructor` checks on
+-- generated commands; the twelve clauses are the twelve constructors, as
+-- `route?-known`'s thirteen are the thirteen routes).
+ser-key∈names : ∀ c → ser-key c ∈ cmd-names
+ser-key∈names (tc-publish _ _ _)  = here
+ser-key∈names (tc-delete _ _)     = there here
+ser-key∈names (tc-read-post _ _)  = there (there here)
+ser-key∈names (tc-personal _ _)   = there (there (there here))
+ser-key∈names (tc-global _ _)     = there (there (there (there here)))
+ser-key∈names (tc-auth _ _)       = there (there (there (there (there here))))
+ser-key∈names (tc-revoke _)       = there (there (there (there (there (there here)))))
+ser-key∈names (tc-register _ _)   = there (there (there (there (there (there (there here))))))
+ser-key∈names (tc-follow _ _)     = there (there (there (there (there (there (there (there here)))))))
+ser-key∈names (tc-unfollow _ _)   = there (there (there (there (there (there (there (there (there here))))))))
+ser-key∈names (tc-like _ _)       = there (there (there (there (there (there (there (there (there (there here)))))))))
+ser-key∈names (tc-unlike _ _)     = there (there (there (there (there (there (there (there (there (there (there here))))))))))
+
+-- The six `ParseError` variants (`request.rs`), one per constructor, and
+-- the two statuses `parse_error_response` answers with.
+data PErr : Set where
+  pe-bad-route              : PErr
+  pe-missing-content-length : PErr
+  pe-bad-content-length     : PErr
+  pe-truncated-body         : PErr
+  pe-wrong-field-count      : PErr
+  pe-bad-number             : PErr
+
+data Http : Set where
+  http-400 : Http
+  http-404 : Http
+
+-- `parse_error_response` (`server.rs`): the status, the variant name and the
+-- message of every `ParseError`, copied from the Rust table — an unknown
+-- route or method is a 404, every other rejection a 400.
+err-resp : PErr → Http × (String × String)
+err-resp pe-bad-route =
+  http-404 , ("BadRoute" , "the route or method is not one of the thirteen API endpoints")
+err-resp pe-missing-content-length =
+  http-400 , ("MissingContentLength" , "the request has no Content-Length header")
+err-resp pe-bad-content-length =
+  http-400 , ("BadContentLength" , "the body does not match the advertised Content-Length")
+err-resp pe-truncated-body =
+  http-400 , ("TruncatedBody" , "the request ends before the advertised body")
+err-resp pe-wrong-field-count =
+  http-400 , ("WrongFieldCount" , "the body does not have the field count the endpoint expects")
+err-resp pe-bad-number =
+  http-400 , ("BadNumber" , "a numeric field is not a canonical decimal within the i32 bound")
+
+-- The six rows of `parse_error_response_maps_every_variant`
+-- (`tests/response_serialization.rs`), status, name and message at once.
+er-bad-route : err-resp pe-bad-route ≡
+  (http-404 , ("BadRoute" , "the route or method is not one of the thirteen API endpoints"))
+er-bad-route = refl
+
+er-missing-content-length : err-resp pe-missing-content-length ≡
+  (http-400 , ("MissingContentLength" , "the request has no Content-Length header"))
+er-missing-content-length = refl
+
+er-bad-content-length : err-resp pe-bad-content-length ≡
+  (http-400 , ("BadContentLength" , "the body does not match the advertised Content-Length"))
+er-bad-content-length = refl
+
+er-truncated-body : err-resp pe-truncated-body ≡
+  (http-400 , ("TruncatedBody" , "the request ends before the advertised body"))
+er-truncated-body = refl
+
+er-wrong-field-count : err-resp pe-wrong-field-count ≡
+  (http-400 , ("WrongFieldCount" , "the body does not have the field count the endpoint expects"))
+er-wrong-field-count = refl
+
+er-bad-number : err-resp pe-bad-number ≡
+  (http-400 , ("BadNumber" , "a numeric field is not a canonical decimal within the i32 bound"))
+er-bad-number = refl
+
+-- The error body: the two-field JSON object `{"error": …, "message": …}`
+-- (`ApiError`'s serialization), built from the table above.
+err-body : PErr → JValue
+err-body e =
+  jobj ( ("error" , jstr (proj₁ (proj₂ (err-resp e))))
+       ∷ ("message" , jstr (proj₂ (proj₂ (err-resp e))))
+       ∷ [] )
+
+-- The body of every variant: the two keys in declaration order
+-- (`api_error_json_shape` and the body assertion of
+-- `parse_error_response_maps_every_variant`).
+er-body-bad-route : err-body pe-bad-route ≡
+  jobj ( ("error" , jstr "BadRoute")
+       ∷ ("message" , jstr "the route or method is not one of the thirteen API endpoints")
+       ∷ [] )
+er-body-bad-route = refl
+
+er-body-missing-content-length : err-body pe-missing-content-length ≡
+  jobj ( ("error" , jstr "MissingContentLength")
+       ∷ ("message" , jstr "the request has no Content-Length header")
+       ∷ [] )
+er-body-missing-content-length = refl
+
+er-body-bad-content-length : err-body pe-bad-content-length ≡
+  jobj ( ("error" , jstr "BadContentLength")
+       ∷ ("message" , jstr "the body does not match the advertised Content-Length")
+       ∷ [] )
+er-body-bad-content-length = refl
+
+er-body-truncated-body : err-body pe-truncated-body ≡
+  jobj ( ("error" , jstr "TruncatedBody")
+       ∷ ("message" , jstr "the request ends before the advertised body")
+       ∷ [] )
+er-body-truncated-body = refl
+
+er-body-wrong-field-count : err-body pe-wrong-field-count ≡
+  jobj ( ("error" , jstr "WrongFieldCount")
+       ∷ ("message" , jstr "the body does not have the field count the endpoint expects")
+       ∷ [] )
+er-body-wrong-field-count = refl
+
+er-body-bad-number : err-body pe-bad-number ≡
+  jobj ( ("error" , jstr "BadNumber")
+       ∷ ("message" , jstr "a numeric field is not a canonical decimal within the i32 bound")
+       ∷ [] )
+er-body-bad-number = refl
+
 --------------------------------------------------------------------------------
 -- 11. The authentication flow over the wire: signup, login, logout
 --
