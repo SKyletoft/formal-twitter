@@ -1376,6 +1376,195 @@ mod tests {
 		drop(db);
 	}
 
+	/// The Rust shape of Agda's `Sublist`: `needle` is a subsequence of
+	/// `hay`.
+	fn is_sublist(needle: &[i32], hay: &[i32]) -> bool {
+		let mut rest = hay;
+		for &n in needle {
+			match rest.iter().position(|&h| h == n) {
+				Some(i) => rest = &rest[i + 1..],
+				None => return false,
+			}
+		}
+		true
+	}
+
+	fn is_prefix(short: &[i32], long: &[i32]) -> bool {
+		long.starts_with(short)
+	}
+
+	fn timeline_of(result: Outcome) -> Vec<i32> {
+		match result {
+			Outcome::ReturnedTimeline(ids) => ids,
+			other => panic!("expected a timeline, got {other:?}"),
+		}
+	}
+
+	/// Timeline reads return posts in the stored newest-first order: the
+	/// global read keeps the readable posts (public live ones anonymously),
+	/// the personal read only followed authors, and both lists descend in
+	/// publication time — each a subsequence of the stored list.
+	/// Proof: `t-timelines`, `t-timeline-personal-sub-tls` in ImplProofs.agda.
+	#[test]
+	fn timeline_reads_preserve_newest_first_order() {
+		let (db, mut conn) = setup("tl-order");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let a1 = publish_id(&mut conn, alice, "a1", None);
+		let b1 = publish_id(&mut conn, bob, "b1", None);
+		let a2 = publish_id(&mut conn, alice, "a2", None);
+		// The full read is the publication history reversed.
+		let anon = timeline_of(
+			step(&mut conn, Command::ReadGlobalTimeline { sid: None, n: 100 }).unwrap(),
+		);
+		assert_eq!(anon, vec![a2, b1, a1]);
+		// The personal read keeps bob's posts, in the same order.
+		follow(&mut conn, alice, "bob");
+		let personal = timeline_of(
+			step(
+				&mut conn,
+				Command::ReadPersonalTimeline { sid: alice, n: 100 },
+			)
+			.unwrap(),
+		);
+		assert_eq!(personal, vec![b1]);
+		assert!(is_sublist(&personal, &anon));
+		drop(db);
+	}
+
+	/// Personal reads at increasing `n` are prefixes of each other and never
+	/// longer than `n`: `take n` is monotone and length-bounded.
+	/// Proof: `t-take-mono`, `t-take-length` in ImplProofs.agda.
+	#[test]
+	fn timeline_take_length_and_monotone() {
+		let (db, mut conn) = setup("tl-mono");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		follow(&mut conn, alice, "bob");
+		let b1 = publish_id(&mut conn, bob, "b1", None);
+		let b2 = publish_id(&mut conn, bob, "b2", None);
+		let b3 = publish_id(&mut conn, bob, "b3", None);
+		let mut prev: Vec<i32> = vec![];
+		for n in 0..=4 {
+			let ids = timeline_of(
+				step(&mut conn, Command::ReadPersonalTimeline { sid: alice, n }).unwrap(),
+			);
+			assert!(ids.len() <= n);
+			assert!(is_prefix(&prev, &ids));
+			prev = ids;
+		}
+		assert_eq!(prev, vec![b3, b2, b1]);
+		drop(db);
+	}
+
+	/// The personal read and the anonymous global read are subsequences of
+	/// the logged-in global read at full `n`.
+	/// Proof: `t-timelines-personal⊑global-in`, `t-timelines-anon⊑global-in`
+	/// in ImplProofs.agda.
+	#[test]
+	fn timeline_personal_is_sublist_of_global() {
+		let (db, mut conn) = setup("tl-sublist");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		register(&mut conn, "carol", "secret");
+		make_followers_only(&mut conn, "carol");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let carol = login(&mut conn, "carol", "secret");
+		let a1 = publish_id(&mut conn, alice, "a1", None);
+		let b1 = publish_id(&mut conn, bob, "b1", None);
+		let c1 = publish_id(&mut conn, carol, "c1", None);
+		follow(&mut conn, alice, "carol");
+		let anon = timeline_of(
+			step(&mut conn, Command::ReadGlobalTimeline { sid: None, n: 100 }).unwrap(),
+		);
+		let global = timeline_of(
+			step(
+				&mut conn,
+				Command::ReadGlobalTimeline {
+					sid: Some(alice),
+					n: 100,
+				},
+			)
+			.unwrap(),
+		);
+		let personal = timeline_of(
+			step(
+				&mut conn,
+				Command::ReadPersonalTimeline { sid: alice, n: 100 },
+			)
+			.unwrap(),
+		);
+		assert_eq!(anon, vec![b1, a1]);
+		assert_eq!(global, vec![c1, b1, a1]);
+		assert_eq!(personal, vec![c1]);
+		assert!(is_sublist(&personal, &global));
+		assert!(is_sublist(&anon, &global));
+		drop(db);
+	}
+
+	/// Timeline reads never change stored state — accounts, posts, and
+	/// session bookkeeping are inert — and repeated reads are stable,
+	/// including reads with an expired session.
+	/// Proof: `wf-global-anon-inert`, `wf-global-in-inert`,
+	/// `wf-global-expired-inert`, `wf-personal-inert`,
+	/// `wf-personal-expired-inert` and `t-access-inert` in ImplProofs.agda.
+	#[test]
+	fn timeline_reads_are_inert() {
+		let (db, mut conn) = setup("tl-inert");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		register(&mut conn, "carol", "secret");
+		make_followers_only(&mut conn, "carol");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let carol = login(&mut conn, "carol", "secret");
+		publish_id(&mut conn, alice, "a1", None);
+		publish_id(&mut conn, bob, "b1", None);
+		publish_id(&mut conn, carol, "c1", None);
+		follow(&mut conn, alice, "carol");
+		let accounts = account_rows(&mut conn);
+		let mut world = World::new(&mut conn);
+		let (newest, posts, sessions) = (
+			world.newest_first(),
+			world.used_post_ids(),
+			world.used_session_ids(),
+		);
+		for cmd in [
+			Command::ReadGlobalTimeline { sid: None, n: 0 },
+			Command::ReadGlobalTimeline {
+				sid: Some(alice),
+				n: 3,
+			},
+			Command::ReadPersonalTimeline { sid: alice, n: 100 },
+			Command::ReadPersonalTimeline {
+				sid: alice + 500,
+				n: 100,
+			},
+			Command::ReadGlobalTimeline {
+				sid: Some(alice + 500),
+				n: 10,
+			},
+		] {
+			let _ = step(&mut conn, cmd).unwrap();
+			assert_eq!(account_rows(&mut conn), accounts);
+			let mut world = World::new(&mut conn);
+			assert_eq!(world.newest_first(), newest);
+			assert_eq!(world.used_post_ids(), posts);
+			assert_eq!(world.used_session_ids(), sessions);
+		}
+		// Repeated reads are stable.
+		assert_eq!(
+			step(&mut conn, Command::ReadGlobalTimeline { sid: None, n: 10 }).unwrap(),
+			step(&mut conn, Command::ReadGlobalTimeline { sid: None, n: 10 }).unwrap()
+		);
+		drop(db);
+	}
+
 	// -- read-post ------------------------------------------------------------
 
 	/// `read-post-logged-in` returns the post's fields when `can-read-post`

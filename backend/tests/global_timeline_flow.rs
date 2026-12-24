@@ -1258,6 +1258,18 @@ fn timeline(xs: Vec<i32>) -> (Status, Option<Value>) {
 	(Status::Ok, Some(serde_json::json!({ "timeline": xs })))
 }
 
+/// The ids a timeline answer carries, for the monotonicity checks.
+fn timeline_ids(json: &Option<Value>) -> Vec<i32> {
+	json.as_ref()
+		.expect("a timeline answer")
+		.get("timeline")
+		.and_then(Value::as_array)
+		.expect("the timeline array")
+		.iter()
+		.map(|x| x.as_i64().expect("an unquoted JSON number") as i32)
+		.collect()
+}
+
 /// Sign up `username`/`password` and log in, returning the session id.
 async fn login_with(flow: &Flow, username: &str, password: &str) -> i32 {
 	flow.signup(username, password).await;
@@ -1466,6 +1478,19 @@ async fn global_timeline_take_n_edges() {
 		timeline(vec![p3, p2, p1]),
 		"n beyond the count logged in"
 	);
+
+	// The reads at increasing `n` are prefixes of each other and never
+	// longer than `n` — `take n` is monotone and length-bounded, the wire
+	// shape of `t-take-mono` and `t-take-length` in ImplProofs.agda.
+	let mut prev: Vec<i32> = vec![];
+	for n in 0..=10 {
+		let (status, json) = flow.global_timeline(None, n).await;
+		assert_eq!(status, Status::Ok, "anonymous read at n = {n}");
+		let ids = timeline_ids(&json);
+		assert!(ids.len() <= n, "n = {n} returned {} ids", ids.len());
+		assert!(ids.starts_with(&prev), "n = {n} broke the prefix chain");
+		prev = ids;
+	}
 	flow.shutdown().await;
 }
 

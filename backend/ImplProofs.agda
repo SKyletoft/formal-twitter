@@ -2352,6 +2352,454 @@ t-timelines-global-in S sid n u vis h
 ... | just (u' , vis') | refl = refl
 
 --------------------------------------------------------------------------------
+-- timeline read invariants
+--
+-- Derived invariants of the three timeline expressions above, checked by
+-- `run_timeline_scenario` and `prop_timeline_invariants` in `tests/step.rs`
+-- (the restart variant `prop_timeline_invariants_restarts`, the take/filter
+-- composition identity `prop_timeline_composition`) and by the unit tests
+-- `timeline_reads_preserve_newest_first_order`,
+-- `timeline_take_length_and_monotone`,
+-- `timeline_personal_is_sublist_of_global` and `timeline_reads_are_inert`
+-- in `src/step.rs`.  The invariants, in the
+-- shape the checks verify them:
+--
+-- * subsequence of the stored newest-first list (`t-take-sublist`,
+--   `t-filter?-sublist`, `t-take-filter-sublist`, `t-take-filter²-sub`),
+-- * length at most `n` (`t-take-length`),
+-- * no duplicate ids (`t-take-uniq`, `t-filter?-uniq`, `uniq-sublist`),
+-- * monotone in `n`: a smaller read is a prefix of a larger one
+--   (`t-take-mono`),
+-- * membership: a returned id is in the stored list and passes the filters
+--   (`t-filter?-∈⁺`, `t-filter?-∈⁻`, `t-personal-timeline-∈⇒`),
+-- * the anonymous and personal global reads are subsets of the logged-in one
+--   at full `n` (`t-filter?-is-pub⊑can-read`, `t-take-all`,
+--   `t-take-filter⊑`),
+-- * `take` and `filter` compose: truncating before or after the filter
+--   agrees whenever the truncated filter is long enough
+--   (`t-filter?-take-prefix`, `t-take-append`, `t-filter?-compose-take`),
+-- * a read never changes the store — anonymous, logged-in and personal,
+--   valid or expired (`wf-global-anon-inert`, `wf-global-in-inert`,
+--   `wf-global-expired-inert`, `wf-personal-inert`,
+--   `wf-personal-expired-inert`, §15.2 and §16.2).
+--------------------------------------------------------------------------------
+
+-- `true` and `false` are distinct constructors (the mirror of
+-- `false≢true` in §8.3, for the impossible branches below).
+true≢false : true ≡ false → ⊥
+true≢false ()
+
+-- Decidable equality on `Bool`, giving `f x ≡ true` as an unpinned
+-- hypothesis: deciding it keeps `f x` neutral, which the membership lemmas
+-- need (a plain `with f x` pins it and `refl` then fails).
+_≟ᵇ_ : (x y : Bool) → Dec (x ≡ y)
+true  ≟ᵇ true  = yes refl
+true  ≟ᵇ false = no true≢false
+false ≟ᵇ true  = no false≢true
+false ≟ᵇ false = yes refl
+
+-- Head-reduction of the filter, driven by the decision so `f x` stays
+-- neutral: an element the test keeps heads the filtered list, one it drops
+-- does not.
+filter-true : ∀ f x xs → f x ≡ true → t-filter? f (x ∷ xs) ≡ x ∷ t-filter? f xs
+filter-true f x xs eq
+  with f x
+... | true  = refl
+... | false = ⊥-elim (false≢true eq)
+
+filter-false : ∀ f x xs → f x ≢ true → t-filter? f (x ∷ xs) ≡ t-filter? f xs
+filter-false f x xs neq
+  with f x
+... | true  = ⊥-elim (neq refl)
+... | false = refl
+
+-- `Sublist`: `xs` is a subsequence of `ys` — the order-preserving
+-- "reads as a sublist of" relation the timeline checks verify (a returned
+-- list is a sublist of the stored newest-first list).
+data Sublist : List Nat → List Nat → Set where
+  sub-nil   : ∀ {xs} → Sublist [] xs
+  sub-here  : ∀ {x xs ys} → Sublist xs ys → Sublist (x ∷ xs) (x ∷ ys)
+  sub-there : ∀ {x xs ys} → Sublist xs ys → Sublist xs (x ∷ ys)
+
+-- `Prefix`: `xs` is a prefix of `ys` — the shape the monotone-in-`n` check
+-- verifies between two reads of the same world.
+data Prefix : List Nat → List Nat → Set where
+  pre-nil  : ∀ {ys} → Prefix [] ys
+  pre-cons : ∀ {x xs ys} → Prefix xs ys → Prefix (x ∷ xs) (x ∷ ys)
+
+-- Membership survives a sublist: an id in the shorter list is in the longer.
+∈-sublist : ∀ {xs ys} → Sublist xs ys → ∀ {x} → x ∈ xs → x ∈ ys
+∈-sublist (sub-nil)      ()
+∈-sublist (sub-here p)   here       = here
+∈-sublist (sub-here p)   (there m) = there (∈-sublist p m)
+∈-sublist (sub-there p)  m         = there (∈-sublist p m)
+
+-- Uniqueness survives a sublist: the spec's `uniq newest-first` hypothesis
+-- on the stored list gives every returned list its uniqueness.
+uniq-sublist : ∀ {xs ys} → Sublist xs ys → uniq ys → uniq xs
+uniq-sublist (sub-nil)    _           = tt
+uniq-sublist (sub-here {x = x} {xs = xs} {ys = ys} p) (x∉ys , uq-ys) =
+  (λ x∈xs → x∉ys (∈-sublist p x∈xs)) , uniq-sublist p uq-ys
+uniq-sublist (sub-there p) uq = uniq-sublist p (proj₂ uq)
+
+-- Transitivity of `≤` on the guard sizes (the standard library's is not
+-- imported here).
+≤-trans : ∀ {m n o} → m ≤ n → n ≤ o → m ≤ o
+≤-trans z≤n      _        = z≤n
+≤-trans (s≤s h)  (s≤s h₂) = s≤s (≤-trans h h₂)
+
+-- Each natural is at most its successor.
+n≤sn : ∀ n → n ≤ suc n
+n≤sn zero    = z≤n
+n≤sn (suc n) = s≤s (n≤sn n)
+
+-- Length is monotone in a sublist — the guard plumbing for the subset
+-- relation below.
+sub-length : ∀ {xs ys} → Sublist xs ys → length xs ≤ length ys
+sub-length {[]}       _             = z≤n
+sub-length {x₀ ∷ xs′} (sub-here  q) = s≤s (sub-length q)
+sub-length {x₀ ∷ xs′} (sub-there q) = ≤-trans (sub-length q) (n≤sn _)
+
+-- TAKE
+--
+-- The truncation the three expressions apply on top of the filters: the
+-- length bound, the sublist shape, monotonicity in `n` and uniqueness.
+
+t-take-length : ∀ n xs → length (t-take n xs) ≤ n
+t-take-length zero    xs       = z≤n
+t-take-length (suc k) []       = z≤n
+t-take-length (suc k) (x ∷ xs) = s≤s (t-take-length k xs)
+
+t-take-sublist : ∀ n xs → Sublist (t-take n xs) xs
+t-take-sublist zero    xs       = sub-nil
+t-take-sublist (suc k) []       = sub-nil
+t-take-sublist (suc k) (x ∷ xs) = sub-here (t-take-sublist k xs)
+
+-- The first `n` entries of a sublist stay a sublist of the same target.
+t-take-sub-of-sub : ∀ {A B} → Sublist A B → ∀ n → Sublist (t-take n A) B
+t-take-sub-of-sub (sub-nil)        zero    = sub-nil
+t-take-sub-of-sub (sub-nil)        (suc k) = sub-nil
+t-take-sub-of-sub (sub-here s)     zero    = sub-nil
+t-take-sub-of-sub (sub-here s)     (suc k) = sub-here (t-take-sub-of-sub s k)
+t-take-sub-of-sub (sub-there s)    zero    = sub-nil
+t-take-sub-of-sub (sub-there s)    (suc k) = sub-there (t-take-sub-of-sub s (suc k))
+
+-- Monotone in `n`: a smaller read is a prefix of a larger one — the
+-- monotone-in-`n` check between consecutive reads.
+t-take-mono : ∀ m n xs → m ≤ n → Prefix (t-take m xs) (t-take n xs)
+t-take-mono zero    n       xs       h       = pre-nil
+t-take-mono (suc k) zero    xs       ()
+t-take-mono (suc k) (suc j) []       (s≤s h) = pre-nil
+t-take-mono (suc k) (suc j) (x ∷ xs) (s≤s h) =
+  pre-cons (t-take-mono k j xs h)
+
+-- `take` past the end of a list is the identity — the full-read shape the
+-- subset checks use (`n` larger than the stored list).
+t-take-all : ∀ n xs → length xs ≤ n → t-take n xs ≡ xs
+t-take-all zero    []       h       = refl
+t-take-all zero    (x ∷ xs) ()
+t-take-all (suc k) []       h       = refl
+t-take-all (suc k) (x ∷ xs) (s≤s h) =
+  cong (x ∷_) (t-take-all k xs h)
+
+-- Uniqueness of a read: the stored list has no duplicate id (the spec's
+-- `uniq newest-first`), so neither does any truncation of it.
+t-take-uniq : ∀ n xs → uniq xs → uniq (t-take n xs)
+t-take-uniq n xs uq = uniq-sublist (t-take-sublist n xs) uq
+
+-- FILTER
+
+t-filter?-sublist : ∀ f xs → Sublist (t-filter? f xs) xs
+t-filter?-sublist f []       = sub-nil
+t-filter?-sublist f (x ∷ xs)
+  with f x
+... | true  = sub-here (t-filter?-sublist f xs)
+... | false = sub-there (t-filter?-sublist f xs)
+
+-- The take of a filter is a sublist of the source: the subsequence check
+-- for the anonymous and logged-in global reads.
+t-take-filter-sublist : ∀ n f xs → Sublist (t-take n (t-filter? f xs)) xs
+t-take-filter-sublist n f xs = t-take-sub-of-sub (t-filter?-sublist f xs) n
+
+-- A take of a *double* filter is a sublist of the source: the subsequence
+-- check for the personal read.  Direct induction — the two filters peel
+-- together, so no transitivity of `Sublist` is needed anywhere.
+t-take-filter²-sub : ∀ f g n xs →
+  Sublist (t-take n (t-filter? f (t-filter? g xs))) xs
+t-take-filter²-sub f g zero    xs       = sub-nil
+t-take-filter²-sub f g (suc k) []       = sub-nil
+t-take-filter²-sub f g (suc k) (x ∷ xs)
+  with g x
+... | false = sub-there (t-take-filter²-sub f g (suc k) xs)
+... | true
+  with f x
+... | true  = sub-here (t-take-filter²-sub f g k xs)
+... | false = sub-there (t-take-filter²-sub f g (suc k) xs)
+
+-- Membership in a filter: the element is in the source and passes the test
+-- (the membership check for the anonymous and logged-in reads).  Deciding
+-- `f x ≟ᵇ true` keeps `f x` neutral, so the equation survives the `here`
+-- unification.  Layout: a nested `with` block runs to the end of the
+-- definition, so the clause carrying it comes last.
+t-filter?-∈⁺ : ∀ f y xs → y ∈ t-filter? f xs → y ∈ xs × f y ≡ true
+t-filter?-∈⁺ f y []       ()
+t-filter?-∈⁺ f y (x ∷ xs) m∈
+  with f x ≟ᵇ true
+... | no neq = let rec = t-filter?-∈⁺ f y xs (subst (λ ls → y ∈ ls) (filter-false f x xs neq) m∈) in (there (proj₁ rec) , proj₂ rec)
+... | yes eq with subst (λ ls → y ∈ ls) (filter-true f x xs eq) m∈
+...   | here    = here , eq
+...   | there m = there (proj₁ (t-filter?-∈⁺ f y xs m)) , proj₂ (t-filter?-∈⁺ f y xs m)
+
+-- Membership preservation, tail step: an element kept in the tail filter
+-- survives the filtered cons whatever the head's test says (single `with`,
+-- so no nesting is needed here).
+∈-filter-cons : ∀ f y x xs → y ∈ t-filter? f xs → y ∈ t-filter? f (x ∷ xs)
+∈-filter-cons f y x xs m∈
+  with f x
+... | true  = there m∈
+... | false = m∈
+
+-- Membership in a filter: an element of the source that passes the test is
+-- in the filtered list (the other direction of the membership check).  The
+-- only nested `with f x` sits in the final `here` clause — Agda cannot
+-- resume `with m∈` once a nested block starts.
+t-filter?-∈⁻ : ∀ f y xs → y ∈ xs → f y ≡ true → y ∈ t-filter? f xs
+t-filter?-∈⁻ f y []       ()       hfy
+t-filter?-∈⁻ f y (x ∷ xs) m∈ hfy
+  with m∈
+... | there m = ∈-filter-cons f y x xs (t-filter?-∈⁻ f y xs m hfy)
+... | here
+  with f x
+... | true  = here
+... | false = ⊥-elim (false≢true hfy)
+
+-- Cons step, head kept by both filters: the multi-with pins both tests at
+-- once, so both filter heads reduce and `sub-here` applies directly.
+mono-cons-keep : ∀ f g x xs → f x ≡ true → g x ≡ true →
+  Sublist (t-filter? f xs) (t-filter? g xs) →
+  Sublist (t-filter? f (x ∷ xs)) (t-filter? g (x ∷ xs))
+mono-cons-keep f g x xs hfx hgx sub
+  with f x | g x
+... | true  | true  = sub-here sub
+... | true  | false = ⊥-elim (false≢true hgx)
+... | false | _     = ⊥-elim (false≢true hfx)
+
+-- Cons step, head dropped by the left filter (kept neutral via `≟ᵇ`, so the
+-- left reduction is transported with `filter-false`).  The tail case split
+-- lives in its own lemma: branch terms there are bare constructors, avoiding
+-- fresh `t-filter?` occurrences that would stay stuck under the abstraction.
+mono-cons-drop-tail : ∀ f g x xs →
+  Sublist (t-filter? f xs) (t-filter? g xs) →
+  Sublist (t-filter? f xs) (t-filter? g (x ∷ xs))
+mono-cons-drop-tail f g x xs sub
+  with g x
+... | true  = sub-there sub
+... | false = sub
+
+mono-cons-drop : ∀ f g x xs → f x ≢ true →
+  Sublist (t-filter? f xs) (t-filter? g xs) →
+  Sublist (t-filter? f (x ∷ xs)) (t-filter? g (x ∷ xs))
+mono-cons-drop f g x xs neq sub =
+  subst (λ a → Sublist a (t-filter? g (x ∷ xs)))
+        (sym (filter-false f x xs neq))
+        (mono-cons-drop-tail f g x xs sub)
+
+-- Pointwise test implication gives a sublist: the anonymous global read
+-- only keeps what the logged-in one keeps, and the personal read's inner
+-- filter only keeps what the outer one keeps.
+t-filter?-monotone : ∀ (f g : Nat → Bool) xs →
+  (∀ x → f x ≡ true → g x ≡ true) →
+  Sublist (t-filter? f xs) (t-filter? g xs)
+t-filter?-monotone f g []       h = sub-nil
+t-filter?-monotone f g (x ∷ xs) h
+  with f x ≟ᵇ true
+... | yes eq = mono-cons-keep f g x xs eq (h x eq) (t-filter?-monotone f g xs h)
+... | no neq = mono-cons-drop f g x xs neq (t-filter?-monotone f g xs h)
+
+-- The subset relation between two filtered reads, at a full `n`: the point
+-- is that a full read is the filter itself (`t-take-all`), so the relation
+-- reduces to `t-filter?-monotone` — no induction over the list, and the
+-- guard on the larger read's length also guards the smaller one's (a
+-- sublist's length is monotone, `sub-length`).  This is the Agda shape of
+-- the full-read subset checks.
+t-take-filter⊑ : ∀ f g n xs →
+  (∀ x → f x ≡ true → g x ≡ true) →
+  length (t-filter? g xs) ≤ n →
+  Sublist (t-take n (t-filter? f xs)) (t-take n (t-filter? g xs))
+t-take-filter⊑ f g n xs hyp hlen =
+  subst (λ ls → Sublist (t-take n (t-filter? f xs)) ls)
+        (sym (t-take-all n (t-filter? g xs) hlen))
+        (subst (λ ls → Sublist ls (t-filter? g xs))
+               (sym (t-take-all n (t-filter? f xs)
+                 (≤-trans (sub-length (t-filter?-monotone f g xs hyp)) hlen)))
+               (t-filter?-monotone f g xs hyp))
+
+-- Uniqueness of a filtered read.
+t-filter?-uniq : ∀ f xs → uniq xs → uniq (t-filter? f xs)
+t-filter?-uniq f xs uq = uniq-sublist (t-filter?-sublist f xs) uq
+
+-- The `is-post-public` posts are exactly the readable ones the anonymous
+-- global read keeps a subset of: the public predicate implies the readable
+-- one, post by post.
+t-is-public?-some-post : ∀ S x →
+  t-is-public? S x ≡ true → ∃[ p ] posts-lookup (ts-posts S) x ≡ just p
+t-is-public?-some-post S x h
+  with posts-lookup (ts-posts S) x
+... | nothing = ⊥-elim (false≢true h)
+... | just p = p , refl
+
+t-is-public?-status : ∀ S x p →
+  t-is-public? S x ≡ true →
+  posts-lookup (ts-posts S) x ≡ just p →
+  tp-status p ≡ live
+t-is-public?-status S x p h eq
+  with posts-lookup (ts-posts S) x | eq
+... | nothing | ()
+... | just p' | refl
+  with tp-status p' | tp-vis p'
+... | deleted | everyone       = ⊥-elim (false≢true h)
+... | deleted | followers-only = ⊥-elim (false≢true h)
+... | live | _                = refl
+
+t-is-public?-vis : ∀ S x p →
+  t-is-public? S x ≡ true →
+  posts-lookup (ts-posts S) x ≡ just p →
+  tp-vis p ≡ everyone
+t-is-public?-vis S x p h eq
+  with posts-lookup (ts-posts S) x | eq
+... | nothing | ()
+... | just p' | refl
+  with tp-status p' | tp-vis p'
+... | deleted | everyone       = ⊥-elim (false≢true h)
+... | deleted | followers-only = ⊥-elim (false≢true h)
+... | live | followers-only    = ⊥-elim (false≢true h)
+... | live | everyone          = refl
+
+-- A public live post is readable by everyone: the post-based form of
+-- `can-read-post` decides on the post `t-post-at` has produced.
+t-can-read?-everyone-live : ∀ S u x p →
+  posts-lookup (ts-posts S) x ≡ just p →
+  tp-vis p ≡ everyone →
+  tp-status p ≡ live →
+  t-can-read? S u x ≡ true
+t-can-read?-everyone-live S u x p eq hv hs
+  with posts-lookup (ts-posts S) x | eq
+... | nothing | ()
+... | just p' | refl
+  with tp-status p | hs
+... | live | refl
+  with tp-vis p | hv
+... | everyone | refl = refl
+
+t-is-public?-⇒-can-read? : ∀ S u x →
+  t-is-public? S x ≡ true → t-can-read? S u x ≡ true
+t-is-public?-⇒-can-read? S u x h
+  with t-is-public?-some-post S x h
+... | p , eq =
+  t-can-read?-everyone-live S u x p eq
+    (t-is-public?-vis S x p h eq) (t-is-public?-status S x p h eq)
+
+t-filter?-is-pub⊑can-read : ∀ S u xs →
+  Sublist (t-filter? (t-is-public? S) xs) (t-filter? (t-can-read? S u) xs)
+t-filter?-is-pub⊑can-read S u xs =
+  t-filter?-monotone (t-is-public? S) (t-can-read? S u) xs
+                    (t-is-public?-⇒-can-read? S u)
+
+-- COMPOSITION
+--
+-- `take` and `filter` compose: truncating before or after the filter agrees
+-- whenever the truncated filter is long enough (`prop_timeline_composition`
+-- in `tests/step.rs` checks the same identity on a generated world's stored
+-- timeline).
+
+t-filter?-take-prefix : ∀ f m xs →
+  Prefix (t-filter? f (t-take m xs)) (t-filter? f xs)
+t-filter?-take-prefix f zero    xs       = pre-nil
+t-filter?-take-prefix f (suc k) []       = pre-nil
+t-filter?-take-prefix f (suc k) (x ∷ xs)
+  with f x
+... | true  = pre-cons (t-filter?-take-prefix f k xs)
+... | false = t-filter?-take-prefix f k xs
+
+prefix-append : ∀ {xs ys} → Prefix xs ys → ∃[ zs ] ys ≡ xs ++ zs
+prefix-append {ys = ys} pre-nil      = ys , refl
+prefix-append (pre-cons p)
+  with prefix-append p
+... | (zs , eq) = zs , cong (_∷_ _) eq
+
+t-take-append : ∀ n xs ys → n ≤ length xs → t-take n (xs ++ ys) ≡ t-take n xs
+t-take-append zero    xs       ys       h       = refl
+t-take-append (suc k) []       ys       ()
+t-take-append (suc k) (x ∷ xs) []       (s≤s h) =
+  cong (x ∷_) (t-take-append k xs [] h)
+t-take-append (suc k) (x ∷ xs) (y ∷ ys) (s≤s h) =
+  cong (x ∷_) (t-take-append k xs (y ∷ ys) h)
+
+t-filter?-compose-take : ∀ f m xs n →
+  n ≤ length (t-filter? f (t-take m xs)) →
+  t-take n (t-filter? f (t-take m xs)) ≡ t-take n (t-filter? f xs)
+t-filter?-compose-take f m xs n h
+  with prefix-append (t-filter?-take-prefix f m xs)
+... | (ys , eq) =
+  sym (trans (cong (t-take n) eq)
+             (t-take-append n (t-filter? f (t-take m xs)) ys h))
+
+-- COROLLARIES FOR THE THREE TIMELINE EXPRESSIONS
+
+-- The personal read is a sublist of the stored newest-first list.
+t-timeline-personal-sub-tls : ∀ S u n →
+  Sublist (t-take n (t-filter? (t-follows-author? S u)
+                                (t-filter? (t-can-read? S u) (ts-tls S))))
+          (ts-tls S)
+t-timeline-personal-sub-tls S u n =
+  t-take-filter²-sub (t-follows-author? S u) (t-can-read? S u) n (ts-tls S)
+
+-- Membership in the personal read: a returned id is in the stored list,
+-- readable and by a followed author — the membership check for personal
+-- reads.
+t-personal-timeline-∈⇒ : ∀ S u n y →
+  y ∈ t-take n (t-filter? (t-follows-author? S u)
+                          (t-filter? (t-can-read? S u) (ts-tls S))) →
+  y ∈ ts-tls S × t-can-read? S u y ≡ true × t-follows-author? S u y ≡ true
+t-personal-timeline-∈⇒ S u n y m∈
+  with t-filter?-∈⁺ (t-follows-author? S u) y
+       (t-filter? (t-can-read? S u) (ts-tls S))
+       (∈-sublist (t-take-sublist n _) m∈)
+... | (m1 , hfol)
+  with t-filter?-∈⁺ (t-can-read? S u) y (ts-tls S) m1
+... | (mTLS , hcan) = mTLS , hcan , hfol
+
+-- The subset relation between the returned lists at full `n`: the anonymous
+-- global read is a sublist of the logged-in one (public posts are readable),
+-- and the personal one is too (its inner filter is the logged-in one's).
+t-timelines-anon⊑global-in : ∀ S u n →
+  length (t-filter? (t-can-read? S u) (ts-tls S)) ≤ n →
+  Sublist (t-take n (t-filter? (t-is-public? S) (ts-tls S)))
+          (t-take n (t-filter? (t-can-read? S u) (ts-tls S)))
+t-timelines-anon⊑global-in S u n hlen =
+  t-take-filter⊑ (t-is-public? S) (t-can-read? S u) n (ts-tls S)
+    (λ x → t-is-public?-⇒-can-read? S u x) hlen
+
+t-timelines-personal⊑global-in : ∀ S u n →
+  length (t-filter? (t-can-read? S u) (ts-tls S)) ≤ n →
+  Sublist (t-take n (t-filter? (t-follows-author? S u)
+                                (t-filter? (t-can-read? S u) (ts-tls S))))
+          (t-take n (t-filter? (t-can-read? S u) (ts-tls S)))
+t-timelines-personal⊑global-in S u n hlen =
+  subst (λ ls → Sublist (t-take n (t-filter? (t-follows-author? S u)
+                                            (t-filter? (t-can-read? S u) (ts-tls S)))) ls)
+        (sym (t-take-all n (t-filter? (t-can-read? S u) (ts-tls S)) hlen))
+        (subst (λ ls → Sublist ls (t-filter? (t-can-read? S u) (ts-tls S)))
+               (sym (t-take-all n (t-filter? (t-follows-author? S u)
+                                             (t-filter? (t-can-read? S u) (ts-tls S)))
+                     (≤-trans (sub-length (t-filter?-sublist
+                                             (t-follows-author? S u)
+                                             (t-filter? (t-can-read? S u) (ts-tls S))))
+                              hlen)))
+               (t-filter?-sublist (t-follows-author? S u)
+                                   (t-filter? (t-can-read? S u) (ts-tls S))))
+
+--------------------------------------------------------------------------------
 -- read-post
 
 -- `read-post-logged-in`: a valid session reads a post it can read; the result

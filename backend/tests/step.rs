@@ -2035,6 +2035,431 @@ fn run_logged_in_read_scenario(sc: &Scenario, restart: bool) -> Result<(), Strin
 }
 
 // ---------------------------------------------------------------------------
+// Timeline read invariants
+// ---------------------------------------------------------------------------
+
+/// `sub` is `xs` read in order, skipping elements — the `Sublist` relation
+/// of ImplProofs.agda, the shape a timeline read has to the stored
+/// newest-first list.  The same shape as the `is_sublist` in the `src/step.rs`
+/// unit tests.
+fn is_sublist(sub: &[i32], xs: &[i32]) -> bool {
+	let mut rest = xs;
+	for &n in sub {
+		match rest.iter().position(|&h| h == n) {
+			Some(i) => rest = &rest[i + 1..],
+			None => return false,
+		}
+	}
+	true
+}
+
+/// `pre` is an initial segment of `xs` — the `Prefix` relation of
+/// ImplProofs.agda, the shape two reads of one world take between them.
+fn is_prefix(pre: &[i32], xs: &[i32]) -> bool {
+	xs.starts_with(pre)
+}
+
+/// Apply a timeline read, require a `returned-timeline` answer and an
+/// untouched store, and hand back the ids it returned.
+fn read_timeline(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	sids: &mut Vec<i32>,
+	posts: &mut Vec<i32>,
+	cmd: &Cmd,
+	ctx: &str,
+) -> Result<Vec<i32>, String> {
+	let before = state_from_db(conn);
+	let outcome = apply_one(conn, model, sids, posts, cmd, ctx)?;
+	let xs = match outcome {
+		Outcome::ReturnedTimeline(xs) => xs,
+		other => return Err(format!("{ctx}: answered {other:?}, not a timeline")),
+	};
+	if state_from_db(conn) != before {
+		return Err(format!("{ctx}: the read changed the stored world"));
+	}
+	Ok(xs)
+}
+
+/// The shape invariants of a returned timeline: at most `n` ids, a sublist
+/// of the stored newest-first list, no duplicate id.
+fn check_timeline_shape(model: &MWorld, xs: &[i32], n: usize, ctx: &str) -> Result<(), String> {
+	if xs.len() > n {
+		return Err(format!("{ctx}: returned {} ids for n = {n}", xs.len()));
+	}
+	if !is_sublist(xs, &model.timeline) {
+		return Err(format!(
+			"{ctx}: {xs:?} is not a sublist of the stored newest-first list {:?}",
+			model.timeline
+		));
+	}
+	let mut seen = BTreeSet::new();
+	for pid in xs {
+		if !seen.insert(*pid) {
+			return Err(format!("{ctx}: {xs:?} repeats {pid}"));
+		}
+	}
+	Ok(())
+}
+
+/// The membership invariant of a returned timeline: every id it keeps is one
+/// its filter keeps — public for the anonymous read, readable for the
+/// logged-in one, readable and by a followed author for the personal one.
+fn check_timeline_membership(
+	model: &MWorld,
+	kind: &str,
+	sid: i32,
+	xs: &[i32],
+	ctx: &str,
+) -> Result<(), String> {
+	match kind {
+		"personal" => {
+			let Some(user) = model.session_user(sid) else {
+				return Err(format!(
+					"{ctx}: the personal read with invalid session {sid} returned a timeline"
+				));
+			};
+			for pid in xs {
+				if !model.can_read(sid, *pid) {
+					return Err(format!(
+						"{ctx}: the personal read kept {pid}, which session {sid} cannot read"
+					));
+				}
+				let followed = model.posts.get(pid).is_some_and(|post| {
+					model.follows.contains(&(user.clone(), post.author.clone()))
+				});
+				if !followed {
+					return Err(format!(
+						"{ctx}: the personal read kept {pid}, whose author {user} does not follow"
+					));
+				}
+			}
+		}
+		"global-in" => {
+			for pid in xs {
+				if !model.can_read(sid, *pid) {
+					return Err(format!(
+						"{ctx}: the logged-in read kept {pid}, which session {sid} cannot read"
+					));
+				}
+			}
+		}
+		_ => {
+			for pid in xs {
+				if !model.is_public(*pid) {
+					return Err(format!(
+						"{ctx}: the anonymous read kept {pid}, which is not public and live"
+					));
+				}
+			}
+		}
+	}
+	Ok(())
+}
+
+/// A `take`/`filter` composition seed: the number of posts a generated
+/// world holds, the keep flags deciding which pass the filter, and the two
+/// truncation sizes.
+#[derive(Clone, Debug)]
+struct ComposeSeed {
+	count: usize,
+	keep: Vec<bool>,
+	m: usize,
+	n: usize,
+}
+
+impl Arbitrary for ComposeSeed {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let count = usize::arbitrary(g) % 9;
+		ComposeSeed {
+			count,
+			keep: (0..count).map(|_| bool::arbitrary(g)).collect(),
+			m: usize::arbitrary(g) % 10,
+			n: usize::arbitrary(g) % 10,
+		}
+	}
+}
+
+/// Drive a timeline scenario and check the read invariants at every step:
+/// the setup registers and logs in the cast and publishes `everyone` posts,
+/// the seeder adds `followers-only` posts (the `step` commands cannot
+/// produce them) together with a follow edge and the posts behind it, so
+/// that every read kind has a non-empty answer, then the three read kinds
+/// are probed at growing `n` in one world — each answer a prefix of the
+/// next, the monotonicity in `n` — read in full (`n = 1000`, past every
+/// post the scenario can hold), and finally driven by the kept actions.
+/// Every answer is compared with the model; every returned timeline is at
+/// most `n` long, a sublist of the stored newest-first list, free of
+/// duplicate ids, and keeps only ids its filter keeps; a read never changes
+/// the stored world.  With `restart`, the database is closed and reopened
+/// at the cut, and the stored world still tracks the model.
+/// Proof: `t-take-length`, `t-take-sublist`, `t-take-mono`, `t-take-uniq`,
+/// `t-filter?-sublist`, `t-filter?-∈⁺`, `t-filter?-∈⁻`, `t-filter?-uniq`,
+/// `t-take-filter-sublist`, `t-take-filter²-sub`,
+/// `t-timelines-anon⊑global-in`, `t-timelines-personal⊑global-in`,
+/// `t-personal-timeline-∈⇒`, `t-is-public?-⇒-can-read?`,
+/// `t-filter?-is-pub⊑can-read`, `t-timelines-expired`, and for the inertness
+/// of the three read forms, valid or expired, `wf-global-anon-inert`,
+/// `wf-global-in-inert`, `wf-global-expired-inert`, `wf-personal-inert`,
+/// `wf-personal-expired-inert` and `t-access-inert`, ImplProofs.agda
+/// "timeline read invariants", §15.2 and §16.2.
+fn run_timeline_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+
+	for u in 0..sc.setup_users {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Register(u, u + 1),
+			"setup register",
+		)?;
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Authenticate(u, u + 1),
+			"setup login",
+		)?;
+	}
+	for i in 0..sc.setup_posts {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Publish(0, i, None),
+			"setup post",
+		)?;
+	}
+	// Seed `followers-only` posts — the shape the personal read decides on by
+	// the follow edge, which no command produces — so the locked and the
+	// unlocked branches are both hit.
+	for i in 0..sc.setup_posts % 3 {
+		let pid = seed_post(
+			&mut conn,
+			&mut model,
+			NAMES[0],
+			&format!("private{i}"),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+			None,
+		);
+		posts.push(pid);
+	}
+	// The personal read decides on the follow edge, and no setup command
+	// produces one, so without an edge the personal read would answer `[]`
+	// in every scenario and its invariants would be checked vacuously.
+	// Seed the edge and the posts behind it: user 0 follows user 1 —
+	// registered here when the scenario kept the cast to one user — and
+	// user 1 authors one `everyone` post and one seeded `followers-only`
+	// post, so all three read kinds have a non-empty answer in every
+	// scenario.
+	if sc.setup_users < 2 {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Register(1, 2),
+			"setup register",
+		)?;
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Authenticate(1, 2),
+			"setup login",
+		)?;
+	}
+	apply_one(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Follow(0, 1),
+		"setup follow",
+	)?;
+	apply_one(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Publish(1, 100, None),
+		"setup post",
+	)?;
+	let pid = seed_post(
+		&mut conn,
+		&mut model,
+		NAMES[1],
+		"followed-private",
+		Visibility::FollowersOnly,
+		PostStatus::Live,
+		None,
+	);
+	posts.push(pid);
+
+	// The reading session: user 0's, valid since the setup and untouched so
+	// far — no revocation runs before the probe.
+	let reader = sid_of(0, &sids);
+
+	// Monotone probe: for each read kind, read at `n = 0..=6` back to back in
+	// one world — each answer a prefix of the next (`t-take-mono`).
+	for kind in ["personal", "global-anon", "global-in"] {
+		let mut prev: Option<Vec<i32>> = None;
+		for n in 0..=6usize {
+			let cmd = match kind {
+				"personal" => Cmd::Personal(0, n),
+				"global-anon" => Cmd::Global(None, n),
+				_ => Cmd::Global(Some(0), n),
+			};
+			let ctx = format!("probe {kind} n={n}");
+			let xs = read_timeline(&mut conn, &mut model, &mut sids, &mut posts, &cmd, &ctx)?;
+			check_timeline_shape(&model, &xs, n, &ctx)?;
+			check_timeline_membership(&model, kind, reader, &xs, &ctx)?;
+			if let Some(p) = &prev
+				&& !is_prefix(p, &xs)
+			{
+				return Err(format!(
+					"probe {kind}: the read at {n} returned {xs:?}, which does not extend the read at {} {p:?}",
+					n - 1
+				));
+			}
+			prev = Some(xs);
+		}
+	}
+
+	// Full reads: `n = 1000` is past every post the scenario can hold (at
+	// most 4 setup posts, 4 seeded, 12 published), so each full read is its
+	// read kind's whole filtered list.  The anonymous one is a sublist of
+	// the logged-in one — every public post is readable — and so is the
+	// personal one — its inner filter is the logged-in one's.
+	const FULL_N: usize = 1000;
+	let anon_full = read_timeline(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Global(None, FULL_N),
+		"full anonymous read",
+	)?;
+	let logged_full = read_timeline(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Global(Some(0), FULL_N),
+		"full logged-in read",
+	)?;
+	let personal_full = read_timeline(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Personal(0, FULL_N),
+		"full personal read",
+	)?;
+	// Non-vacuity: the seeded follow edge and the followed author's posts
+	// guarantee every full read returns something, so the membership and
+	// subset checks below run on non-empty lists — the personal one in
+	// particular would be empty without the edge, and its invariants
+	// vacuous.
+	if anon_full.is_empty() || logged_full.is_empty() || personal_full.is_empty() {
+		return Err(format!(
+			"full reads: the seeded world left a read vacuous: anon {anon_full:?}, logged {logged_full:?}, personal {personal_full:?}"
+		));
+	}
+	if !is_sublist(&anon_full, &logged_full) {
+		return Err(format!(
+			"full reads: the anonymous one {anon_full:?} is not a sublist of the logged-in one {logged_full:?}"
+		));
+	}
+	if !is_sublist(&personal_full, &logged_full) {
+		return Err(format!(
+			"full reads: the personal one {personal_full:?} is not a sublist of the logged-in one {logged_full:?}"
+		));
+	}
+	for (kind, xs) in [
+		("global-anon", &anon_full),
+		("global-in", &logged_full),
+		("personal", &personal_full),
+	] {
+		let ctx = format!("full {kind} read");
+		check_timeline_shape(&model, xs, FULL_N, &ctx)?;
+		check_timeline_membership(&model, kind, reader, xs, &ctx)?;
+	}
+
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			// Close the database and open it again: the file holds exactly
+			// what the flow stored, and the reads after the restart answer
+			// as if it had not happened (the reentrancy contract).
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = state_from_db(&mut conn);
+			if reopened != state_from_model(&model) {
+				return Err(format!(
+					"restart at {i}: the reopened database disagrees:\nstored {reopened:?}\nmodel {:?}",
+					state_from_model(&model)
+				));
+			}
+		}
+		if !(is_publish(cmd) || is_follow(cmd) || is_delete(cmd) || is_timelines(cmd)) {
+			continue;
+		}
+		if !is_timelines(cmd) {
+			apply_one(
+				&mut conn,
+				&mut model,
+				&mut sids,
+				&mut posts,
+				cmd,
+				&format!("action {i}"),
+			)?;
+			continue;
+		}
+		// A timeline read: resolve the ids the way `apply_one` does, then
+		// check the shape and membership invariants of the answer.
+		let (kind, sid, n) = match cmd {
+			Cmd::Personal(sid, n) => ("personal", sid_of(*sid, &sids), *n),
+			Cmd::Global(Some(sid), n) => ("global-in", sid_of(*sid, &sids), *n),
+			Cmd::Global(None, n) => ("global-anon", 0, *n),
+			_ => unreachable!("filtered to the timeline reads"),
+		};
+		let before = state_from_db(&mut conn);
+		let outcome = apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		let xs = match outcome {
+			Outcome::ReturnedTimeline(xs) => xs,
+			// `t-timelines-expired`: the session is invalid; `apply_one`
+			// already checked the expired contract.
+			Outcome::Expired => continue,
+			other => return Err(format!("action {i}: the timeline read answered {other:?}")),
+		};
+		let ctx = format!("action {i} {kind} read");
+		check_timeline_shape(&model, &xs, n, &ctx)?;
+		check_timeline_membership(&model, kind, sid, &xs, &ctx)?;
+		if state_from_db(&mut conn) != before {
+			return Err(format!("{ctx}: the read changed the stored world"));
+		}
+	}
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // The properties
 // ---------------------------------------------------------------------------
 
@@ -2180,6 +2605,87 @@ quickcheck! {
 	/// Proof: `t-timelines`, `t-timelines-expired` in ImplProofs.agda.
 	fn prop_timelines(sc: Scenario) -> bool {
 		run_scenario(&sc, Some(is_timelines)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The timeline read invariants over a random sequence that keeps the
+	/// publishes, the follow edges, the deletes and the reads: the setup
+	/// seeds a follow edge and the followed author's posts, so the three read
+	/// kinds are probed at growing `n` in one world — each answer a prefix of
+	/// the next — read in full, and driven by the actions; every answer is
+	/// compared with the model, is at most `n` long, a sublist of the stored
+	/// newest-first list, free of duplicate ids, keeps only ids its filter
+	/// keeps, and leaves the stored world untouched.
+	/// Proof: `t-take-length`, `t-take-sublist`, `t-take-mono`, `t-take-uniq`,
+	/// `t-filter?-sublist`, `t-filter?-∈⁺`, `t-filter?-∈⁻`, `t-filter?-uniq`,
+	/// `t-take-filter-sublist`, `t-take-filter²-sub`,
+	/// `t-timelines-anon⊑global-in`, `t-timelines-personal⊑global-in`,
+	/// `t-personal-timeline-∈⇒`, `t-is-public?-⇒-can-read?`,
+	/// `t-filter?-is-pub⊑can-read`, `t-timelines-expired`, and for the
+	/// inertness of the three read forms, valid or expired,
+	/// `wf-global-anon-inert`, `wf-global-in-inert`,
+	/// `wf-global-expired-inert`, `wf-personal-inert`,
+	/// `wf-personal-expired-inert` and `t-access-inert`, ImplProofs.agda.
+	fn prop_timeline_invariants(sc: Scenario) -> bool {
+		run_timeline_scenario(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The same invariants over a database that is closed and reopened at the
+	/// cut: the reopened file holds exactly what the flow stored, and the
+	/// reads after the restart answer as before.
+	/// Proof: as above, plus the reentrancy contract `boot-preserves-data`
+	/// (ImplProofs.agda section 1).
+	fn prop_timeline_invariants_restarts(sc: Scenario) -> bool {
+		run_timeline_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The `take`/`filter` composition on a generated world's stored
+	/// newest-first timeline: truncating a truncated filtered list to `n` is
+	/// truncating the whole filtered list to `n`, whenever the composed read
+	/// fits — the identity `t-filter?-compose-take` proves for the timeline
+	/// expressions, checked here on the model's own stored list with a random
+	/// keep predicate.
+	/// Proof: `t-filter?-compose-take`, via `t-filter?-take-prefix`,
+	/// `prefix-append` and `t-take-append`, ImplProofs.agda "timeline read
+	/// invariants".
+	fn prop_timeline_composition(seed: ComposeSeed) -> bool {
+		let ComposeSeed { count, keep, m, n } = seed;
+		// The base list is a generated world's stored newest-first timeline —
+		// the same list the timeline expressions read.
+		let mut model = MWorld::new();
+		model.register("alice", "pw");
+		let sid = match model.authenticate("alice", "pw") {
+			Outcome::IssuedSession(sid) => sid,
+			_ => unreachable!("a fresh account authenticates"),
+		};
+		for i in 0..count {
+			model.publish(sid, &format!("post{i}"), None);
+		}
+		let posts = model.timeline.clone();
+		let kept = |i: usize| keep[i];
+		let inner: Vec<i32> = posts
+			.iter()
+			.copied()
+			.take(m)
+			.enumerate()
+			.filter_map(|(i, p)| kept(i).then_some(p))
+			.collect();
+		let left: Vec<i32> = inner.iter().copied().take(n).collect();
+		let right: Vec<i32> = posts
+			.iter()
+			.copied()
+			.enumerate()
+			.filter_map(|(i, p)| kept(i).then_some(p))
+			.take(n)
+			.collect();
+		if n > inner.len() {
+			return true;
+		}
+		if left != right {
+			panic!("take {n} (filter (take {m})) = {left:?}, but take {n} (filter) = {right:?}");
+		}
 		true
 	}
 
