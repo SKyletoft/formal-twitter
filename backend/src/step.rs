@@ -889,6 +889,53 @@ mod tests {
 		drop(db);
 	}
 
+	/// Three replies to the same parent, published one after another,
+	/// accumulate in the parent's `replies` newest first: every
+	/// `successful-reply` prepends the fresh id, so the list is the reverse
+	/// of the order they were issued — and a logged-in read of the parent
+	/// carries the same list.
+	/// Proof: `t-publish-reply` applied three times, `wf-reply-updates-parent`,
+	/// `wf-reply-parent-row-after` and `wf-reply-growth` in ImplProofs.agda.
+	#[test]
+	fn publish_replies_accumulate_newest_first() {
+		let (db, mut conn) = setup("publish-replies");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let parent = publish_id(&mut conn, alice, "parent", None);
+		let r1 = publish_id(&mut conn, alice, "first", Some(parent));
+		let r2 = publish_id(&mut conn, bob, "second", Some(parent));
+		let r3 = publish_id(&mut conn, alice, "third", Some(parent));
+		let mut world = World::new(&mut conn);
+		assert_eq!(world.post_at(parent).unwrap().replies, vec![r3, r2, r1]);
+		// Each child is stored, live, and points at the parent.
+		for rid in [r1, r2, r3] {
+			let child = world.post_at(rid).expect("the reply is stored");
+			assert_eq!(child.parent, Some(parent));
+			assert_eq!(child.status, PostStatus::Live);
+		}
+		// The read answers the same newest-first list.
+		assert_eq!(
+			step(
+				&mut conn,
+				Command::ReadPost {
+					sid: Some(bob),
+					pid: parent
+				}
+			)
+			.unwrap(),
+			Outcome::ReturnedPost {
+				author: "alice".to_string(),
+				text: "parent".to_string(),
+				likes: 0,
+				replies: vec![r3, r2, r1],
+			}
+		);
+
+		drop(db);
+	}
+
 	/// Replying to a post the session cannot read (`failed-reply`), to a
 	/// missing post, or with an invalid session (`failed-access`) answers
 	/// `denied` / `expired` and leaves the world untouched.
@@ -1030,6 +1077,66 @@ mod tests {
 		assert_eq!(post.text, "mine");
 		assert!(world.newest_first().contains(&mine));
 		assert!(world.used_post_ids().contains(&mine));
+
+		drop(db);
+	}
+
+	/// `delete-post` keeps the reply list: the author's delete flips the
+	/// status to `deleted` and leaves the row's `replies` exactly as it was —
+	/// the children stay stored and live, still pointing at the tombstone —
+	/// and the read of the tombstone is denied (`read-post-*` needs a live
+	/// post), so no list is carried out.
+	/// Proof: `t-delete` and `wf-delete-replies-kept` in ImplProofs.agda, over
+	/// the `Post.replies post ≡ Post.replies post'` clause of `delete-post`.
+	#[test]
+	fn delete_keeps_the_replies_list() {
+		let (db, mut conn) = setup("delete-replies");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let parent = publish_id(&mut conn, alice, "parent", None);
+		let r1 = publish_id(&mut conn, bob, "first", Some(parent));
+		let r2 = publish_id(&mut conn, alice, "second", Some(parent));
+		let before = {
+			let mut world = World::new(&mut conn);
+			world.post_at(parent).unwrap().replies
+		};
+		assert_eq!(
+			step(
+				&mut conn,
+				Command::Delete {
+					sid: alice,
+					pid: parent
+				}
+			)
+			.unwrap(),
+			Outcome::Success
+		);
+		let mut world = World::new(&mut conn);
+		let tombstone = world
+			.post_at(parent)
+			.expect("the tombstone is still stored");
+		assert_eq!(tombstone.status, PostStatus::Deleted);
+		assert_eq!(tombstone.replies, before, "the delete keeps the reply list");
+		// The children stay stored and live, with the tombstone as their parent.
+		for rid in [r1, r2] {
+			let child = world.post_at(rid).expect("the reply is still stored");
+			assert_eq!(child.parent, Some(parent));
+			assert_eq!(child.status, PostStatus::Live);
+		}
+		// The read of the tombstone is denied.
+		assert_eq!(
+			step(
+				&mut conn,
+				Command::ReadPost {
+					sid: Some(bob),
+					pid: parent
+				}
+			)
+			.unwrap(),
+			Outcome::Denied
+		);
 
 		drop(db);
 	}

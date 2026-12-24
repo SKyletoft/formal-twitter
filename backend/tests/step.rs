@@ -2502,6 +2502,282 @@ fn is_read_post_logged_in(cmd: &Cmd) -> bool {
 	matches!(cmd, Cmd::ReadPost(Some(_), _))
 }
 
+// ---------------------------------------------------------------------------
+// The reply list: growth and preservation
+// ---------------------------------------------------------------------------
+
+/// The payload of the reply-growth property: how many replies to publish,
+/// how many of the first ones answer to the first parent (the rest to the
+/// second), and whether the first parent is deleted before the final read.
+#[derive(Clone, Debug)]
+struct ReplyGrowthSeed {
+	replies: usize,
+	to_first: usize,
+	delete_first: bool,
+}
+
+impl Arbitrary for ReplyGrowthSeed {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let replies = 1 + usize::arbitrary(g) % 9;
+		ReplyGrowthSeed {
+			replies,
+			to_first: usize::arbitrary(g) % (replies + 1),
+			delete_first: bool::arbitrary(g),
+		}
+	}
+}
+
+/// Check the stored reply list of `pid` against the raw stored rows and the
+/// ids the flow issued to it: free of the post's own id and of duplicates,
+/// strictly descending — hence duplicate-free (`no-duplicate-replies`) —
+/// exactly the stored children of `pid` newest first (`only-valid-replies`,
+/// the soundness and the completeness half), and the issued ids newest first
+/// (`successful-reply`'s prepending over an empty old list,
+/// `wf-reply-growth`).
+fn check_reply_list(state: &State, pid: i32, issued: &[i32], ctx: &str) -> Result<(), String> {
+	let post = state
+		.posts
+		.get(&pid)
+		.ok_or_else(|| format!("{ctx}: post {pid} is not stored"))?;
+	let replies = &post.replies;
+	if replies.contains(&pid) {
+		return Err(format!(
+			"{ctx}: the reply list of {pid} contains the post itself: {replies:?}"
+		));
+	}
+	for w in replies.windows(2) {
+		if w[0] <= w[1] {
+			return Err(format!(
+				"{ctx}: the reply list of {pid} is not strictly descending: {replies:?}"
+			));
+		}
+	}
+	let mut seen = BTreeSet::new();
+	for rid in replies {
+		if !seen.insert(*rid) {
+			return Err(format!(
+				"{ctx}: the reply list of {pid} repeats {rid}: {replies:?}"
+			));
+		}
+	}
+	// Sound and complete: the list is exactly the stored children of `pid`,
+	// newest first — every listed reply is a stored child whose `parent` is
+	// `pid`, and every stored child is listed.
+	let mut children: Vec<i32> = state
+		.posts
+		.iter()
+		.filter(|(_, p)| p.parent == Some(pid))
+		.map(|(id, _)| *id)
+		.collect();
+	children.sort_unstable();
+	children.reverse();
+	if *replies != children {
+		return Err(format!(
+			"{ctx}: the reply list of {pid} is {replies:?}, but its stored children newest-first are {children:?}"
+		));
+	}
+	// Growth: the ids the flow issued to this parent, newest first — the
+	// parents of this flow are fresh top-level posts, so their old list is
+	// empty and `reverse (wf-iota-from n k) ++ []` is all there is.
+	let expected: Vec<i32> = issued.iter().rev().copied().collect();
+	if *replies != expected {
+		return Err(format!(
+			"{ctx}: the reply list of {pid} is {replies:?}, but the flow issued {expected:?} newest first"
+		));
+	}
+	Ok(())
+}
+
+/// The reply list grows one prepended id at a time: over two `everyone`
+/// parents of alice's, publish a seed's replies split between them (the
+/// first `to_first` to the first parent, the rest to the second, the authors
+/// alternating), and after every publish check the stored rows: each parent's
+/// reply list is the ids issued to it newest first — strictly descending,
+/// hence duplicate-free — complete over the stored children, and the same
+/// list a logged-in read of the parent carries.  When the seed deletes the
+/// first parent, the delete flips its status and keeps the list — the
+/// children stay stored and live with the tombstone as their parent — and the
+/// read of the tombstone is denied.
+/// Proof: `wf-reply-growth`, `wf-sord-uniq`, `wf-reply-parent-row-after`,
+/// `wf-delete-replies-kept`, `t-read-post` and `t-return` in
+/// ImplProofs.agda section 23.
+fn run_reply_growth(seed: &ReplyGrowthSeed) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+
+	for u in 0..2 {
+		let cmd = Cmd::Register(u, u + 1);
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&cmd,
+			"setup register",
+		)?;
+		let cmd = Cmd::Authenticate(u, u + 1);
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&cmd,
+			"setup login",
+		)?;
+	}
+	// Two `everyone` parents of alice's, at index 0 and 1 of `posts`.
+	let pa = match apply_one(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Publish(0, 100, None),
+		"setup parent a",
+	)? {
+		Outcome::CreatedPost(pid) => pid,
+		other => return Err(format!("setup parent a: answered {other:?}")),
+	};
+	let pb = match apply_one(
+		&mut conn,
+		&mut model,
+		&mut sids,
+		&mut posts,
+		&Cmd::Publish(0, 101, None),
+		"setup parent b",
+	)? {
+		Outcome::CreatedPost(pid) => pid,
+		other => return Err(format!("setup parent b: answered {other:?}")),
+	};
+
+	let mut issued_a: Vec<i32> = Vec::new();
+	let mut issued_b: Vec<i32> = Vec::new();
+	for i in 0..seed.replies {
+		let to_first = i < seed.to_first;
+		let author = if i % 2 == 0 { 0 } else { 1 };
+		// `posts` index: 0 is the first parent, 1 the second.
+		let parent = if to_first { 0 } else { 1 };
+		let rid = match apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Publish(author, i, Some(parent)),
+			&format!("reply {i}"),
+		)? {
+			Outcome::CreatedPost(pid) => pid,
+			other => return Err(format!("reply {i}: answered {other:?}, expected a post")),
+		};
+		if to_first {
+			issued_a.push(rid);
+		} else {
+			issued_b.push(rid);
+		}
+		// After every publish: both parents' stored lists.
+		let state = state_from_db(&mut conn);
+		check_reply_list(&state, pa, &issued_a, &format!("after reply {i} (a)"))?;
+		check_reply_list(&state, pb, &issued_b, &format!("after reply {i} (b)"))?;
+		// A logged-in read of each parent carries the same list.
+		for (pid, idx) in [(pa, 0), (pb, 1)] {
+			let stored = state.posts[&pid].replies.clone();
+			match apply_one(
+				&mut conn,
+				&mut model,
+				&mut sids,
+				&mut posts,
+				&Cmd::ReadPost(Some(1), idx),
+				&format!("read {pid}"),
+			)? {
+				Outcome::ReturnedPost { replies, .. } if replies == stored => {}
+				Outcome::ReturnedPost { replies, .. } => {
+					return Err(format!(
+						"read of {pid}: answered {replies:?}, stored {stored:?}"
+					));
+				}
+				other => {
+					return Err(format!(
+						"read of {pid}: answered {other:?}, expected the post"
+					));
+				}
+			}
+		}
+	}
+
+	if seed.delete_first {
+		let before = state_from_db(&mut conn);
+		match apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Delete(0, 0),
+			"delete parent a",
+		)? {
+			Outcome::Success => {}
+			other => {
+				return Err(format!(
+					"delete parent a: answered {other:?}, expected success"
+				));
+			}
+		}
+		let after = state_from_db(&mut conn);
+		if after.posts[&pa].status != PostStatus::Deleted as i32 {
+			return Err(format!(
+				"delete parent a: status is {}, not deleted",
+				after.posts[&pa].status
+			));
+		}
+		// `delete-post` keeps the reply list: the tombstone carries exactly
+		// the list it had, and the children stay stored and live with the
+		// tombstone as their parent.
+		if after.posts[&pa].replies != before.posts[&pa].replies {
+			return Err(format!(
+				"delete parent a: the reply list changed — before {:?}, after {:?}",
+				before.posts[&pa].replies, after.posts[&pa].replies
+			));
+		}
+		let children_of = |state: &State| -> BTreeSet<i32> {
+			state
+				.posts
+				.iter()
+				.filter(|(_, p)| p.parent == Some(pa))
+				.map(|(id, _)| *id)
+				.collect()
+		};
+		let children_before = children_of(&before);
+		let children_after = children_of(&after);
+		if children_before != children_after {
+			return Err(format!(
+				"delete parent a: the children changed — {children_before:?} became {children_after:?}"
+			));
+		}
+		for id in &children_after {
+			if after.posts[id].status != PostStatus::Live as i32 {
+				return Err(format!("delete parent a: child {id} is not live anymore"));
+			}
+		}
+		// The read of the tombstone is denied — no list is carried out.
+		match apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::ReadPost(Some(1), 0),
+			"read tombstone",
+		)? {
+			Outcome::Denied => {}
+			other => {
+				return Err(format!(
+					"read tombstone: answered {other:?}, expected denied"
+				));
+			}
+		}
+	}
+	Ok(())
+}
+
 quickcheck! {
 	/// Register, login and logout over a random sequence: a fresh name is
 	/// stored with `everyone` visibility, a duplicate answers `signup-failed`
@@ -2845,6 +3121,21 @@ quickcheck! {
 	/// reentrancy contract `boot-preserves-data` (section 1).
 	fn prop_post_status_persistence_restarts(sc: Scenario) -> bool {
 		run_status_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The reply list grows one prepended id at a time: over two `everyone`
+	/// parents, publish a seed's replies split between them and check the
+	/// stored rows after every publish — each parent's list is the ids issued
+	/// to it newest first, strictly descending and duplicate-free, complete
+	/// over the stored children, and the same list a logged-in read carries —
+	/// and when the seed deletes the first parent, the delete keeps the list
+	/// and the children while the read of the tombstone is denied.
+	/// Proof: `wf-reply-growth`, `wf-sord-uniq`, `wf-reply-parent-row-after`,
+	/// `wf-delete-replies-kept`, `t-read-post` and `t-return`, ImplProofs.agda
+	/// section 23.
+	fn prop_reply_list_growth(seed: ReplyGrowthSeed) -> bool {
+		run_reply_growth(&seed).unwrap_or_else(|e| panic!("{e}"));
 		true
 	}
 }

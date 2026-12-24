@@ -1389,6 +1389,64 @@ async fn delete_tweet_tombstones_the_author_post() {
 	assert_eq!((status, json), denied(), "deleted read after restart");
 	flow.shutdown().await;
 }
+#[rocket::async_test]
+async fn delete_keeps_the_reply_list() {
+	let flow = Flow::new("delete-reply-list").await;
+	let alice = login_with(&flow, "alice", "pw").await;
+	let bob = login_with(&flow, "bob", "pw").await;
+	let (_status, json) = flow.post_tweet(alice, "parent").await;
+	let parent = issued_pid(&json);
+	let (_status, json) = flow.post_reply(bob, "first", parent).await;
+	let r1 = issued_pid(&json);
+	let (_status, json) = flow.post_reply(alice, "second", parent).await;
+	let r2 = issued_pid(&json);
+
+	// The read of the live parent carries its reply list, newest first: the
+	// ids the two `successful-reply`s prepended. Proof: `t-publish-reply`,
+	// `wf-reply-updates-parent`, `wf-reply-growth`, `t-read-post`, `t-return`.
+	let (status, json) = flow.get_tweet(Some(bob), parent).await;
+	assert_eq!(
+		(status, json),
+		(
+			Status::Ok,
+			Some(serde_json::json!({
+				"username": "alice",
+				"text": "parent",
+				"likes": 0,
+				"replies": [r2, r1],
+			})),
+		),
+		"the reply list of a live parent"
+	);
+
+	// `delete-post` keeps the reply list: the tombstone flips its status and
+	// nothing else, so the children stay stored and live with the tombstone as
+	// their parent. Proof: `t-delete`, `wf-delete-replies-kept`,
+	// `wf-delete-tombstone`.
+	let (status, json) = flow.delete_tweet(alice, parent).await;
+	assert_eq!((status, json), ok(), "delete");
+	let after = flow.state();
+	assert_eq!(after.posts[&parent].status, 1);
+	for rid in [r1, r2] {
+		assert_eq!(after.posts[&rid].parent, Some(parent), "child {rid} parent");
+		assert_eq!(after.posts[&rid].status, 0, "child {rid} status");
+	}
+
+	// No list is carried out: `read-post` needs a live post, so the tombstone
+	// answers `denied` logged in and anonymous. Proof: `t-read-post-failed`
+	// (the live premise), `t-read-post-anonymous-denied`.
+	let (status, json) = flow.get_tweet(Some(alice), parent).await;
+	assert_eq!((status, json), denied(), "tombstone read");
+	let (status, json) = flow.get_tweet(None, parent).await;
+	assert_eq!((status, json), denied(), "tombstone anonymous read");
+
+	// A third reply to the tombstone is `denied` (`failed-reply`), and the
+	// stored rows are untouched. Proof: `t-publish-reply-denied`.
+	let (status, json) = flow.post_reply(bob, "third", parent).await;
+	assert_eq!((status, json), denied(), "reply to a tombstone");
+	assert_eq!(flow.state(), after);
+	flow.shutdown().await;
+}
 
 #[rocket::async_test]
 async fn delete_tweet_failures_leave_the_world_unchanged() {

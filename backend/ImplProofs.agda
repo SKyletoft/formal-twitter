@@ -9327,3 +9327,328 @@ wf-publish-reply-status-frame S sid txt ppid u dv ppost other p' h hcr hpa ne nn
                                 other (λ e → ne (sym e)))
           (wf-update-post-lookup-frame (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
                                        ppid other (ts-posts S) (λ pp → refl) nne hpa')
+
+--------------------------------------------------------------------------------
+-- 23 The reply list: growth and preservation
+--
+-- The spec obligations that mention `Post.replies` — the list `post-at`
+-- reads back and `returned-post` carries — mapped to the tests and the
+-- proofs that check the same equations:
+--
+--   * `only-valid-replies`, soundness (every listed reply is a stored child
+--     of the queried post and is not the post itself) ↔
+--     `tests/world.rs::prop_post_at_lists_its_replies` ↔
+--     `s-replies-desc-valid` (§7.3).
+--   * `only-valid-replies`, completeness (every stored child is listed) ↔
+--     `tests/world.rs::prop_post_at_lists_its_replies` ↔
+--     `s-replies-desc-complete` (§7.3).
+--   * `no-duplicate-replies` ↔ `tests/world.rs::prop_post_at_lists_its_replies`
+--     and `tests/step.rs::prop_reply_list_growth` (after every publish) ↔
+--     `s-replies-desc-uniq` (§7.3), `wf-sord-uniq` and `wf-reply-growth`
+--     (this section).
+--   * `only-valid-replies` (soundness and completeness) and
+--     `no-duplicate-replies` over a *growing* list ↔
+--     `tests/step.rs::prop_reply_list_growth` — after every one of a seed's
+--     publishes, over two parents at once ↔ `wf-reply-growth` (this section).
+--   * `successful-reply` (the parent's replies gain `pid ∷ preplies`, newest
+--     first) ↔ `tests/step.rs::prop_publish` and
+--     `prop_reply_list_growth`, `src/step.rs::publish_reply_extends_its_parent`
+--     and `src/step.rs::publish_replies_accumulate_newest_first`,
+--     `tests/tweet_flow.rs::reply_visibility_follows_the_parent`,
+--     `tests/mutation_flow.rs::delete_keeps_the_reply_list` ↔
+--     `t-publish-reply` (§8.6), `wf-reply-updates-parent` (§12.4),
+--     `wf-reply-parent-row-after` and `wf-reply-growth` (this section).
+--   * `failed-reply` (an unreadable parent leaves the world untouched) ↔
+--     `tests/step.rs::prop_publish` and `prop_expired_inert`,
+--     `tests/mutation_flow.rs::delete_keeps_the_reply_list` (a reply to a
+--     tombstone) ↔
+--     `t-publish-reply-denied` (§8.6), `wf-publish-denied-inert` (§12).
+--   * `read-post-logged-in` / `read-post-anonymously` (`returned-post`
+--     carries `Post.replies`) ↔ `tests/step.rs::prop_read_post*`,
+--     `prop_reply_list_growth` and
+--     `tests/mutation_flow.rs::delete_keeps_the_reply_list` (a tombstone
+--     carries no list) ↔ `t-read-post` and `t-return` (§8.6).
+--   * `delete-post` / `like-post` / `unlike-post` (`Post.replies` unchanged)
+--     ↔ `tests/step.rs::prop_delete`, `prop_like_unlike` and
+--     `prop_reply_list_growth` (after the delete),
+--     `src/step.rs::delete_keeps_the_replies_list` and
+--     `tests/mutation_flow.rs::delete_keeps_the_reply_list` ↔
+--     `wf-delete-replies-kept`, `wf-like-replies-kept` and
+--     `wf-unlike-replies-kept` (this section), over `t-delete`, `t-like`,
+--     `t-unlike` (§8.6).
+--
+-- The growth lemmas: a reply prepends a fresh id to the parent's reply list
+-- (`wf-reply-updates-parent`, §12.4), the counter hands the fresh ids out in
+-- ascending order (`wf-fresh-pid`, §12.3), so a sequence of `k` replies
+-- leaves the parent's reply list strictly descending — hence duplicate-free
+-- (`no-duplicate-replies`) — and complete over the ids the flow issued
+-- (`only-valid-replies`, the completeness half).  `wf-reply-growth` states
+-- exactly that over the sequence the property drives, and
+-- `tests/step.rs::prop_reply_list_growth` checks the same equations on the
+-- stored rows after every publish.
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- Strict descent implies duplicate-freeness: the head is below every element
+-- of the tail, so it is not an element of it, and the tail descends again.
+-- This is the `no-duplicate-replies` shape of an arbitrary descending list
+-- (the reply-list-specific one is `s-replies-desc-uniq`, §7.3).
+wf-sord-uniq : ∀ {xs : List Nat} → SOrd xs → uniq xs
+wf-sord-uniq {[]}     sord-nil            = tt
+wf-sord-uniq {x ∷ xs} (sord-cons hl hord) =
+  uniq-cons x xs (λ m∈ → <-irrefl refl (hl m∈)) (wf-sord-uniq hord)
+
+-- A below-counter fact: an id below the counter is not the counter.
+wf-<⇒≢ : ∀ {x y : Nat} → x < y → y ≢ x
+wf-<⇒≢ {x} {y} h eq = <-irrefl refl (subst (λ z → x < z) eq h)
+
+-- The head of an append is in the append: `x ∈ xs ++ (x ∷ ys)` — the shape
+-- of the growth lemma's membership clause at the fresh head id.
+wf-∈-append-l : ∀ (xs ys : List Nat) {x : Nat} → x ∈ xs ++ (x ∷ ys)
+wf-∈-append-l []       ys = here
+wf-∈-append-l (z ∷ zs) ys = there (wf-∈-append-l zs ys)
+
+-- The ids a reply sequence issues, ascending from the counter: `publish`
+-- hands out `ts-npid S`, then `suc (ts-npid S)`, and so on, so the `k`
+-- replies of a sequence are issued at `k ∷ (k+1) ∷ …`.
+wf-iota-from : Nat → Nat → List Nat
+wf-iota-from k zero    = []
+wf-iota-from k (suc j) = k ∷ wf-iota-from (suc k) j
+
+-- `t-can-read?` decides `true` for an `everyone` live post, whatever the
+-- reader: the visibility branch answers before any follow edge is read.
+-- The decisions are driven in the order the definition hides them — the
+-- lookup, then the status, then the visibility.
+wf-can-read?-everyone-live :
+  ∀ S u ppid ppost →
+  t-post-at S ppid ≡ just ppost →
+  tp-status ppost ≡ live →
+  tp-vis ppost ≡ everyone →
+  t-can-read? S u ppid ≡ true
+wf-can-read?-everyone-live S u ppid ppost hpa hstatus hvis
+  with t-post-at S ppid | hpa
+... | just p | refl
+  with tp-status p | hstatus
+... | live | refl
+  with tp-vis p | hvis
+... | everyone | refl = refl
+
+-- The parent row after a successful reply: the reply update rewrites the
+-- parent row in place, so the lookup finds the same row with the new id
+-- prepended to its reply list — the row-level `successful-reply` clause
+-- (`ppost' ≡ post … (pid ∷ preplies) pparent`), and the bridge the growth
+-- lemma's induction steps through.
+wf-reply-parent-row-after :
+  ∀ S sid txt ppid u dv ppost →
+  ppid < ts-npid S →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  t-post-at (proj₁ (t-step S (tc-publish sid txt (just ppid)))) ppid ≡
+  just (record ppost { tp-replies = (ts-npid S) ∷ tp-replies ppost })
+wf-reply-parent-row-after S sid txt ppid u dv ppost hpid h hcr hpa
+  rewrite t-publish-reply S sid txt ppid u dv ppost h hcr hpa
+  = trans (wf-posts-lookup-skip
+             (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                    live [] [] (just ppid))
+             (t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                            ppid (ts-posts S))
+             ppid (wf-<⇒≢ hpid))
+          (wf-update-post-lookup-after
+             (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+             ppid (ts-posts S) (λ pp → refl) hpa)
+
+-- The reply commands of the sequence: one `publish` per text, all answering
+-- the same parent.
+wf-reply-cmds : Nat → Nat → List String → List WFMut
+wf-reply-cmds _   _   []          = []
+wf-reply-cmds sid ppid (txt ∷ txs) =
+  wfm-publish sid txt (just ppid) ∷ wf-reply-cmds sid ppid txs
+
+-- The first reply of the sequence, over `wfm-seq`: the store the rest of the
+-- flow starts from is the one `t-publish-reply` (§8.6) prescribes.
+wfm-seq-reply-cons :
+  ∀ S sid txt ppid txs →
+  proj₁ (wfm-seq S (wf-reply-cmds sid ppid (txt ∷ txs))) ≡
+  proj₁ (wfm-seq (proj₁ (t-step S (tc-publish sid txt (just ppid))))
+                 (wf-reply-cmds sid ppid txs))
+wfm-seq-reply-cons S sid txt ppid txs
+  with t-step S (tc-publish sid txt (just ppid))
+... | (S′ , _) = refl
+
+-- Membership in the empty list is absurd (the base case of the growth
+-- lemma's membership clause).
+wf-∈-[]-⊥ : ∀ {x : Nat} → x ∈ [] → ⊥
+wf-∈-[]-⊥ ()
+
+-- The growth of the reply list over a sequence of replies: when the parent
+-- is a readable `everyone` post whose reply list is strictly descending with
+-- every id below the counter, and the counter is above the parent's id, then
+-- after the sequence of `k` replies the parent's row is findable, and its
+-- reply list is
+--
+--   * the issued ids newest first — `reverse (wf-iota-from (ts-npid S) k)`,
+--     the order `successful-reply` prepends them in — appended to the list
+--     the parent had;
+--   * strictly descending, hence duplicate-free (`no-duplicate-replies`);
+--   * complete over the ids the sequence issued (`only-valid-replies`, the
+--     completeness half: every id `wf-iota-from` lists is in the reply
+--     list).
+--
+-- The induction steps through one reply at a time: the first step's store is
+-- `t-publish-reply`'s post-state (`wfm-seq-reply-cons`), its parent row is
+-- the in-place update (`wf-reply-parent-row-after`'s ingredients), the
+-- session stays valid (`wfr-valid-other-fields-inert`, §19.3), the parent
+-- stays readable (the row keeps its status and visibility, and the `everyone`
+-- branch answers before any edge is read), and the counter is above the old
+-- one (`wf-<⇒≢`, `n<1+n`).  `tests/step.rs::prop_reply_list_growth` checks
+-- these same equations on the stored rows after every publish.
+wf-reply-growth :
+  ∀ (S : TStore) (sid ppid : Nat) (u : String) (dv : Visibility)
+    (ppost : TPost) (txs : List String) →
+  ppid < ts-npid S →
+  t-valid? S sid ≡ just (u , dv) →
+  t-post-at S ppid ≡ just ppost →
+  tp-status ppost ≡ live →
+  tp-vis ppost ≡ everyone →
+  SOrd (tp-replies ppost) →
+  (∀ {y} → y ∈ tp-replies ppost → y < ts-npid S) →
+  ∃[ q ] (t-post-at (proj₁ (wfm-seq S (wf-reply-cmds sid ppid txs))) ppid ≡ just q
+          × tp-replies q ≡
+            reverse (wf-iota-from (ts-npid S) (length txs)) ++ tp-replies ppost
+          × SOrd (tp-replies q)
+          × uniq (tp-replies q)
+          × (∀ {i} → i ∈ wf-iota-from (ts-npid S) (length txs)
+               → i ∈ tp-replies q))
+wf-reply-growth S sid ppid u dv ppost [] hpid hvalid hpa hstatus hvis hsord hbelow =
+  ppost ,
+  ( hpa
+  , refl
+  , hsord
+  , wf-sord-uniq hsord
+  , λ m∈ → ⊥-elim (wf-∈-[]-⊥ m∈)
+  )
+wf-reply-growth S sid ppid u dv ppost (txt ∷ txs) hpid hvalid hpa hstatus hvis hsord hbelow
+  rewrite wfm-seq-reply-cons S sid txt ppid txs
+  rewrite t-publish-reply S sid txt ppid u dv ppost
+            hvalid
+            (wf-can-read?-everyone-live S u ppid ppost hpa hstatus hvis)
+            hpa
+  with wf-reply-growth
+        (tstore (ts-accs S)
+                (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                       live [] [] (just ppid)
+                 ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                 ppid (ts-posts S))
+                (ts-sess S) (ts-fols S) ((ts-npid S) ∷ ts-tls S)
+                (suc (ts-npid S)) (ts-nsid S))
+        sid ppid u dv
+        (record ppost { tp-replies = (ts-npid S) ∷ tp-replies ppost })
+        txs
+        (<-trans hpid (n<1+n (ts-npid S)))
+        (trans (wfr-valid-other-fields-inert S
+                 (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                        live [] [] (just ppid)
+                  ∷ t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                  ppid (ts-posts S))
+                 (ts-fols S) ((ts-npid S) ∷ ts-tls S) (suc (ts-npid S))
+                 (ts-nsid S) sid)
+                hvalid)
+        (trans (wf-posts-lookup-skip
+                 (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                        live [] [] (just ppid))
+                 (t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                ppid (ts-posts S))
+                 ppid (wf-<⇒≢ hpid))
+               (wf-update-post-lookup-after
+                 (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                 ppid (ts-posts S) (λ pp → refl) hpa))
+         hstatus
+         hvis
+        (sord-cons {ts-npid S} hbelow hsord)
+        (λ m∈ → wf-∈-elim
+          (λ p → subst (λ z → z < suc (ts-npid S)) (sym p) (n<1+n (ts-npid S)))
+          (λ m → <-trans (hbelow m) (n<1+n (ts-npid S)))
+          m∈)
+... | (q , eq1 , eq2 , eq3 , eq4 , eq5) =
+  q ,
+  ( eq1
+  , trans eq2
+    (trans (sym (++-assoc {xs = reverse (wf-iota-from (suc (ts-npid S)) (length txs))}
+                          {ys = (ts-npid S) ∷ []}
+                          {zs = tp-replies ppost}))
+           (trans (sym (cong (λ l → l ++ tp-replies ppost)
+                             (rev-cons (ts-npid S)
+                                       (wf-iota-from (suc (ts-npid S)) (length txs)))))
+                  refl))
+  , eq3
+  , eq4
+  , λ {i} m∈ → wf-∈-elim
+      (λ p → subst (λ l → i ∈ l) (sym eq2)
+                   (subst (λ z → z ∈ reverse (wf-iota-from (suc (ts-npid S)) (length txs)) ++ ((ts-npid S) ∷ tp-replies ppost))
+                          (sym p)
+                          (wf-∈-append-l (reverse (wf-iota-from (suc (ts-npid S)) (length txs)))
+                                         (tp-replies ppost))))
+      (λ m → eq5 m)
+      m∈
+  )
+
+-- `delete-post` keeps the reply list: the flipped row is the same row with
+-- `deleted` in its status field, so its reply list is the one it was —
+-- the `Post.replies post ≡ Post.replies post'` clause of `delete-post`
+-- (spec `Twitter.agda:440`), at the row the post-step lookup finds.
+wf-delete-replies-kept :
+  ∀ S sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  ∀ r → t-post-at (proj₁ (t-step S (tc-delete sid pid))) pid ≡ just r →
+  tp-replies r ≡ tp-replies p
+wf-delete-replies-kept S sid pid u vis p q h hpa hq r hr =
+  trans (sym (cong tp-replies
+                 (just-injective (trans (sym (wf-delete-status-flip S sid pid u vis p q h hpa hq))
+                                        hr))))
+        refl
+
+-- `like-post` keeps the reply list: the updated row is the same row with the
+-- session's user in its like list, so its reply list is the one it was —
+-- the `Post.replies post ≡ Post.replies post'` clause of `like-post`
+-- (spec `Twitter.agda:599`).
+wf-like-replies-kept :
+  ∀ S sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  t-post-at S pid ≡ just p →
+  ∀ r → t-post-at (proj₁ (t-step S (tc-like sid pid))) pid ≡ just r →
+  tp-replies r ≡ tp-replies p
+wf-like-replies-kept S sid pid u vis p h hcr hpa r hr =
+  trans (sym (cong tp-replies
+                 (just-injective
+                   (trans (sym (wf-update-post-lookup-after
+                                 (λ pp → record pp { tp-likes = t-add-like u (tp-likes pp) })
+                                 pid (ts-posts S) (λ pp → refl) hpa))
+                          (trans (sym (cong (λ s → t-post-at (proj₁ s) pid)
+                                           (t-like S sid pid u vis h hcr)))
+                                 hr)))))
+        refl
+
+-- `unlike-post` keeps the reply list, as `like-post` does — the same clause
+-- of `unlike-post` (spec `Twitter.agda:633`).
+wf-unlike-replies-kept :
+  ∀ S sid pid u vis p →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  t-post-at S pid ≡ just p →
+  ∀ r → t-post-at (proj₁ (t-step S (tc-unlike sid pid))) pid ≡ just r →
+  tp-replies r ≡ tp-replies p
+wf-unlike-replies-kept S sid pid u vis p h hcr hpa r hr =
+  trans (sym (cong tp-replies
+                 (just-injective
+                   (trans (sym (wf-update-post-lookup-after
+                                 (λ pp → record pp { tp-likes = t-remove-like u (tp-likes pp) })
+                                 pid (ts-posts S) (λ pp → refl) hpa))
+                          (trans (sym (cong (λ s → t-post-at (proj₁ s) pid)
+                                           (t-unlike S sid pid u vis h hcr)))
+                                 hr)))))
+        refl
