@@ -1297,6 +1297,372 @@ fn run_status_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Seeding the store directly
+// ---------------------------------------------------------------------------
+
+/// Insert an account row directly and mirror it in the model.  The `register`
+/// command stores `everyone`; the schema also admits `followers-only`
+/// (`CHECK (default_visibility IN (0, 1))`), and the unit tests in
+/// `src/step.rs` seed it that way, so an account whose default visibility the
+/// commands cannot produce is seeded here.
+fn seed_account(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	username: &str,
+	password: &str,
+	visibility: Visibility,
+) {
+	model
+		.accounts
+		.insert(username.to_string(), (password.to_string(), visibility));
+	sql_query("INSERT INTO accounts (username, password, default_visibility) VALUES (?, ?, ?)")
+		.bind::<Text, _>(username)
+		.bind::<Text, _>(password)
+		.bind::<Integer, _>(visibility as i32)
+		.execute(conn)
+		.expect("seeding an account satisfies the schema");
+}
+
+/// Insert a post row directly and mirror it in the model: the row, the
+/// timeline entry (`seq = pid`, the way `publish` stores it) and the model's
+/// counter.  The `step` commands can only publish `everyone` posts —
+/// `register` stores `everyone` and a reply inherits the parent's visibility
+/// — so a post shape the commands cannot produce is seeded here, the way the
+/// unit tests in `src/step.rs` seed it.
+fn seed_post(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	author: &str,
+	text: &str,
+	visibility: Visibility,
+	status: PostStatus,
+	parent: Option<i32>,
+) -> i32 {
+	let pid = model.next_pid;
+	model.next_pid += 1;
+	model.posts.insert(
+		pid,
+		MPost {
+			author: author.to_string(),
+			text: text.to_string(),
+			visibility,
+			status,
+			likes: BTreeSet::new(),
+			replies: Vec::new(),
+			parent,
+		},
+	);
+	if let Some(ppid) = parent {
+		model.posts.get_mut(&ppid).unwrap().replies.insert(0, pid);
+	}
+	model.timeline.insert(0, pid);
+	sql_query(
+		"INSERT INTO posts (id, author, text, visibility, status, parent) VALUES (?, ?, ?, ?, ?, ?)",
+	)
+	.bind::<Integer, _>(pid)
+	.bind::<Text, _>(author)
+	.bind::<Text, _>(text)
+	.bind::<Integer, _>(visibility as i32)
+	.bind::<Integer, _>(status as i32)
+	.bind::<Nullable<Integer>, _>(parent)
+	.execute(conn)
+	.expect("seeding a post satisfies the schema");
+	sql_query("INSERT INTO timelines (post_id, seq) VALUES (?, ?)")
+		.bind::<Integer, _>(pid)
+		.bind::<Integer, _>(pid)
+		.execute(conn)
+		.expect("seeding a timeline entry satisfies the schema");
+	pid
+}
+
+/// Insert a like row directly and mirror it in the model.
+fn seed_like(conn: &mut SqliteConnection, model: &mut MWorld, pid: i32, username: &str) {
+	model
+		.posts
+		.get_mut(&pid)
+		.unwrap()
+		.likes
+		.insert(username.to_string());
+	sql_query("INSERT INTO likes (post_id, username) VALUES (?, ?)")
+		.bind::<Integer, _>(pid)
+		.bind::<Text, _>(username)
+		.execute(conn)
+		.expect("seeding a like satisfies the schema");
+}
+
+/// The payload of the anonymous-shape property: the public post's text
+/// length, its like count and reply count, and the tombstone's visibility.
+#[derive(Clone, Debug)]
+struct ShapeSeed {
+	text: usize,
+	likers: usize,
+	replies: usize,
+	tomb_visibility: usize,
+}
+
+impl Arbitrary for ShapeSeed {
+	fn arbitrary(g: &mut Gen) -> Self {
+		ShapeSeed {
+			text: usize::arbitrary(g) % 5,
+			likers: usize::arbitrary(g) % 4,
+			replies: usize::arbitrary(g) % 3,
+			tomb_visibility: usize::arbitrary(g) % 2,
+		}
+	}
+}
+
+/// The world the anonymous-shape property reads: one post of every shape the
+/// anonymous read decides on — a public live post (with its like count and
+/// reply list), a `followers-only` live post and a tombstone — plus a
+/// never-issued id.  Returns the public post, the `followers-only` post, the
+/// tombstone and the public post's reply list, newest first.
+fn seed_shape_world(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	seed: &ShapeSeed,
+) -> (i32, i32, i32, Vec<i32>) {
+	seed_account(conn, model, "alice", "pwalice", Visibility::Everyone);
+	let public = seed_post(
+		conn,
+		model,
+		"alice",
+		&format!("public{}", seed.text),
+		Visibility::Everyone,
+		PostStatus::Live,
+		None,
+	);
+	let private = seed_post(
+		conn,
+		model,
+		"alice",
+		"private",
+		Visibility::FollowersOnly,
+		PostStatus::Live,
+		None,
+	);
+	let tomb_visibility = if seed.tomb_visibility == 0 {
+		Visibility::Everyone
+	} else {
+		Visibility::FollowersOnly
+	};
+	let tomb = seed_post(
+		conn,
+		model,
+		"alice",
+		"tomb",
+		tomb_visibility,
+		PostStatus::Deleted,
+		None,
+	);
+	let mut replies = Vec::new();
+	for i in 0..seed.replies {
+		let rid = seed_post(
+			conn,
+			model,
+			"alice",
+			&format!("reply{i}"),
+			Visibility::Everyone,
+			PostStatus::Live,
+			Some(public),
+		);
+		replies.push(rid);
+	}
+	replies.reverse();
+	for i in 0..seed.likers {
+		let name = format!("liker{i}");
+		seed_account(
+			conn,
+			model,
+			&name,
+			&format!("pw{name}"),
+			Visibility::Everyone,
+		);
+		seed_like(conn, model, public, &name);
+	}
+	(public, private, tomb, replies)
+}
+
+/// Read every id of the shape world anonymously — the public live post, the
+/// `followers-only` post, the tombstone and a never-issued id — and check
+/// each answer against the model and the shape it lands in: the public live
+/// post answers `returned-post` with its author, text, like count and reply
+/// list; the rest answer `denied`; the answer is a post exactly when the
+/// model's `is_public` says so — the decision `is-post-public` makes; and
+/// the whole stored world is identical before and after — the read is inert.
+fn run_read_post_anonymous_shapes(seed: &ShapeSeed) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let (public, private, tomb, replies) = seed_shape_world(&mut conn, &mut model, seed);
+	let missing = 9999;
+
+	let seeded = state_from_model(&model);
+	let stored = state_from_db(&mut conn);
+	if stored != seeded {
+		return Err(format!(
+			"the seeded store disagrees with the model:\nstored {stored:?}\nmodel {seeded:?}"
+		));
+	}
+
+	let expected = [
+		(
+			public,
+			Outcome::ReturnedPost {
+				author: "alice".to_string(),
+				text: format!("public{}", seed.text),
+				likes: seed.likers,
+				replies: replies.clone(),
+			},
+		),
+		(private, Outcome::Denied),
+		(tomb, Outcome::Denied),
+		(missing, Outcome::Denied),
+	];
+	for (pid, want) in expected {
+		let before = state_from_db(&mut conn);
+		let outcome =
+			step(&mut conn, Command::ReadPost { sid: None, pid }).unwrap_or_else(|e| panic!("{e}"));
+		let modelled = model.read_post(None, pid);
+		if outcome != modelled {
+			return Err(format!(
+				"anonymous read of {pid}: stored {outcome:?}, model {modelled:?}"
+			));
+		}
+		if outcome != want {
+			return Err(format!(
+				"anonymous read of {pid}: stored {outcome:?}, expected {want:?}"
+			));
+		}
+		// `is-post-public`: the answer is a post exactly when the model's
+		// `is_public` says the post is public and live.
+		if matches!(outcome, Outcome::ReturnedPost { .. }) != model.is_public(pid) {
+			return Err(format!(
+				"anonymous read of {pid}: answered {outcome:?}, but is_public is {}",
+				model.is_public(pid)
+			));
+		}
+		// The read is inert: the whole stored world is identical before and
+		// after, and equal to the model's.
+		let after = state_from_db(&mut conn);
+		if after != before {
+			return Err(format!(
+				"anonymous read of {pid} changed the store:\nbefore {before:?}\nafter {after:?}"
+			));
+		}
+		if after != seeded {
+			return Err(format!(
+				"anonymous read of {pid} left the store unequal to the model:\nafter {after:?}\nmodel {seeded:?}"
+			));
+		}
+	}
+	Ok(())
+}
+
+/// Drive a scenario of anonymous reads over a world that carries every shape
+/// the anonymous read denies: the setup publishes `everyone` posts, the
+/// seeder adds `followers-only` posts (the `step` commands cannot produce
+/// them), and the `Delete` actions tombstone posts.  Every answer is compared
+/// with the model and the whole stored world with it after every step — a
+/// read never changes the store, so the comparison is also the inertness
+/// check.  With `restart`, the database is closed and reopened at the cut,
+/// and the reads after it answer as before.
+fn run_anon_read_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+
+	for u in 0..sc.setup_users {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Register(u, u + 1),
+			"setup register",
+		)?;
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Authenticate(u, u + 1),
+			"setup login",
+		)?;
+	}
+	for i in 0..sc.setup_posts {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Publish(0, i, None),
+			"setup post",
+		)?;
+	}
+	// Seed `followers-only` posts — the shape the anonymous read denies that
+	// the commands cannot produce — so the denial branches are hit often.
+	for i in 0..sc.setup_posts % 3 {
+		let pid = seed_post(
+			&mut conn,
+			&mut model,
+			NAMES[0],
+			&format!("private{i}"),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+			None,
+		);
+		posts.push(pid);
+	}
+
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			// Close the database and open it again: the file holds exactly
+			// what the flow stored, and the reads after the restart answer
+			// as if it had not happened (the reentrancy contract).
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = state_from_db(&mut conn);
+			if reopened != state_from_model(&model) {
+				return Err(format!(
+					"restart at {i}: the reopened database disagrees:\nstored {reopened:?}\nmodel {:?}",
+					state_from_model(&model)
+				));
+			}
+		}
+		if !is_read_post_anon(cmd) && !is_delete(cmd) {
+			continue;
+		}
+		// The id this step reads anonymously, resolved the way `apply_one`
+		// resolves it, so the decision can be checked against the model.
+		let read_pid = match cmd {
+			Cmd::ReadPost(None, index) => Some(pid_of(*index, &posts)),
+			_ => None,
+		};
+		let outcome = apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		// `is-post-public`: an anonymous read answers a post exactly when the
+		// model's `is_public` says the post exists, is `everyone` and is live.
+		if let Some(pid) = read_pid {
+			let is_public = model.is_public(pid);
+			if matches!(outcome, Outcome::ReturnedPost { .. }) != is_public {
+				return Err(format!(
+					"action {i}: anonymous read of {pid} answered {outcome:?}, but is_public is {is_public}"
+				));
+			}
+		}
+	}
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // The properties
 // ---------------------------------------------------------------------------
 
@@ -1329,6 +1695,10 @@ fn is_timelines(cmd: &Cmd) -> bool {
 
 fn is_read_post(cmd: &Cmd) -> bool {
 	matches!(cmd, Cmd::ReadPost(..))
+}
+
+fn is_read_post_anon(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::ReadPost(None, _))
 }
 
 quickcheck! {
@@ -1445,6 +1815,45 @@ quickcheck! {
 	/// ImplProofs.agda.
 	fn prop_read_post(sc: Scenario) -> bool {
 		run_scenario(&sc, Some(is_read_post)).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The anonymous read over every shape it decides on: a public live post
+	/// answers `returned-post` with its author, text, like count and reply
+	/// list, while the `followers-only` post, the tombstone and a never-issued
+	/// id answer `denied`; the answer is a post exactly when the model's
+	/// `is_public` says so, and the read leaves the whole stored world
+	/// untouched.
+	/// Proof: `t-read-anon-cases`, `t-read-post-anonymous`,
+	/// `t-read-post-anonymous-missing` and `t-read-post-anonymous-denied` for
+	/// the branches; `t-is-public-post?-iff` and the `t-is-public-post?-…`
+	/// lemmas for the decision; `wf-read-anon-inert` for the inertness,
+	/// ImplProofs.agda.
+	fn prop_read_post_anonymous_shapes(seed: ShapeSeed) -> bool {
+		run_read_post_anonymous_shapes(&seed).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The anonymous read over a random sequence that keeps only the
+	/// anonymous reads and the deletes: every answer matches the model, the
+	/// reads answer a post exactly when `is_public` says so, and the stored
+	/// world tracks the model after every step.
+	/// Proof: `t-read-anon-cases`, `t-read-post-anonymous`,
+	/// `t-read-post-anonymous-denied`, `t-read-post-anonymous-missing` and
+	/// `wf-read-anon-inert`, ImplProofs.agda.
+	fn prop_read_post_anonymous(sc: Scenario) -> bool {
+		run_anon_read_scenario(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The anonymous-read sequence over a database that is closed and
+	/// reopened mid-scenario: the reads after the restart answer exactly as
+	/// before it — the reentrancy contract over the anonymous read.
+	/// Proof: `t-read-anon-cases`, `t-read-post-anonymous`,
+	/// `t-read-post-anonymous-denied`, `t-read-post-anonymous-missing`,
+	/// `wf-read-anon-inert` and `boot-preserves-data`, ImplProofs.agda.
+	fn prop_read_post_anonymous_restarts(sc: Scenario) -> bool {
+		run_anon_read_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
 		true
 	}
 

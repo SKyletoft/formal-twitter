@@ -1546,6 +1546,69 @@ t-is-public-post? p
 ... | everyone | live    = true
 ... | _        | _       = false
 
+-- The reflection of `is-post-public` (spec/Twitter.agda:342) into the
+-- decision the anonymous read makes: the three clauses below are the spec's
+-- `yes`/`no` branches by cases on the post's visibility and status — the
+-- `everyone` + `live` post decides `true`, the `followers-only` post (any
+-- status) and the `deleted` post (any visibility) decide `false`.  The
+-- anonymous-shape property in `tests/step.rs`
+-- (`prop_read_post_anonymous_shapes`) drives one post per branch and checks
+-- the answer it lands in; `t-is-public-post?-iff` below is the
+-- characterization they add up to.
+
+t-is-public-post?-everyone-live :
+  ∀ id u txt likes replies parent →
+  t-is-public-post? (tpost id u txt everyone live likes replies parent) ≡ true
+t-is-public-post?-everyone-live id u txt likes replies parent = refl
+
+t-is-public-post?-followers-only :
+  ∀ id u txt status likes replies parent →
+  t-is-public-post? (tpost id u txt followers-only status likes replies parent) ≡ false
+t-is-public-post?-followers-only id u txt status likes replies parent = refl
+
+-- The `deleted` branch is split on the visibility: the definition's `with`
+-- case-splits on the visibility first, so a variable one gets stuck even
+-- though the status already rules the `everyone | live` clause out.
+t-is-public-post?-deleted :
+  ∀ id u txt vis likes replies parent →
+  t-is-public-post? (tpost id u txt vis deleted likes replies parent) ≡ false
+t-is-public-post?-deleted id u txt everyone likes replies parent = refl
+t-is-public-post?-deleted id u txt followers-only likes replies parent = refl
+
+-- The disjointness of the constructors the decision matches on, for the
+-- impossible branches of the iff below.
+false≢true              : false ≡ true → ⊥            ; false≢true ()
+deleted≢live            : deleted ≡ live → ⊥          ; deleted≢live ()
+followers-only≢everyone : followers-only ≡ everyone → ⊥ ; followers-only≢everyone ()
+
+-- `t-is-public-post?` decides `true` exactly for the `everyone` + `live`
+-- post: the spec's `is-post-public` answers `yes` on it and `no` on a
+-- `followers-only` or `deleted` post, and the anonymous read returns the post
+-- exactly when the decision is `true` (`t-read-anon`,
+-- `t-read-post-anonymous`/`-denied`).  Both directions are by cases on the
+-- post's visibility and status; the impossible branches are the
+-- disjointnesses above.
+t-is-public-post?-iff :
+  ∀ p →
+    (t-is-public-post? p ≡ true  → tp-vis p ≡ everyone × tp-status p ≡ live)
+      × (tp-vis p ≡ everyone × tp-status p ≡ live → t-is-public-post? p ≡ true)
+t-is-public-post?-iff p
+  with tp-vis p | tp-status p
+... | everyone | live          = (λ _ → refl , refl) , λ _ → refl
+... | everyone | deleted       = (λ h → ⊥-elim (false≢true h)) , λ h → ⊥-elim (deleted≢live (proj₂ h))
+... | followers-only | live    = (λ h → ⊥-elim (false≢true h)) , λ h → ⊥-elim (followers-only≢everyone (proj₁ h))
+... | followers-only | deleted = (λ h → ⊥-elim (false≢true h)) , λ h → ⊥-elim (followers-only≢everyone (proj₁ h))
+
+-- The decision is exhaustive: every post decides `true` or `false` — the
+-- case split `t-read-anon-cases` (§8.6) drives, stated with the decision at
+-- the top level so the `with` reaches it.
+t-is-public-post?-dec :
+  ∀ p → (t-is-public-post? p ≡ true) ⊎ (t-is-public-post? p ≡ false)
+t-is-public-post?-dec p
+  with t-is-public-post? p
+... | true  = inj₁ refl
+... | false = inj₂ refl
+
 t-follows-author? : TStore → String → Nat → Bool
 t-follows-author? S u pid
   with t-post-at S pid
@@ -2311,6 +2374,37 @@ t-read-post-anonymous-denied S pid p hpa hip
 ... | just p' | refl
   with t-is-public-post? p | hip
 ... | false | refl = refl
+
+-- the anonymous read of a missing post: denied — the premise is
+-- `cant-read-post-public`'s (`post-at ≡ nothing`), and as for the
+-- not-public post the spec defines no `Step` constructor for it (a
+-- documented deviation, mirroring `src/step.rs`).  `wf-post-at-no-post`
+-- supplies the premise for every id of a store with no post row.
+t-read-post-anonymous-missing :
+  ∀ S pid →
+  t-post-at S pid ≡ nothing →
+  t-step S (tc-read-post nothing pid) ≡ (S , tr-denied)
+t-read-post-anonymous-missing S pid h
+  with t-post-at S pid | h
+... | nothing | refl = refl
+
+-- The trichotomy of the anonymous read: every store and id falls in exactly
+-- one of the three cases the equations above decide — the post is missing
+-- (`t-read-post-anonymous-missing`), or it exists and `t-is-public-post?`
+-- decides `true` on it (`t-read-post-anonymous`) or `false` (`t-read-post-
+-- anonymous-denied`).  One theorem per branch: the anonymous-shape property
+-- `prop_read_post_anonymous_shapes` in `tests/step.rs` drives one id per
+-- branch and checks the equation it lands in, and the decision table is
+-- `t-is-public-post?-iff` (§8.3).
+t-read-anon-cases :
+  ∀ S pid →
+    (t-post-at S pid ≡ nothing)
+      ⊎ (∃[ p ] t-post-at S pid ≡ just p
+                × (t-is-public-post? p ≡ true ⊎ t-is-public-post? p ≡ false))
+t-read-anon-cases S pid
+  with t-post-at S pid
+... | nothing = inj₁ refl
+... | just p  = inj₂ (p , refl , t-is-public-post?-dec p)
 --------------------------------------------------------------------------------
 -- 9. Request parsing: decoding the body of `to-request`
 --
@@ -5209,6 +5303,10 @@ wf-follow-denied-inert S cs sid followee u dv h hacc
 -- of the sequence runs on the world it saw.  Every branch of the read-post
 -- dispatcher leaves the store alone (`t-read-*`), so each branch's goal is
 -- the sequence on the unchanged store, and closes by reduction.
+-- `prop_read_post_anonymous_shapes`, `prop_read_post_anonymous` and
+-- `prop_read_post_anonymous_restarts` in `tests/step.rs` check the same
+-- inertness over real reads: the whole stored world is identical before and
+-- after every anonymous read, and survives a database reopen.
 wf-read-anon-inert :
   ∀ S cs pid →
   proj₁ (wft-seq S (wft-get nothing pid ∷ cs)) ≡ proj₁ (wft-seq S cs)
