@@ -1,7 +1,4 @@
-# todo.md — formal-twitter backend
+# Tasks
 
-## Done
-
-## Next
 - [ ] Implement the backend.
 - [ ] Implement the frontend.
