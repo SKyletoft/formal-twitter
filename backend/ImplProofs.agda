@@ -17,7 +17,8 @@ open import Data.Nat.Properties                       using (<-trans; <-irrefl;
                                           renaming (_≟_ to _≟ₙ_)
 open import Data.Product                              using (proj₁; proj₂; ∃-syntax)
 open import Data.String                               using (String)
-                                          renaming (_≟_ to _≟ₛ_)
+                                          renaming (_≟_ to _≟ₛ_ ;
+                                                    _++_ to sapp)
 open import Data.Sum                                  using (_⊎_; inj₁; inj₂)
 open import Data.Unit                                 using (tt; ⊤)
 open import Function                                  using (_∘_; _$_; flip)
@@ -4104,6 +4105,156 @@ er-body-bad-number : err-body pe-bad-number ≡
        ∷ ("message" , jstr "a numeric field is not a canonical decimal within the i32 bound")
        ∷ [] )
 er-body-bad-number = refl
+
+-- 10.2 The dispatch layer's wire contract: `rebuild`, the catcher, and the
+-- `parse_action` pass-through
+--
+-- `backend/src/server.rs`'s handler answers a request in three steps:
+-- `rebuild` reconstructs the raw request text from the parts Rocket hands the
+-- handler, `parse_action` (section 9) decodes it, and the answer is either the
+-- command `from-input` assigns or `parse_error_response`'s rejection.  The
+-- section 10 `wd-*` lemmas pin the decode-and-dispatch identity for the
+-- reachable requests; this subsection pins the two layers around it.
+--
+-- * `rebuild`'s output shape — the request line, every header verbatim, then
+--   the body verbatim — over the same carriers the backend uses (`String` for
+--   the method, target, and header text; the section 9 character carrier for
+--   the wire body).  The spec's `to-request` (`Interface.agda:52`) is built
+--   from postulated string operations (`unlines-crlf`, `show`, `octet-strlen`,
+--   `host`), so a byte-for-byte model of it is out of reach postulate-free;
+--   the lemmas below pin the structure `tests/route_dispatch.rs` checks, and
+--   `rb-wireLines` ties `rebuild`'s verbatim body to the section 9 line
+--   extraction the round trips invert.  String append is `Data.String._++_`
+--   renamed to `sapp` and used in prefix form (the infix name `_++_` is
+--   already `Data.List._++_` here, and the two are ambiguous as infix).
+--
+-- * the dispatch contract around the parser: the 404 catcher answers exactly
+--   `parse_error_response`'s `BadRoute`, and a field-level rejection passes
+--   through as `parse_error_response`'s 400.  The three transport rejections
+--   (`MissingContentLength`, `BadContentLength`, `TruncatedBody`) are
+--   unreachable over the wire — Rocket's HTTP parsing rejects those requests
+--   before the handler runs — so they stay pinned at the function level by
+--   `parse_error_response_maps_every_variant` (`tests/response_serialization.rs`)
+--   and are not restated here.
+--
+-- Every lemma is postulate-free, each cited by the test in
+-- `tests/route_dispatch.rs` that checks it.
+
+-- The request line `rebuild` emits: `METHOD TARGET HTTP/1.1`.
+req-line : String → String → String
+req-line m t = sapp m (sapp " " (sapp t " HTTP/1.1"))
+
+-- One header line: `NAME: VALUE`, the value verbatim.
+hdr-line : String × String → String
+hdr-line (n , v) = sapp n (sapp ": " v)
+
+-- `rebuild`'s wire text as the two parts it emits: the header block — the
+-- request line, then one line per header in the map's iteration order — and
+-- the body, appended verbatim.  The blank line between block and body is the
+-- split point; the CRLF terminators are the wire format's, pinned by
+-- `rb-wireLines` and the section 9 join/split laws.
+rb : String → String → List (String × String) → List Ch → List String × List Ch
+rb m t hs b = (req-line m t ∷ map hdr-line hs) , b
+
+-- `rb-block-shape` (`rebuild_matches_the_spec_request_line`,
+-- `rebuild_headers_verbatim`): the block is the request line followed by the
+-- header lines in order.
+rb-block-shape : ∀ m t hs b →
+  proj₁ (rb m t hs b) ≡ req-line m t ∷ map hdr-line hs
+rb-block-shape _ _ _ _ = refl
+
+-- `rb-body-verbatim` (`rebuild_matches_the_spec_request_line`,
+-- `rebuild_empty_body`, `prop_rebuild_feeds_parse_action`): the body is
+-- appended verbatim — empty or not, CRLF and all.
+rb-body-verbatim : ∀ m t hs b → proj₂ (rb m t hs b) ≡ b
+rb-body-verbatim _ _ _ _ = refl
+
+-- `rb-no-headers` (`rebuild_no_headers`): an empty header map yields the
+-- request line alone as the block.
+rb-no-headers : ∀ m t b → rb m t [] b ≡ ((req-line m t ∷ []) , b)
+rb-no-headers _ _ _ = refl
+
+-- `rb-request-line` (`rebuild_matches_the_spec_request_line`,
+-- `rebuild_target_verbatim`): the request line is `METHOD TARGET HTTP/1.1`
+-- with the target embedded verbatim — `rebuild` does no encoding, so a query
+-- string survives untouched.
+rb-request-line : ∀ m t → req-line m t ≡ sapp m (sapp " " (sapp t " HTTP/1.1"))
+rb-request-line _ _ = refl
+
+-- `rb-hdr-line` (`rebuild_headers_verbatim`): each header line is `NAME: VALUE`
+-- with the value untouched — spaces, `;`, and case survive.
+rb-hdr-line : ∀ n v → hdr-line (n , v) ≡ sapp n (sapp ": " v)
+rb-hdr-line _ _ = refl
+
+-- `rb-wireLines` (`prop_rebuild_feeds_parse_action`): the body `rebuild`
+-- emits verbatim is the wire body; the section 9 line extraction `wireLines`
+-- of the CRLF-terminated wire body `joinCRL (h ∷ t) ++ sep` is the line list
+-- the endpoint parser reads.  Composed with the `rt-*` round trips (9.3) this
+-- is the body half of the dispatch identity through `rebuild`.
+rb-wireLines : ∀ {h t} → pure h → AllPure t →
+  wireLines (joinCRL (h ∷ t) ++ sep) ≡ h ∷ t
+rb-wireLines {h} {t} ph pt
+  = trans (cong dropEmptyLast (splitCRL-ucrlf ph pt)) (dropEmptyLast-app (h ∷ t))
+
+-- The 404 catcher (`server.rs`'s `not_found`): the status and JSON body of an
+-- unmatched route or method — exactly `parse_error_response`'s for `BadRoute`
+-- (the module-doc claim and `catcher_json_is_bad_route_response`).
+catcher : Http × JValue
+catcher = (http-404 , err-body pe-bad-route)
+
+-- `catcher-≡-er-bad-route` (`wrong_methods_are_404`,
+-- `near_miss_routes_are_404`, `catcher_json_is_bad_route_response`): the
+-- catcher's status and body are `parse_error_response`'s for `BadRoute`.
+catcher-≡-er-bad-route :
+  catcher ≡ ((proj₁ (err-resp pe-bad-route) , err-body pe-bad-route))
+catcher-≡-er-bad-route = refl
+
+-- The dispatcher's answer (`server.rs`'s `dispatch`): a parsed action's
+-- command, or the `parse_error_response` of the rejection.
+disp-ok : TAction → JValue
+disp-ok a = ser-command (t-from-input a)
+
+disp-err : PErr → Http × JValue
+disp-err e = (proj₁ (err-resp e) , err-body e)
+
+-- `disp-ok` (`prop_dispatch_matches_locally_parsed_spec_request`): the
+-- successful answer is the command `from-input` assigns, serialized as in
+-- 10.1; the `fi-*` (9.4) and `js-*` (10.1) lemmas give its shape.
+disp-ok-≡ : ∀ a → disp-ok a ≡ ser-command (t-from-input a)
+disp-ok-≡ _ = refl
+
+-- `disp-err-wrong-field-count` (`dispatch_passes_wrong_field_count`): a
+-- field-count rejection passes through as `parse_error_response`'s 400.
+disp-err-wrong-field-count :
+  disp-err pe-wrong-field-count ≡
+  ((http-400 , jobj ( ("error" , jstr "WrongFieldCount")
+                    ∷ ("message" , jstr "the body does not have the field count the endpoint expects")
+                    ∷ [] )))
+disp-err-wrong-field-count = refl
+
+-- `disp-err-bad-number` (`dispatch_passes_bad_number`): a non-canonical
+-- numeric token passes through as `parse_error_response`'s 400.
+disp-err-bad-number :
+  disp-err pe-bad-number ≡
+  ((http-400 , jobj ( ("error" , jstr "BadNumber")
+                    ∷ ("message" , jstr "a numeric field is not a canonical decimal within the i32 bound")
+                    ∷ [] )))
+disp-err-bad-number = refl
+
+-- `near-miss-*` (`near_miss_routes_are_404`): the router matches the path
+-- exactly, so a trailing slash, an uppercase name, a wrong prefix, or the
+-- bare `/api/` is not one of the thirteen routes and `route?` rejects it.
+near-miss-trailing-slash : route? (line "login/") ≡ nothing
+near-miss-trailing-slash = refl
+
+near-miss-uppercase : route? (line "LOGIN") ≡ nothing
+near-miss-uppercase = refl
+
+near-miss-bare-api : route? (line "") ≡ nothing
+near-miss-bare-api = refl
+
+near-miss-unknown : route? (line "delete-account") ≡ nothing
+near-miss-unknown = refl
 
 --------------------------------------------------------------------------------
 -- 11. The authentication flow over the wire: signup, login, logout
