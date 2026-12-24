@@ -402,7 +402,7 @@ data Step : World → Command → World → Result → Set₁ where
     PostIsNew before after pid (new-reply username txt user ppid ppost) →
     pid ∷ World.newest-first before ≡ World.newest-first after →
     -- Parent tweet has a new reply
-    ∀ {ppid ptxt pauthor pvisibility plikes preplies pparent ppost'} →
+    ∀ {ptxt pauthor pvisibility plikes preplies pparent ppost'} →
     CanReadPost before sid ppid →
     ppost  ≡ post pauthor ptxt pvisibility live plikes preplies         pparent →
     ppost' ≡ post pauthor ptxt pvisibility live plikes (pid ∷ preplies) pparent →
