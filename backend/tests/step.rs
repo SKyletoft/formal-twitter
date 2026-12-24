@@ -1123,6 +1123,179 @@ fn run_account_duplicate(sc: &Scenario, restart: bool) -> Result<(), String> {
 	Ok(())
 }
 
+/// Post statuses as a `pid`-ordered map; the deleted set is the ids whose
+/// status is `deleted` (`PostStatus::Deleted`, stored as `1`).
+fn status_map(state: &State) -> BTreeMap<i32, i32> {
+	state
+		.posts
+		.iter()
+		.map(|(pid, post)| (*pid, post.status))
+		.collect()
+}
+
+fn deleted_set(statuses: &BTreeMap<i32, i32>) -> BTreeSet<i32> {
+	statuses
+		.iter()
+		.filter(|(_, status)| **status == PostStatus::Deleted as i32)
+		.map(|(pid, _)| *pid)
+		.collect()
+}
+
+/// Drive a whole scenario checking the post-status invariants after every
+/// step: the deleted set only grows — by at most one id, and only on a
+/// `Delete` that answered `Success` as the post's author — no other command
+/// moves any status, a post a step creates enters `live`, and a tombstone
+/// stays a stored row (every id the deleted set held is still in the `posts`
+/// table, `deleted`).
+/// Proof: `wf-delete-status-flip`, `wf-delete-status-frame`,
+/// `wf-delete-row-idem`, `wf-like-status-frame`, `wf-unlike-status-frame`,
+/// `wf-publish-post-live`, `wf-publish-reply-live`,
+/// `wf-publish-post-status-frame` and `wf-publish-reply-status-frame` in
+/// ImplProofs.agda section 22; the per-step stored/model agreement
+/// `apply_one` checks is §8.6's post-state equations, and a failed or
+/// expired step leaves the whole store untouched (`wf-publish-expired-inert`,
+/// `wf-publish-denied-inert`, `wf-delete-expired-inert`,
+/// `wf-delete-missing-inert`, `t-delete-failed`, §13's like/unlike
+/// inertness).
+fn run_status_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+
+	for u in 0..sc.setup_users {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Register(u, u + 1),
+			"setup register",
+		)?;
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Authenticate(u, u + 1),
+			"setup login",
+		)?;
+	}
+	for i in 0..sc.setup_posts {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Publish(0, i, None),
+			"setup post",
+		)?;
+	}
+
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			// Close the database and open it again: every status the flow
+			// stored — tombstones included — is in the file.
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = status_map(&state_from_db(&mut conn));
+			let modelled = status_map(&state_from_model(&model));
+			if reopened != modelled {
+				return Err(format!(
+					"restart at {i}: the post statuses did not survive:\nstored {reopened:?}\nmodel {modelled:?}"
+				));
+			}
+		}
+
+		// Resolve the step's targets before it runs — the same ids
+		// `apply_one` resolves against — so the checks below can name them.
+		let command = cmd.to_command(&sids, &posts);
+		let (del_pid, del_user, del_author) = match &command {
+			Command::Delete { sid, pid } => (
+				Some(*pid),
+				model.session_user(*sid),
+				model.posts.get(pid).map(|post| post.author.clone()),
+			),
+			_ => (None, None, None),
+		};
+
+		let before = status_map(&state_from_db(&mut conn));
+		let outcome = apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		let after = status_map(&state_from_db(&mut conn));
+
+		// The deleted set only grows: nothing stops being deleted — a
+		// tombstone stays a stored row.
+		let before_deleted = deleted_set(&before);
+		let after_deleted = deleted_set(&after);
+		let removed: BTreeSet<i32> = before_deleted.difference(&after_deleted).copied().collect();
+		if !removed.is_empty() {
+			return Err(format!(
+				"action {i}: {cmd:?}: {:?} stopped being deleted",
+				removed
+			));
+		}
+		// ... and grows by at most one id, only on the author's successful
+		// Delete.
+		let added: BTreeSet<i32> = after_deleted.difference(&before_deleted).copied().collect();
+		if !added.is_empty() {
+			let pid = match del_pid {
+				Some(pid) => pid,
+				None => {
+					return Err(format!(
+						"action {i}: {cmd:?}: {:?} became deleted without a Delete",
+						added
+					));
+				}
+			};
+			if outcome != Outcome::Success {
+				return Err(format!(
+					"action {i}: {cmd:?}: {:?} became deleted but the step answered {outcome:?}",
+					added
+				));
+			}
+			if added.len() != 1 || !added.contains(&pid) {
+				return Err(format!(
+					"action {i}: {cmd:?}: the deleted set grew by {:?}, not by the Delete's post {pid}",
+					added
+				));
+			}
+			if del_user != del_author {
+				return Err(format!(
+					"action {i}: {cmd:?}: post {pid} became deleted by a non-author"
+				));
+			}
+		}
+		// No other command moves a status, and a post a step creates enters
+		// `live`.
+		if !matches!(cmd, Cmd::Delete(..)) {
+			for (pid, status) in &before {
+				if after.get(pid) != Some(status) {
+					return Err(format!(
+						"action {i}: {cmd:?}: post {pid}'s status moved from {status} to {:?}",
+						after.get(pid)
+					));
+				}
+			}
+			for (pid, status) in &after {
+				if !before.contains_key(pid) && *status != PostStatus::Live as i32 {
+					return Err(format!(
+						"action {i}: {cmd:?}: the post {pid} a step created is not live"
+					));
+				}
+			}
+		}
+	}
+	Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The properties
 // ---------------------------------------------------------------------------
@@ -1310,6 +1483,34 @@ quickcheck! {
 	/// contract `boot-preserves-data` (section 1).
 	fn prop_account_persistence_restarts(sc: Scenario) -> bool {
 		run_account_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// Post-status invariants over a random sequence, checked after every
+	/// step: the deleted set only grows — by at most one id, and only on a
+	/// `Delete` that answered `Success` as the post's author — no other
+	/// command moves a status, a created post enters `live`, and a tombstone
+	/// stays a stored row.
+	/// Proof: `wf-delete-status-flip`, `wf-delete-status-frame`,
+	/// `wf-delete-row-idem`, `wf-like-status-frame`, `wf-unlike-status-frame`,
+	/// `wf-publish-post-live`, `wf-publish-reply-live`,
+	/// `wf-publish-post-status-frame` and `wf-publish-reply-status-frame` in
+	/// ImplProofs.agda section 22; the per-step agreement is §8.6's
+	/// post-state equations, and a failed or expired step is inert
+	/// (`wf-publish-expired-inert`, `wf-delete-expired-inert`,
+	/// `t-delete-failed`, §13's like/unlike inertness).
+	fn prop_post_status_invariants(sc: Scenario) -> bool {
+		run_status_scenario(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The same invariants with the database closed and reopened at the cut:
+	/// the reopened file holds every status the flow stored — tombstones
+	/// included — and the steps after the restart keep proving them.
+	/// Proof: ImplProofs.agda section 22 as above; the restart checks the
+	/// reentrancy contract `boot-preserves-data` (section 1).
+	fn prop_post_status_persistence_restarts(sc: Scenario) -> bool {
+		run_status_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
 		true
 	}
 }

@@ -893,7 +893,8 @@ mod tests {
 	/// missing post, or with an invalid session (`failed-access`) answers
 	/// `denied` / `expired` and leaves the world untouched.
 	/// Proof: `t-publish-reply-denied` and `t-publish-expired` in
-	/// ImplProofs.agda.
+	/// ImplProofs.agda; the untouched status is `wf-publish-denied-inert`
+	/// and `wf-publish-expired-inert`.
 	#[test]
 	fn publish_denied_or_expired_changes_nothing() {
 		let (db, mut conn) = setup("publish-denied");
@@ -918,6 +919,12 @@ mod tests {
 		let mut world = World::new(&mut conn);
 		assert_eq!(world.used_post_ids(), vec![private]);
 		assert_eq!(world.newest_first(), vec![private]);
+		// The denied reply and the expired publish leave the post's status
+		// untouched: it is still `live`.
+		assert_eq!(
+			world.post_at(private).map(|p| p.status),
+			Some(PostStatus::Live)
+		);
 
 		drop(db);
 	}
@@ -988,6 +995,42 @@ mod tests {
 			.unwrap(),
 			Outcome::Expired
 		);
+		drop(db);
+	}
+
+	/// Deleting a post twice: the second delete finds the tombstone still
+	/// stored and still authored by the session's user, so it succeeds again
+	/// and the status stays `deleted` — the deleted set neither grows nor
+	/// shrinks.
+	/// Proof: `t-delete` applied twice, `wf-delete-twice`,
+	/// `wf-delete-twice-status`, and `wf-delete-row-idem` in
+	/// ImplProofs.agda.
+	#[test]
+	fn delete_twice_stays_a_tombstone() {
+		let (db, mut conn) = setup("delete-twice");
+		register(&mut conn, "alice", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let mine = publish_id(&mut conn, alice, "mine", None);
+		for _ in 0..2 {
+			assert_eq!(
+				step(
+					&mut conn,
+					Command::Delete {
+						sid: alice,
+						pid: mine
+					}
+				)
+				.unwrap(),
+				Outcome::Success
+			);
+		}
+		let mut world = World::new(&mut conn);
+		let post = world.post_at(mine).expect("the tombstone is still stored");
+		assert_eq!(post.status, PostStatus::Deleted);
+		assert_eq!(post.text, "mine");
+		assert!(world.newest_first().contains(&mine));
+		assert!(world.used_post_ids().contains(&mine));
+
 		drop(db);
 	}
 
@@ -1078,6 +1121,69 @@ mod tests {
 			.unwrap(),
 			Outcome::Expired
 		);
+		drop(db);
+	}
+
+	/// A deleted post is unreadable (`t-can-read?` decides `deleted` first),
+	/// so liking, unliking, and replying to it all answer `denied` — even for
+	/// the author — and leave the world untouched.
+	/// Proof: `wfl-can-read?-deleted-false` feeding `t-like-failed`,
+	/// `t-unlike-failed`, and `t-publish-reply-denied` in ImplProofs.agda.
+	#[test]
+	fn deleted_post_denies_like_and_reply() {
+		let (db, mut conn) = setup("deleted-denies");
+		register(&mut conn, "alice", "secret");
+		register(&mut conn, "bob", "secret");
+		let alice = login(&mut conn, "alice", "secret");
+		let bob = login(&mut conn, "bob", "secret");
+		let mine = publish_id(&mut conn, alice, "mine", None);
+		assert_eq!(
+			step(
+				&mut conn,
+				Command::Delete {
+					sid: alice,
+					pid: mine
+				}
+			)
+			.unwrap(),
+			Outcome::Success
+		);
+		// The author cannot like, unlike, or reply to their own tombstone.
+		for cmd in [
+			Command::Like {
+				sid: alice,
+				pid: mine,
+			},
+			Command::Unlike {
+				sid: alice,
+				pid: mine,
+			},
+			Command::Publish {
+				sid: alice,
+				text: "ghost".to_string(),
+				parent: Some(mine),
+			},
+		] {
+			assert_eq!(step(&mut conn, cmd).unwrap(), Outcome::Denied);
+		}
+		// Nor can anyone else.
+		assert_eq!(
+			step(
+				&mut conn,
+				Command::Like {
+					sid: bob,
+					pid: mine
+				}
+			)
+			.unwrap(),
+			Outcome::Denied
+		);
+		let mut world = World::new(&mut conn);
+		let post = world.post_at(mine).expect("the tombstone is still stored");
+		assert_eq!(post.status, PostStatus::Deleted);
+		assert!(world.likes(mine).is_empty());
+		assert_eq!(world.used_post_ids(), vec![mine]);
+
 		drop(db);
 	}
 

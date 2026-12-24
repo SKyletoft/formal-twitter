@@ -8398,3 +8398,307 @@ fx-reply-private-parent :
 fx-reply-private-parent S sid txt ppid u dv ppost h hcr hpa hvis
   rewrite sym (wfr-reply-followers-only-vis dv ppost hvis)
   = t-publish-reply S sid txt ppid u dv ppost h hcr hpa
+--------------------------------------------------------------------------------
+-- 22. Post status invariants: the flip, the frames, and the second delete
+--
+-- `tests/step.rs`'s `prop_post_status_invariants` walks a random command
+-- sequence and after every step checks that the stored status of each post
+-- matches the model's, that the set of deleted ids grows by at most one and
+-- only on a `Delete` that succeeds as the author, and that no other command
+-- moves a status; `prop_post_status_persistence_restarts` re-runs the same
+-- sequence across a database restart.  `src/step.rs` pins the two corner
+-- cases: `delete_twice_stays_a_tombstone` (the second delete succeeds and
+-- the row is the same tombstone) and `deleted_post_denies_like_and_reply`
+-- (a deleted post is unreadable, so `like`, `unlike` and a reply to it are
+-- `Denied`).
+--
+-- §8.6's post-state equations (`t-publish-post`, `t-publish-reply`,
+-- `t-delete`, `t-like`, `t-unlike`) say which store a command leaves, but
+-- not what its *rows* look like afterwards — §20's read-after-delete flow
+-- took the tombstone lookup as a hypothesis (`hbridge`).  22.1 is the list
+-- machinery those row facts need (`posts-lookup` and `t-update-post` under
+-- an opaque decision), 22.2 the delete facts (the flip, the frame, and the
+-- second delete), 22.3 the like/unlike frames, and 22.4 the publish facts
+-- (the created row is live and findable; the other rows keep theirs).
+--
+-- What this section does *not* restate: a failed or expired publish or
+-- delete leaves the whole store untouched (`wf-publish-expired-inert`,
+-- `wf-publish-denied-inert`, `wf-delete-expired-inert`,
+-- `wf-delete-missing-inert`, `t-delete-failed`, and §13's like/unlike
+-- inertness), which is stronger than status invariance; the created rows are
+-- `live` in §8.6's post-states; a deleted post is unreadable
+-- (`wfl-can-read?-deleted-false`, §19) and so denied to like, unlike and
+-- reply; `follow`/`unfollow` and the access commands keep `ts-posts`
+-- (`wfr-post-at-fols-inert`, §19.3, and §8.6's post-states); and a restart
+-- preserves the stored rows (§1's `boot-preserves-data`, `boot-db-idem`).
+--
+-- Every lemma here is postulate-free.
+--------------------------------------------------------------------------------
+
+-- 22.1 The list machinery: `posts-lookup` and `t-update-post` under an
+-- opaque decision
+--
+-- `tp-id p ≟ₙ pid` never reduces for a variable store, so driving a `with`
+-- on it refines the goal by *annotating* the matched subterm instead of
+-- reducing it — and an annotated `t-update-post` blocks the lookup inside
+-- it.  The lemmas below drive their decisions once and close each branch
+-- with a term-mode equation whose type matches the reduced goal; the frame
+-- lemma drives the decision that occurs in its hypothesis first, so the
+-- goal's `t-update-post` is the only annotated subterm left.
+
+-- The head row is what the lookup finds, when its id is the key.
+wf-posts-lookup-here :
+  ∀ (p : TPost) (ps : List TPost) (pid : Nat) →
+  tp-id p ≡ pid →
+  posts-lookup (p ∷ ps) pid ≡ just p
+wf-posts-lookup-here p ps pid eq
+  with tp-id p ≟ₙ pid
+... | yes _ = refl
+... | no ¬a = ⊥-elim (¬a eq)
+
+-- A head whose id is not the key is invisible to the lookup.
+wf-posts-lookup-skip :
+  ∀ (p : TPost) (ps : List TPost) (pid : Nat) →
+  tp-id p ≢ pid →
+  posts-lookup (p ∷ ps) pid ≡ posts-lookup ps pid
+wf-posts-lookup-skip p ps pid ne
+  with tp-id p ≟ₙ pid
+... | yes e = ⊥-elim (ne e)
+... | no _ = refl
+
+-- The scan lemma: a row found under `pid` is found again under `pid` after
+-- the update, with `g` applied — the id-preserving `g` is what keeps the
+-- key matchable.  (`t-delete`, `t-like`, `t-unlike` and the reply update
+-- all instantiate this; `wfr-read-after-delete-denied`'s `hbridge` is the
+-- delete instance.)
+wf-update-post-lookup-after :
+  ∀ (g : TPost → TPost) (pid : Nat) (rows : List TPost) →
+  (∀ r → tp-id (g r) ≡ tp-id r) →
+  ∀ {p} → posts-lookup rows pid ≡ just p →
+  posts-lookup (t-update-post g pid rows) pid ≡ just (g p)
+wf-update-post-lookup-after g pid [] gid ()
+wf-update-post-lookup-after g pid (p ∷ ps) gid h
+  with tp-id p ≟ₙ pid | h
+... | yes eq | refl =
+    wf-posts-lookup-here (g p) ps pid (trans (gid p) eq)
+... | no ¬a | h =
+    trans (wf-posts-lookup-skip p (t-update-post g pid ps) pid ¬a)
+          (wf-update-post-lookup-after g pid ps gid h)
+
+-- The frame lemma: an id other than the updated one finds the very same row
+-- before and after — the row's status, text and lists with it.
+wf-update-post-lookup-frame :
+  ∀ (g : TPost → TPost) (pid other : Nat) (rows : List TPost) →
+  (∀ r → tp-id (g r) ≡ tp-id r) →
+  other ≢ pid →
+  ∀ {q} → posts-lookup rows other ≡ just q →
+  posts-lookup (t-update-post g pid rows) other ≡ just q
+wf-update-post-lookup-frame g pid other [] gid ne h =
+  ⊥-elim (nothing≢just h)
+wf-update-post-lookup-frame g pid other (p ∷ ps) gid ne h
+  with tp-id p ≟ₙ other | tp-id p ≟ₙ pid | h
+... | yes e2 | yes eq | _ = ⊥-elim (ne (trans (sym e2) eq))
+... | yes e2 | no ¬a | h =
+    trans (wf-posts-lookup-here p (t-update-post g pid ps) other e2) h
+... | no n2 | yes eq | h =
+    trans (wf-posts-lookup-skip (g p) ps other
+                                (λ e → n2 (trans (sym (gid p)) e)))
+          h
+... | no n2 | no ¬a | h =
+    trans (wf-posts-lookup-skip p (t-update-post g pid ps) other n2)
+          (wf-update-post-lookup-frame g pid other ps gid ne h)
+
+-- 22.2 Delete: the flip, the frame, and the second delete
+--
+-- `t-delete` (§8.6) says the author's delete leaves the store with the
+-- row's status flipped and nothing else moved.  These are the row-level
+-- facts: the deleted post is still findable — the tombstone — and every
+-- other id still finds the same row, so the deleted set grows by exactly
+-- the deleted id.
+
+-- After a successful delete the post is a findable tombstone: the same row
+-- with `deleted` in its status field.
+wf-delete-status-flip :
+  ∀ S sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  t-post-at (proj₁ (t-step S (tc-delete sid pid))) pid ≡
+  just (record p { tp-status = deleted })
+wf-delete-status-flip S sid pid u vis p q h hpa hq
+  rewrite t-delete S sid pid u vis p q h hpa hq
+  = wf-update-post-lookup-after (λ r → record r { tp-status = deleted })
+                                pid (ts-posts S) (λ r → refl) hpa
+
+-- Every other id finds the same row after the delete — its status with it.
+wf-delete-status-frame :
+  ∀ S sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  ∀ other p' →
+  other ≢ pid →
+  t-post-at S other ≡ just p' →
+  t-post-at (proj₁ (t-step S (tc-delete sid pid))) other ≡ just p'
+wf-delete-status-frame S sid pid u vis p q h hpa hq other p' ne hpa'
+  rewrite t-delete S sid pid u vis p q h hpa hq
+  = wf-update-post-lookup-frame (λ r → record r { tp-status = deleted })
+                                pid other (ts-posts S) (λ r → refl) ne hpa'
+
+-- Flipping an already-deleted row gives the same row: the second delete of
+-- a tombstone is a no-op on the row.
+wf-delete-row-idem :
+  ∀ (p : TPost) →
+  record (record p { tp-status = deleted }) { tp-status = deleted } ≡
+        record p { tp-status = deleted }
+wf-delete-row-idem (tpost pid auth txt vis st likes replies parent) = refl
+
+-- The second delete succeeds: the store it finds is the one the first
+-- delete left, the tombstone is still there, and the author check still
+-- passes (`tp-author` of the flipped row is the author's, by refl).
+wf-delete-twice :
+  ∀ S sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  t-step (proj₁ (t-step S (tc-delete sid pid))) (tc-delete sid pid) ≡
+  (tstore (ts-accs S)
+          (t-update-post (λ r → record r { tp-status = deleted })
+                         pid (t-update-post (λ r → record r { tp-status = deleted })
+                                            pid (ts-posts S)))
+          (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) ,
+   tr-success)
+wf-delete-twice S sid pid u vis p q h hpa hq
+  rewrite t-delete S sid pid u vis p q h hpa hq
+  = t-delete (tstore (ts-accs S)
+                     (t-update-post (λ r → record r { tp-status = deleted })
+                                    pid (ts-posts S))
+                     (ts-sess S) (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S))
+             sid pid u vis (record p { tp-status = deleted }) q
+             (trans (wfr-valid-other-fields-inert S
+                       (t-update-post (λ r → record r { tp-status = deleted })
+                                      pid (ts-posts S))
+                       (ts-fols S) (ts-tls S) (ts-npid S) (ts-nsid S) sid)
+                    h)
+             (wf-update-post-lookup-after (λ r → record r { tp-status = deleted })
+                                          pid (ts-posts S) (λ r → refl) hpa)
+             hq
+
+-- And the row after the second delete is the same tombstone: the deleted
+-- set neither grows nor shrinks.
+wf-delete-twice-status :
+  ∀ S sid pid u vis p (q : tp-author p ≡ u) →
+  t-valid? S sid ≡ just (u , vis) →
+  t-post-at S pid ≡ just p →
+  (tp-author p ≟ₛ u) ≡ yes q →
+  t-post-at (proj₁ (t-step (proj₁ (t-step S (tc-delete sid pid)))
+                                     (tc-delete sid pid))) pid ≡
+  just (record p { tp-status = deleted })
+wf-delete-twice-status S sid pid u vis p q h hpa hq
+  rewrite wf-delete-twice S sid pid u vis p q h hpa hq
+  = trans (wf-update-post-lookup-after (λ r → record r { tp-status = deleted })
+                                       pid
+                                       (t-update-post (λ r → record r { tp-status = deleted })
+                                                      pid (ts-posts S))
+                                       (λ r → refl)
+                                       (wf-update-post-lookup-after (λ r → record r { tp-status = deleted })
+                                                                    pid (ts-posts S)
+                                                                    (λ r → refl) hpa))
+          (cong just (wf-delete-row-idem p))
+
+-- 22.3 Like and unlike: the frames
+--
+-- `t-like` / `t-unlike` (§8.6) move nothing but the like list: the updated
+-- row keeps its status (`record p { tp-likes = ... }` preserves `tp-status`
+-- by refl), and every other id frames through the update, whose `g`
+-- preserves `tp-id` by refl.
+
+wf-like-status-frame :
+  ∀ S sid pid u vis other p' →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  other ≢ pid →
+  t-post-at S other ≡ just p' →
+  t-post-at (proj₁ (t-step S (tc-like sid pid))) other ≡ just p'
+wf-like-status-frame S sid pid u vis other p' h hcr ne hpa'
+  rewrite t-like S sid pid u vis h hcr
+  = wf-update-post-lookup-frame (λ p → record p { tp-likes = t-add-like u (tp-likes p) })
+                                pid other (ts-posts S) (λ p → refl) ne hpa'
+
+wf-unlike-status-frame :
+  ∀ S sid pid u vis other p' →
+  t-valid? S sid ≡ just (u , vis) →
+  t-can-read? S u pid ≡ true →
+  other ≢ pid →
+  t-post-at S other ≡ just p' →
+  t-post-at (proj₁ (t-step S (tc-unlike sid pid))) other ≡ just p'
+wf-unlike-status-frame S sid pid u vis other p' h hcr ne hpa'
+  rewrite t-unlike S sid pid u vis h hcr
+  = wf-update-post-lookup-frame (λ p → record p { tp-likes = t-remove-like u (tp-likes p) })
+                                pid other (ts-posts S) (λ p → refl) ne hpa'
+
+-- 22.4 Publish: the created row is live and findable; the others keep theirs
+--
+-- `t-publish-post` / `t-publish-reply` (§8.6) store the new row with
+-- `live`; the lookups below find it through `wf-posts-lookup-here`, whose
+-- head decision is driven internally — so (unlike §19's
+-- `wfr-post-at-after-reply`) no `(ts-npid S ≟ₙ ts-npid S)` hypothesis is
+-- needed.  A top-level post prepends, so every id but the new one skips the
+-- head; a reply updates the parent row in place (`tp-status` preserved by
+-- refl) and frames every other id through the reply update.
+
+wf-publish-post-live :
+  ∀ S sid txt u dv →
+  t-valid? S sid ≡ just (u , dv) →
+  t-post-at (proj₁ (t-step S (tc-publish sid txt nothing))) (ts-npid S) ≡
+  just (tpost (ts-npid S) u txt dv live [] [] nothing)
+wf-publish-post-live S sid txt u dv h
+  rewrite t-publish-post S sid txt u dv h
+  = wf-posts-lookup-here (tpost (ts-npid S) u txt dv live [] [] nothing)
+                         (ts-posts S) (ts-npid S) refl
+
+wf-publish-reply-live :
+  ∀ S sid txt ppid u dv ppost →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  t-post-at (proj₁ (t-step S (tc-publish sid txt (just ppid)))) (ts-npid S) ≡
+  just (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+               live [] [] (just ppid))
+wf-publish-reply-live S sid txt ppid u dv ppost h hcr hpa
+  rewrite t-publish-reply S sid txt ppid u dv ppost h hcr hpa
+  = wf-posts-lookup-here (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                                live [] [] (just ppid))
+                         (t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                        ppid (ts-posts S))
+                         (ts-npid S) refl
+
+wf-publish-post-status-frame :
+  ∀ S sid txt u dv other →
+  t-valid? S sid ≡ just (u , dv) →
+  other ≢ ts-npid S →
+  t-post-at (proj₁ (t-step S (tc-publish sid txt nothing))) other ≡
+  t-post-at S other
+wf-publish-post-status-frame S sid txt u dv other h ne
+  rewrite t-publish-post S sid txt u dv h
+  = wf-posts-lookup-skip (tpost (ts-npid S) u txt dv live [] [] nothing)
+                         (ts-posts S) other (λ e → ne (sym e))
+
+wf-publish-reply-status-frame :
+  ∀ S sid txt ppid u dv ppost other p' →
+  t-valid? S sid ≡ just (u , dv) →
+  t-can-read? S u ppid ≡ true →
+  t-post-at S ppid ≡ just ppost →
+  other ≢ ts-npid S →
+  other ≢ ppid →
+  t-post-at S other ≡ just p' →
+  t-post-at (proj₁ (t-step S (tc-publish sid txt (just ppid)))) other ≡ just p'
+wf-publish-reply-status-frame S sid txt ppid u dv ppost other p' h hcr hpa ne nne hpa'
+  rewrite t-publish-reply S sid txt ppid u dv ppost h hcr hpa
+  = trans (wf-posts-lookup-skip (tpost (ts-npid S) u txt (t-reply-vis dv (tp-vis ppost))
+                                       live [] [] (just ppid))
+                                (t-update-post (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                               ppid (ts-posts S))
+                                other (λ e → ne (sym e)))
+          (wf-update-post-lookup-frame (λ pp → record pp { tp-replies = (ts-npid S) ∷ tp-replies pp })
+                                       ppid other (ts-posts S) (λ pp → refl) nne hpa')
