@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Scaffold backend: Cargo project with Diesel/Rocket/SQLite/quickcheck deps, flake.nix, SQLite schema/migrations, reentrant startup from existing DB
+- [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
+- [ ] flake.nix with devShell and `nix run` entrypoint
+- [ ] Diesel schema and migrations for the spec's entities
+- [ ] Reentrant startup that opens or initializes the persistent SQLite DB
 - [ ] Implement core model logic: users, signup/login/logout with session tokens, tweets, replies, likes, follows, persisted in SQLite
 - [ ] Implement Rocket HTTP endpoints matching `spec/Interface.agda` request/response format for all 13 actions
 - [ ] Write unit tests and QuickCheck property tests covering every `forall` in the spec
