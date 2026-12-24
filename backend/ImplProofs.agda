@@ -1609,6 +1609,56 @@ t-is-public-post?-dec p
 ... | true  = inj₁ refl
 ... | false = inj₂ refl
 
+-- The reflection of `can-read-post` (spec/Twitter.agda:285) into the
+-- decision the logged-in read makes: `t-can-read-post?` answers `true`
+-- exactly for the live post that is `everyone`-visible or `followers-only`
+-- with `u` following its author — the spec's `CanReadPost`
+-- (`post-is-public` / `post-is-private`) minus the session layer, which the
+-- dispatcher decides first (`t-valid?`) and the property's model checks
+-- with `can_read`.  Both directions are by cases on the post's status, its
+-- visibility and the follow edge; the impossible branches are the
+-- disjointnesses above.  The logged-in-shape property in `tests/step.rs`
+-- (`prop_read_post_logged_in_shapes`) drives one post per branch and checks
+-- the answer it lands in; `t-read-post-cases` (§8.6) is the case split the
+-- property's per-branch equations add up to.
+t-can-read-post?-iff :
+  ∀ S u p →
+    (t-can-read-post? S u p ≡ true →
+     tp-status p ≡ live
+     × (tp-vis p ≡ everyone
+        ⊎ (tp-vis p ≡ followers-only × t-follows S u (tp-author p) ≡ true)))
+  × (tp-status p ≡ live
+     × (tp-vis p ≡ everyone
+        ⊎ (tp-vis p ≡ followers-only × t-follows S u (tp-author p) ≡ true))
+     → t-can-read-post? S u p ≡ true)
+-- The three scrutinees are driven in the order the definition hides them —
+-- status, visibility, then the follow edge — so the decision unfolds to the
+-- branch each case lands in, and the hypothesis's `t-follows` is abstracted
+-- along with it.
+t-can-read-post?-iff S u p
+  with tp-status p
+... | deleted = (λ h → ⊥-elim (false≢true h)) , λ h → ⊥-elim (deleted≢live (proj₁ h))
+... | live
+  with tp-vis p
+... | everyone = (λ _ → refl , inj₁ refl) , λ _ → refl
+... | followers-only
+  with t-follows S u (tp-author p)
+... | true  = (λ _ → refl , inj₂ (refl , refl)) , λ _ → refl
+... | false = (λ h → ⊥-elim (false≢true h))
+            , λ { (refl , inj₁ v) → ⊥-elim (followers-only≢everyone v)
+                ; (refl , inj₂ (_ , f)) → ⊥-elim (false≢true f)
+                }
+
+-- The decision is exhaustive: every post in hand decides `true` or `false` —
+-- the case split `t-read-post-cases` (§8.6) drives, stated with the decision
+-- at the top level so the `with` reaches it.
+t-can-read-post?-dec :
+  ∀ S u p → (t-can-read-post? S u p ≡ true) ⊎ (t-can-read-post? S u p ≡ false)
+t-can-read-post?-dec S u p
+  with t-can-read-post? S u p
+... | true  = inj₁ refl
+... | false = inj₂ refl
+
 t-follows-author? : TStore → String → Nat → Bool
 t-follows-author? S u pid
   with t-post-at S pid
@@ -2405,6 +2455,35 @@ t-read-anon-cases S pid
   with t-post-at S pid
 ... | nothing = inj₁ refl
 ... | just p  = inj₂ (p , refl , t-is-public-post?-dec p)
+
+-- The trichotomy of the logged-in read: every store, session id and post id
+-- falls in exactly one of the cases the equations above decide — the session
+-- is invalid (`failed-access`, via `t-access-inert`), or it is valid and the
+-- post is missing (`cant-read-post-public`, via
+-- `t-read-post-failed-missing`), or it is valid, the post exists and
+-- `t-can-read-post?` decides `true` (`read-post-logged-in`, via
+-- `t-read-post`) or `false` (`cant-read-post-private` /
+-- `cant-read-post-private-deleted`, via `t-read-post-failed`).  One theorem
+-- per branch: the logged-in-shape property
+-- `prop_read_post_logged_in_shapes` in `tests/step.rs` drives one id per
+-- branch and checks the equation it lands in, and the decision table is
+-- `t-can-read-post?-iff` (§8.3).
+t-read-post-cases :
+  ∀ S sid pid →
+    (t-valid? S sid ≡ nothing)
+      ⊎ (∃[ u ] ∃[ vis ]
+          t-valid? S sid ≡ just (u , vis)
+          × (t-post-at S pid ≡ nothing
+             ⊎ (∃[ p ] t-post-at S pid ≡ just p
+                     × (t-can-read-post? S u p ≡ true
+                        ⊎ t-can-read-post? S u p ≡ false))))
+t-read-post-cases S sid pid
+  with t-valid? S sid
+... | nothing = inj₁ refl
+... | just (u , vis)
+  with t-post-at S pid
+... | nothing = inj₂ (u , vis , refl , inj₁ refl)
+... | just p  = inj₂ (u , vis , refl , inj₂ (p , refl , t-can-read-post?-dec S u p))
 --------------------------------------------------------------------------------
 -- 9. Request parsing: decoding the body of `to-request`
 --

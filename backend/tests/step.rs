@@ -1390,6 +1390,44 @@ fn seed_like(conn: &mut SqliteConnection, model: &mut MWorld, pid: i32, username
 		.expect("seeding a like satisfies the schema");
 }
 
+/// Insert a session row directly and mirror it in the model: a used session
+/// id for `username` with its revoked flag.  The `step` commands only create
+/// sessions through `login` and flip them through `logout`, so a session
+/// shape the commands cannot produce — a revoked row, or one for an id the
+/// counter has not reached — is seeded here, the way the unit tests in
+/// `src/step.rs` seed it.
+fn seed_session(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	username: &str,
+	revoked: bool,
+) -> i32 {
+	let sid = model.next_sid;
+	model.next_sid += 1;
+	model.sessions.insert(sid, (username.to_string(), revoked));
+	sql_query("INSERT INTO sessions (id, username, revoked) VALUES (?, ?, ?)")
+		.bind::<Integer, _>(sid)
+		.bind::<Text, _>(username)
+		.bind::<Integer, _>(revoked as i32)
+		.execute(conn)
+		.expect("seeding a session satisfies the schema");
+	sid
+}
+
+/// Insert a follow edge directly and mirror it in the model: the edge set is
+/// a set (`add-follower` collapses a repeat), and both endpoints are
+/// registered accounts by the schema's foreign keys.
+fn seed_follow(conn: &mut SqliteConnection, model: &mut MWorld, follower: &str, followee: &str) {
+	model
+		.follows
+		.insert((follower.to_string(), followee.to_string()));
+	sql_query("INSERT INTO follows (follower, followee) VALUES (?, ?)")
+		.bind::<Text, _>(follower)
+		.bind::<Text, _>(followee)
+		.execute(conn)
+		.expect("seeding a follow edge satisfies the schema");
+}
+
 /// The payload of the anonymous-shape property: the public post's text
 /// length, its like count and reply count, and the tombstone's visibility.
 #[derive(Clone, Debug)]
@@ -1407,6 +1445,33 @@ impl Arbitrary for ShapeSeed {
 			likers: usize::arbitrary(g) % 4,
 			replies: usize::arbitrary(g) % 3,
 			tomb_visibility: usize::arbitrary(g) % 2,
+		}
+	}
+}
+
+/// The payload of the logged-in-shape property: the public post's text
+/// length, its like count and reply count, the tombstone's visibility,
+/// whether the reader follows the author, and the reader session's state
+/// (`0`: active, `1`: revoked, `2`: never-issued id).
+#[derive(Clone, Debug)]
+struct LoggedInShapeSeed {
+	text: usize,
+	likers: usize,
+	replies: usize,
+	tomb_visibility: usize,
+	follows: bool,
+	session: usize,
+}
+
+impl Arbitrary for LoggedInShapeSeed {
+	fn arbitrary(g: &mut Gen) -> Self {
+		LoggedInShapeSeed {
+			text: usize::arbitrary(g) % 5,
+			likers: usize::arbitrary(g) % 4,
+			replies: usize::arbitrary(g) % 3,
+			tomb_visibility: usize::arbitrary(g) % 2,
+			follows: bool::arbitrary(g),
+			session: usize::arbitrary(g) % 3,
 		}
 	}
 }
@@ -1558,6 +1623,205 @@ fn run_read_post_anonymous_shapes(seed: &ShapeSeed) -> Result<(), String> {
 	Ok(())
 }
 
+/// The world the logged-in-shape property reads: one post of every shape the
+/// logged-in read decides on — a public live post (with its like count and
+/// reply list), a `followers-only` live post and a tombstone — plus a
+/// never-issued post id, an author account with a session of its own, and a
+/// reader account whose session the seed leaves active, revoked or
+/// never-issued.  The follow edge (reader follows author) is the seed's.
+/// Returns the reader's session id, the author's session id, the public
+/// post, the `followers-only` post, the tombstone, the public post's reply
+/// list (newest first) and the missing post id.
+fn seed_logged_in_shape_world(
+	conn: &mut SqliteConnection,
+	model: &mut MWorld,
+	seed: &LoggedInShapeSeed,
+) -> (i32, i32, i32, i32, i32, Vec<i32>, i32) {
+	seed_account(conn, model, "alice", "pwalice", Visibility::Everyone);
+	seed_account(conn, model, "bob", "pwbob", Visibility::Everyone);
+	// The author's session is always valid; the reader's is the seed's.
+	let author_sid = seed_session(conn, model, "alice", false);
+	let reader_sid = match seed.session {
+		0 => seed_session(conn, model, "bob", false),
+		1 => seed_session(conn, model, "bob", true),
+		_ => 9999,
+	};
+	let public = seed_post(
+		conn,
+		model,
+		"alice",
+		&format!("public{}", seed.text),
+		Visibility::Everyone,
+		PostStatus::Live,
+		None,
+	);
+	let private = seed_post(
+		conn,
+		model,
+		"alice",
+		"private",
+		Visibility::FollowersOnly,
+		PostStatus::Live,
+		None,
+	);
+	let tomb_visibility = if seed.tomb_visibility == 0 {
+		Visibility::Everyone
+	} else {
+		Visibility::FollowersOnly
+	};
+	let tomb = seed_post(
+		conn,
+		model,
+		"alice",
+		"tomb",
+		tomb_visibility,
+		PostStatus::Deleted,
+		None,
+	);
+	let mut replies = Vec::new();
+	for i in 0..seed.replies {
+		let rid = seed_post(
+			conn,
+			model,
+			"alice",
+			&format!("reply{i}"),
+			Visibility::Everyone,
+			PostStatus::Live,
+			Some(public),
+		);
+		replies.push(rid);
+	}
+	replies.reverse();
+	for i in 0..seed.likers {
+		let name = format!("liker{i}");
+		seed_account(
+			conn,
+			model,
+			&name,
+			&format!("pw{name}"),
+			Visibility::Everyone,
+		);
+		seed_like(conn, model, public, &name);
+	}
+	if seed.follows {
+		seed_follow(conn, model, "bob", "alice");
+	}
+	(reader_sid, author_sid, public, private, tomb, replies, 9999)
+}
+
+/// Read every shape the logged-in read decides on, logged in: the public
+/// live post, the `followers-only` post — with and without the follow edge,
+/// and by the author herself without self-follow — the tombstone and a
+/// never-issued id, each under the reader's session (active, revoked or
+/// never-issued), and check each answer against the model and the shape it
+/// lands in: a readable post answers `returned-post` with its author, text,
+/// like count and reply list; the unreadable ones answer `denied`; an
+/// invalid session answers `expired` whatever the post; the answer is a post
+/// exactly when the model's `can_read` says so — the decision
+/// `can-read-post` makes; and the whole stored world is identical before and
+/// after — the read is inert.
+fn run_read_post_logged_in_shapes(seed: &LoggedInShapeSeed) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let (reader, author, public, private, tomb, replies, missing) =
+		seed_logged_in_shape_world(&mut conn, &mut model, seed);
+
+	let seeded = state_from_model(&model);
+	let stored = state_from_db(&mut conn);
+	if stored != seeded {
+		return Err(format!(
+			"the seeded store disagrees with the model:\nstored {stored:?}\nmodel {seeded:?}"
+		));
+	}
+
+	let valid = seed.session == 0;
+	let public_post = Outcome::ReturnedPost {
+		author: "alice".to_string(),
+		text: format!("public{}", seed.text),
+		likes: seed.likers,
+		replies: replies.clone(),
+	};
+	let private_post = Outcome::ReturnedPost {
+		author: "alice".to_string(),
+		text: "private".to_string(),
+		likes: 0,
+		replies: vec![],
+	};
+	// An invalid session is decided first (`failed-access`): whatever the
+	// post, the answer is `expired`.
+	let gated = |want: Outcome| if valid { want } else { Outcome::Expired };
+
+	let expected = [
+		// `read-post-logged-in`: the public post, to the reader when the
+		// session is valid ...
+		(reader, public, gated(public_post.clone())),
+		// ... and to the author herself, whose session is always valid.
+		(author, public, public_post.clone()),
+		// `cant-read-post-private`: the followers-only post unlocks for the
+		// reader only with the follow edge ...
+		(
+			reader,
+			private,
+			gated(if seed.follows {
+				private_post.clone()
+			} else {
+				Outcome::Denied
+			}),
+		),
+		// ... and never to the author without self-follow (no exemption).
+		(author, private, Outcome::Denied),
+		// `cant-read-post-private-deleted`: the tombstone, any visibility.
+		(reader, tomb, gated(Outcome::Denied)),
+		// `cant-read-post-public`: the missing post.
+		(reader, missing, gated(Outcome::Denied)),
+	];
+	for (sid, pid, want) in expected {
+		let before = state_from_db(&mut conn);
+		let outcome = step(
+			&mut conn,
+			Command::ReadPost {
+				sid: Some(sid),
+				pid,
+			},
+		)
+		.unwrap_or_else(|e| panic!("{e}"));
+		let modelled = model.read_post(Some(sid), pid);
+		if outcome != modelled {
+			return Err(format!(
+				"logged-in read of {pid} with {sid}: stored {outcome:?}, model {modelled:?}"
+			));
+		}
+		if outcome != want {
+			return Err(format!(
+				"logged-in read of {pid} with {sid}: stored {outcome:?}, expected {want:?}"
+			));
+		}
+		// `can-read-post`: the answer is a post exactly when the model's
+		// `can_read` says the session can read it.
+		if matches!(outcome, Outcome::ReturnedPost { .. }) != model.can_read(sid, pid) {
+			return Err(format!(
+				"logged-in read of {pid} with {sid}: answered {outcome:?}, but can_read is {}",
+				model.can_read(sid, pid)
+			));
+		}
+		// The read is inert: the whole stored world is identical before and
+		// after, and equal to the model's.
+		let after = state_from_db(&mut conn);
+		if after != before {
+			return Err(format!(
+				"logged-in read of {pid} with {sid} changed the store:\nbefore {before:?}\nafter {after:?}"
+			));
+		}
+		if after != seeded {
+			return Err(format!(
+				"logged-in read of {pid} with {sid} left the store unequal to the model:\nafter {after:?}\nmodel {seeded:?}"
+			));
+		}
+	}
+	Ok(())
+}
+
 /// Drive a scenario of anonymous reads over a world that carries every shape
 /// the anonymous read denies: the setup publishes `everyone` posts, the
 /// seeder adds `followers-only` posts (the `step` commands cannot produce
@@ -1662,6 +1926,114 @@ fn run_anon_read_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
 	Ok(())
 }
 
+/// Drive a scenario of logged-in reads over a world that carries every shape
+/// the logged-in read decides on: the setup registers and logs in the cast
+/// and publishes `everyone` posts, the seeder adds `followers-only` posts
+/// (the `step` commands cannot produce them), and the kept actions flip the
+/// follow edges and tombstone posts.  Every answer is compared with the
+/// model, a logged-in read answers a post exactly when the model's
+/// `can_read` says the session can read it, and the whole stored world
+/// tracks the model after every step — a read never changes the store, so
+/// the comparison is also the inertness check.  With `restart`, the database
+/// is closed and reopened at the cut, and the reads after it answer as
+/// before.
+fn run_logged_in_read_scenario(sc: &Scenario, restart: bool) -> Result<(), String> {
+	let db = TempDb::new("step");
+	let mut conn = connect(&db.path).unwrap();
+	let mut model = MWorld::new();
+	let mut sids: Vec<i32> = Vec::new();
+	let mut posts: Vec<i32> = Vec::new();
+
+	for u in 0..sc.setup_users {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Register(u, u + 1),
+			"setup register",
+		)?;
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Authenticate(u, u + 1),
+			"setup login",
+		)?;
+	}
+	for i in 0..sc.setup_posts {
+		apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			&Cmd::Publish(0, i, None),
+			"setup post",
+		)?;
+	}
+	// Seed `followers-only` posts — the shape the logged-in read decides on
+	// by the follow edge, which no command produces — so the unlock and the
+	// re-lock branches are hit.
+	for i in 0..sc.setup_posts % 3 {
+		let pid = seed_post(
+			&mut conn,
+			&mut model,
+			NAMES[0],
+			&format!("private{i}"),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+			None,
+		);
+		posts.push(pid);
+	}
+
+	for (i, cmd) in sc.actions.iter().enumerate() {
+		if restart && sc.cut == Some(i) {
+			// Close the database and open it again: the file holds exactly
+			// what the flow stored, and the reads after the restart answer
+			// as if it had not happened (the reentrancy contract).
+			drop(conn);
+			conn = connect(&db.path).unwrap();
+			let reopened = state_from_db(&mut conn);
+			if reopened != state_from_model(&model) {
+				return Err(format!(
+					"restart at {i}: the reopened database disagrees:\nstored {reopened:?}\nmodel {:?}",
+					state_from_model(&model)
+				));
+			}
+		}
+		if !is_read_post_logged_in(cmd) && !is_follow(cmd) && !is_delete(cmd) {
+			continue;
+		}
+		// The ids this step reads logged in, resolved the way `apply_one`
+		// resolves them, so the decision can be checked against the model.
+		let read = match cmd {
+			Cmd::ReadPost(Some(sid), pid) => Some((sid_of(*sid, &sids), pid_of(*pid, &posts))),
+			_ => None,
+		};
+		let outcome = apply_one(
+			&mut conn,
+			&mut model,
+			&mut sids,
+			&mut posts,
+			cmd,
+			&format!("action {i}"),
+		)?;
+		// `can-read-post`: a logged-in read answers a post exactly when the
+		// model's `can_read` says the session can read it.
+		if let Some((sid, pid)) = read {
+			let can_read = model.can_read(sid, pid);
+			if matches!(outcome, Outcome::ReturnedPost { .. }) != can_read {
+				return Err(format!(
+					"action {i}: logged-in read of {pid} with {sid} answered {outcome:?}, but can_read is {can_read}"
+				));
+			}
+		}
+	}
+	Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The properties
 // ---------------------------------------------------------------------------
@@ -1699,6 +2071,10 @@ fn is_read_post(cmd: &Cmd) -> bool {
 
 fn is_read_post_anon(cmd: &Cmd) -> bool {
 	matches!(cmd, Cmd::ReadPost(None, _))
+}
+
+fn is_read_post_logged_in(cmd: &Cmd) -> bool {
+	matches!(cmd, Cmd::ReadPost(Some(_), _))
 }
 
 quickcheck! {
@@ -1854,6 +2230,49 @@ quickcheck! {
 	/// `wf-read-anon-inert` and `boot-preserves-data`, ImplProofs.agda.
 	fn prop_read_post_anonymous_restarts(sc: Scenario) -> bool {
 		run_anon_read_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The logged-in read over every shape it decides on: the public live
+	/// post answers `returned-post` with its author, text, like count and
+	/// reply list — to the reader with the follow edge on a followers-only
+	/// post, and never to the author without self-follow; the tombstone, the
+	/// missing post and the unreadable private one answer `denied`; an
+	/// invalid session answers `expired` whatever the post; the answer is a
+	/// post exactly when the model's `can_read` says so, and the read leaves
+	/// the whole stored world untouched.
+	/// Proof: `t-read-post-cases`, `t-read-post`, `t-read-post-failed`,
+	/// `t-read-post-failed-missing` and `t-access-inert` for the branches;
+	/// `t-can-read-post?-iff` for the decision; `wf-read-auth-inert` for the
+	/// inertness, ImplProofs.agda.  The same branches over the wire are
+	/// `tests/private_read_flow.rs`'s flow.
+	fn prop_read_post_logged_in_shapes(seed: LoggedInShapeSeed) -> bool {
+		run_read_post_logged_in_shapes(&seed).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The logged-in read over a random sequence that keeps the logged-in
+	/// reads, the follow edges and the deletes: every answer matches the
+	/// model, the reads answer a post exactly when `can_read` says so, and
+	/// the stored world tracks the model after every step.
+	/// Proof: `t-read-post-cases`, `t-read-post`, `t-read-post-failed`,
+	/// `t-read-post-failed-missing`, `t-access-inert`, `t-can-read-post?-iff`
+	/// and `wf-read-auth-inert`, ImplProofs.agda.  The same branches over the
+	/// wire are `tests/private_read_flow.rs`'s flow.
+	fn prop_read_post_logged_in(sc: Scenario) -> bool {
+		run_logged_in_read_scenario(&sc, false).unwrap_or_else(|e| panic!("{e}"));
+		true
+	}
+
+	/// The logged-in-read sequence over a database that is closed and
+	/// reopened mid-scenario: the reads after the restart answer exactly as
+	/// before it — the reentrancy contract over the logged-in read.
+	/// Proof: `t-read-post-cases`, `t-read-post`, `t-read-post-failed`,
+	/// `t-read-post-failed-missing`, `t-access-inert`, `t-can-read-post?-iff`,
+	/// `wf-read-auth-inert` and `boot-preserves-data`, ImplProofs.agda.  The
+	/// same branches over the wire are `tests/private_read_flow.rs`'s flow.
+	fn prop_read_post_logged_in_restarts(sc: Scenario) -> bool {
+		run_logged_in_read_scenario(&sc, true).unwrap_or_else(|e| panic!("{e}"));
 		true
 	}
 
