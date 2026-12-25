@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Validate limit bounds
 - [ ] Map malformed and semantic validation failures to explicit error responses
 - [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
 - [ ] Add unit and property tests with matching Agda proofs
@@ -69,3 +68,4 @@
 - [x] Consolidate all request validation rules into a complete error-response contract
 - [x] Validate signup, login, and logout request fields and errors
 - [x] Validate like, unlike, follow, and unfollow request fields and errors
+- [x] Validate limit bounds
