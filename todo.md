@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Implement `publish` endpoint (session validation, reply rules, persistence)
+- [ ] Session validation: resolve session token to active account (expired/denied handling per spec)
+- [ ] Publish without parent: create post with account default visibility, update newest-first, persist
+- [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
+- [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
 - [ ] Unit tests and QuickCheck property tests for `publish`
 - [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] Delete tweet: endpoint (mark deleted), unit tests and Agda proofs
