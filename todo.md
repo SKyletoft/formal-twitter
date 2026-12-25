@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] Enumerate all valid `Action` request shapes and fields from `spec/Interface.agda` and `spec/Twitter.agda`, grouped by endpoint
+- [ ] Locate and list the test files/cases covering valid body shapes
+- [ ] Inventory line-count coverage (1, 2, 3+ lines) across valid body tests
+- [ ] Inventory CRLF vs LF line-ending coverage across valid body tests
+- [ ] Inventory token form coverage (mentions, hashtags, URLs, etc.) across valid body tests
+- [ ] Inventory text form coverage (plain, Unicode, whitespace, empty) across valid body tests
+- [ ] Map each valid body test to the shapes it exercises
+- [ ] Identify uncovered valid body shapes and gaps
+- [ ] Produce a concise coverage summary table
 - [ ] Extract covered valid POST /api/post-tweet shapes from unit and property tests in `backend/src/request_validation.rs` and `post_validation.rs`, recording test names and line numbers
 - [ ] Extract covered valid POST /api/post-reply, delete-tweet, like-tweet, and unlike-tweet shapes from tests with names and line numbers
 - [ ] Extract covered valid POST /api/follow-user, unfollow-user, and get-tweet shapes from tests with names and line numbers
