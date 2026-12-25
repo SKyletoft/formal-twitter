@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Diesel schema and migrations for the spec's entities
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
 - [ ] Implement core model logic: users, signup/login/logout with session tokens, tweets, replies, likes, follows, persisted in SQLite
 - [ ] Implement Rocket HTTP endpoints matching `spec/Interface.agda` request/response format for all 13 actions
@@ -10,3 +9,4 @@
 - [ ] Implement the frontend.
 - [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
 - [ ] flake.nix with devShell and `nix run` entrypoint
+- [x] Diesel schema and migrations for the spec's entities
