@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Implement backend tweet summary serialization plus hydrated timeline or batch lookup endpoints with tests and ImplProofs.agda proofs
+- [ ] Define and implement backend tweet summary serialization
+- [ ] Implement hydrated timeline endpoint
+- [ ] Implement batch tweet lookup endpoint
+- [ ] Add tests for serialization and endpoint behavior
+- [ ] Add ImplProofs.agda proofs for serialization and endpoint contracts
 - [ ] Update frontend timeline and reply rendering to consume returned tweet data instead of per-ID get-tweet requests
 - [ ] Add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
 - [ ] Cache rendered tweet data in the frontend to avoid refetching every tweet on timeline re-renders and reply expansion
