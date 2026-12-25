@@ -6,10 +6,15 @@
 //! existing database succeeds and preserves the stored data. The connection is
 //! opened *before* `rocket::build()` and failed fast, so the server only
 //! launches once the persistent database is ready.
+//!
+//! Routes: the [`index`] health check and the spec's
+//! [`formal_twitter::api::post_tweet`] action (`POST /api/post-tweet`,
+//! `spec/Interface.agda`).
 
 use std::path::Path;
 
 use diesel::prelude::*;
+use formal_twitter::api::post_tweet;
 use formal_twitter::schema::posts;
 use formal_twitter::web::{Db, ManagedDb, bootstrap};
 use rocket::get;
@@ -37,7 +42,7 @@ fn main() {
 	// Rocket's async runtime and returns the launch result.
 	let rocket = rocket::build()
 		.manage(db)
-		.mount("/", rocket::routes![index]);
+		.mount("/", rocket::routes![index, post_tweet]);
 	if let Err(e) = rocket::execute(rocket.launch()) {
 		eprintln!("rocket failed to launch: {e}");
 		std::process::exit(1);

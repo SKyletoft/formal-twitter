@@ -12,8 +12,10 @@
 //! what lets a later task wire the spec's `Step` transitions over HTTP.
 //!
 //! Wiring: `main.rs` (the binary) calls [`bootstrap`] before `rocket::build()`,
-//! [`manage`](rocket::Rocket::manage)s the result, and mounts routes; each
-//! route takes a [`Db`] guard to reach the connection.
+//! [`manage`](rocket::Rocket::manage)s the result, and mounts routes; routes
+//! take a [`Db`] guard to reach the connection — or a [`DbRef`] guard (which
+//! locks in the handler) when the route reads a request body, since a [`Db`]
+//! lock cannot be held across the body-read await (see [`DbRef`]'s docs).
 //!
 //! Note: the task plan mentions a Rocket *rosette*, but `rocket` 0.5.2 (the
 //! pinned version) has no `Rosette` type. The equivalent is a request guard
@@ -24,7 +26,7 @@
 
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LockResult, Mutex, MutexGuard};
 
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
@@ -90,6 +92,46 @@ impl<'r> FromRequest<'r> for Db<'r> {
 			// the connection; fail the request rather than serve stale state.
 			Err(_) => Outcome::Error((rocket::http::Status::InternalServerError, ())),
 		}
+	}
+}
+
+/// A request guard giving a handler a shared reference to the managed
+/// [`ManagedDb`] **without** taking the lock.
+///
+/// [`Db`] gives exclusive access for the duration of the request, but Rocket
+/// 0.5 resolves a route's request guards *before* its data guard (the request
+/// body — `rocket_codegen`'s `monomorphized_function` emits the request-guard
+/// resolutions first), and the route future must be `Send`: a [`Db`] lock is a
+/// `MutexGuard`, which is not `Send`, so holding it across the body-read
+/// `await` makes the future non-`Send` and any route combining a [`Db`] guard
+/// with a body data guard fails to compile. Routes that read a body — e.g.
+/// [`crate::api::post_tweet`] — therefore take this guard and lock inside the
+/// (synchronous) handler, right before the database work; this also keeps the
+/// lock held for the minimum time.
+pub struct DbRef<'r>(&'r ManagedDb);
+
+impl<'r> DbRef<'r> {
+	/// Locks the managed connection for as long as the returned guard is
+	/// alive. Like [`Db`]'s guard, a poisoned lock (an earlier request panicked
+	/// while holding the connection) is the handler's problem to deal with.
+	pub fn lock(&self) -> LockResult<MutexGuard<'_, SqliteConnection>> {
+		self.0.lock()
+	}
+}
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for DbRef<'r> {
+	type Error = ();
+
+	async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+		// Same lifetime reasoning as [`Db::from_request`]: the managed state
+		// outlives the request, so the reference lines up with the request
+		// scope. This guard only hands out the reference — no lock is taken
+		// here, so the guard is `Send` and safe across later awaits.
+		let Some(db) = request.rocket().state::<ManagedDb>() else {
+			return Outcome::Error((rocket::http::Status::InternalServerError, ()));
+		};
+		Outcome::Success(DbRef(db))
 	}
 }
 

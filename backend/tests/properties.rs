@@ -12,7 +12,9 @@ use diesel::sqlite::SqliteConnection;
 use diesel_migrations::MigrationHarness;
 use quickcheck::{Arbitrary, Gen, TestResult};
 use quickcheck_macros::quickcheck;
+use rocket::http::{ContentType, Status};
 
+use formal_twitter::api::post_tweet_response;
 use formal_twitter::db::{MIGRATIONS, establish};
 use formal_twitter::posts::{Post, PostStatus, PublishOutcome, publish};
 use formal_twitter::schema::{accounts, likes, posts, sessions};
@@ -750,7 +752,11 @@ impl Arbitrary for SessionCase {
 		let n = usize::arbitrary(g) % 6;
 		let mut sids = BTreeSet::new();
 		while sids.len() < n {
-			sids.insert(1 + (i64::arbitrary(g) % 10));
+			// `unsigned_abs` keeps the id in 1..=10: Rust's `%` on a negative
+			// `i64` yields a negative remainder, which would drop the sid below
+			// the generated range and break the "outside the generated range"
+			// guarantee of `query` below.
+			sids.insert(1 + ((i64::arbitrary(g).unsigned_abs() % 10) as i64));
 		}
 		let sessions: Vec<(i64, String, bool)> = sids
 			.iter()
@@ -761,7 +767,7 @@ impl Arbitrary for SessionCase {
 		let query = if !sessions.is_empty() && u32::arbitrary(g) % 2 == 0 {
 			sessions[usize::arbitrary(g) % sessions.len()].0
 		} else {
-			11 + (i64::arbitrary(g) % 10)
+			11 + ((i64::arbitrary(g).unsigned_abs() % 10) as i64)
 		};
 		Self {
 			accounts,
@@ -1030,12 +1036,15 @@ impl Arbitrary for ExpiredPublishCase {
 		let accounts = unique_pairs(usize::arbitrary(g) % 5, g);
 		let mut ids = BTreeSet::new();
 		while ids.len() < usize::arbitrary(g) % 4 {
-			ids.insert(1 + (i64::arbitrary(g) % 8));
+			// `unsigned_abs` keeps the id in 1..=8 (a negative `i64 % 8` would
+			// drop it below the generated range).
+			ids.insert(1 + ((i64::arbitrary(g).unsigned_abs() % 8) as i64));
 		}
 		let existing_post_ids: Vec<i64> = ids.into_iter().collect();
 		let mut sids = BTreeSet::new();
 		while sids.len() < usize::arbitrary(g) % 5 {
-			sids.insert(1 + (i64::arbitrary(g) % 9));
+			// `unsigned_abs` keeps the sid in 1..=9 (see `SessionCase`).
+			sids.insert(1 + ((i64::arbitrary(g).unsigned_abs() % 9) as i64));
 		}
 		let sessions: Vec<(i64, String, bool)> = sids
 			.iter()
@@ -1052,7 +1061,12 @@ impl Arbitrary for ExpiredPublishCase {
 		let query = if !invalid.is_empty() && u32::arbitrary(g) % 2 == 0 {
 			invalid[usize::arbitrary(g) % invalid.len()]
 		} else {
-			10 + (i64::arbitrary(g) % 10)
+			// `unsigned_abs` keeps the sid ≥ 10, i.e. outside the generated
+			// range 1..=9, so it can never collide with an issued session —
+			// the guarantee this case's `Expired` assertion relies on (a signed
+			// `i64 % 10` would yield a negative remainder and could hit a
+			// seeded, possibly valid, session).
+			10 + ((i64::arbitrary(g).unsigned_abs() % 10) as i64)
 		};
 		Self {
 			accounts,
@@ -1352,4 +1366,61 @@ fn fresh_pid_allocation_survives_restart(case: SuccessivePublishCase) -> TestRes
 	}
 
 	TestResult::from_bool(unique_i64(&pids) && pids.len() == case.texts.len())
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/post-tweet: response mapping
+//
+// The route wires `spec/Interface.agda`'s `post-tweet` action over HTTP: it
+// parses the `show tk ∷ txt ∷ []` body (lines 58-62), runs the parentless
+// `publish` (`from-input`, line 341), and maps the outcome — `created-post` →
+// 200 `{"tweet_id": "<id>"}` (`to-output`/`to-response`, lines 337, 249-257),
+// `expired` → 401 `{"error": "session_expired"}` (lines 332, 240-248). The
+// two response-mapping properties below have matching proofs in
+// `ImplProofs.agda` (`post-tweet-created-maps-to-tweet-id`,
+// `post-tweet-expired-maps-to-session-expired`).
+//
+// Request parsing has no property here: the API is "entirely unvalidated on
+// purpose" (`Interface.agda:33`) and the wire helpers are postulated, so
+// there is no spec theorem to mirror; the string-level parse contract is
+// pinned by the unit tests in `src/api.rs`.
+// ---------------------------------------------------------------------------
+
+/// Mirrors `ImplProofs.post-tweet-created-maps-to-tweet-id`: the `created-post`
+/// outcome (`Step.successful-post`) maps to the 200 `{"tweet_id": "<id>"}`
+/// response with `Content-Type: application/json` (`Interface.agda:337,
+/// 249-257`) — the id quoted as a string, one space after the colon. The
+/// persisted-post fields are `ImplProofs.published-tweet-fields` (checked by
+/// `published_tweet_has_spec_fields`); this property pins the response mapping.
+#[quickcheck]
+fn post_tweet_created_maps_to_tweet_id(pid: i64) -> TestResult {
+	let pid = (pid.unsigned_abs() % 1_000_000) as i64 + 1;
+	let outcome = PublishOutcome::Created { pid };
+	let expected = (
+		Status::Ok,
+		ContentType::JSON,
+		format!("{{\"tweet_id\": \"{pid}\"}}"),
+	);
+	TestResult::from_bool(post_tweet_response(&outcome) == expected)
+}
+
+/// Mirrors `ImplProofs.post-tweet-expired-maps-to-session-expired`: the
+/// `expired` outcome (`Step.failed-access`) maps to the 401
+/// `{"error": "session_expired"}` response with `Content-Type:
+/// application/json` (`Interface.agda:332, 240-248`), and is distinguished from
+/// the `created-post` response (the route never reports an expired session as a
+/// successful post). The "writes nothing" side condition is
+/// `ImplProofs.expired-publish-preserves-world` (checked by
+/// `expired_publish_preserves_world`).
+#[quickcheck]
+fn post_tweet_expired_maps_to_session_expired(pid: i64) -> TestResult {
+	let pid = (pid.unsigned_abs() % 1_000_000) as i64 + 1;
+	let expired = post_tweet_response(&PublishOutcome::Expired);
+	let created = post_tweet_response(&PublishOutcome::Created { pid });
+	let expected = (
+		Status::Unauthorized,
+		ContentType::JSON,
+		"{\"error\": \"session_expired\"}".to_string(),
+	);
+	TestResult::from_bool(expired == expected && expired.0 != created.0)
 }
