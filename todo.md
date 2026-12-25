@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Inventory all suspected gaps recorded in the current audit notes and assign each a unique identifier
+- [ ] Verify whether the directory backend/tests/ exists
+- [ ] List all entries inside backend/tests/
+- [ ] Identify which entries are files and which are subdirectories
+- [ ] Filter entries for Rust integration test files (*.rs)
+- [ ] Report the full paths of all matching integration test files
 - [ ] Verify suspected malformed-method gaps are not covered by QuickCheck property tests
 - [ ] Verify suspected malformed-method gaps are not covered by network integration tests
 - [ ] Verify suspected malformed-route gaps (wrong path, trailing slash, case variant, query string, duplicate slash, missing leading slash) are not covered by property tests
