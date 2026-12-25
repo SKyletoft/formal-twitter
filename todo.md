@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Add request framing/decoder tests (UTF-8, LF/CRLF, empty bodies, line counts, method/path matching) with aligned Agda proofs
+- [ ] Add decoder unit/property tests for UTF-8 handling and LF/CRLF framing
+- [ ] Add decoder unit/property tests for empty bodies and exact line counts
+- [ ] Add decoder unit/property tests for method/path matching
+- [ ] Add aligned Agda proofs in backend/ImplProofs.agda for each new decoder property
 - [ ] Add numeric field parsing tests (tokens, tweet IDs, limits, leading zeros, overflow, bounds) with aligned Agda proofs
 - [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
 - [ ] Add validation-order and failure-precedence tests (malformed before session/target checks, expired before denied) with aligned Agda proofs
