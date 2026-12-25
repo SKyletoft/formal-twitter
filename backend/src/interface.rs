@@ -4,9 +4,6 @@
 //! structurally valid decoded [`Request`] to the `Twitter.agda` command that
 //! transition rules consume. Structural decoding remains owned by
 //! `crate::request_validation`; semantic validation and dispatch stay separate.
-//!
-//! This is a tests/proofs stage: production behavior is intentionally left
-//! `unimplemented!()` until the implementation stage.
 
 use crate::request_validation::{MalformedRequest, Request, validate_request_shape};
 use crate::session::SessionId;
@@ -130,12 +127,77 @@ pub fn from_input(request: &Request) -> Result<Command, MalformedRequest> {
 	})
 }
 
+/// Every `Result` constructor from `spec/Twitter.agda:125-139`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpecResult {
+	Success,
+	Denied,
+	Expired,
+	LoginFailed,
+	SignupFailed,
+	ReturnedTimeline(Vec<TweetId>),
+	IssuedSession(SessionId),
+	CreatedPost(TweetId),
+	ReturnedPost {
+		author: String,
+		text: String,
+		likes: u64,
+		replies: Vec<TweetId>,
+	},
+}
+
+/// Every `Response` constructor from `spec/Interface.agda:203-217`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpecResponse {
+	Ok,
+	PermissionError,
+	OutdatedLoginToken,
+	TweetId(TweetId),
+	Timeline(Vec<TweetId>),
+	SessionToken(SessionId),
+	LoginError,
+	SignupError,
+	Tweet {
+		username: String,
+		text: String,
+		likes: u64,
+		replies: Vec<TweetId>,
+	},
+}
+
+/// Maps a spec result to its spec response.
+///
+/// Mirrors every equation of `Interface.to-output` (`Interface.agda:329-338`).
+pub fn to_output(result: &SpecResult) -> SpecResponse {
+	match result {
+		SpecResult::Success => SpecResponse::Ok,
+		SpecResult::Denied => SpecResponse::PermissionError,
+		SpecResult::Expired => SpecResponse::OutdatedLoginToken,
+		SpecResult::LoginFailed => SpecResponse::LoginError,
+		SpecResult::SignupFailed => SpecResponse::SignupError,
+		SpecResult::ReturnedTimeline(ids) => SpecResponse::Timeline(ids.clone()),
+		SpecResult::IssuedSession(sid) => SpecResponse::SessionToken(*sid),
+		SpecResult::CreatedPost(pid) => SpecResponse::TweetId(*pid),
+		SpecResult::ReturnedPost {
+			author,
+			text,
+			likes,
+			replies,
+		} => SpecResponse::Tweet {
+			username: author.clone(),
+			text: text.clone(),
+			likes: *likes,
+			replies: replies.clone(),
+		},
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
-	use super::{Command, from_input};
+	use super::{Command, SpecResponse, SpecResult, from_input, to_output};
 	use crate::interaction_validation::{FollowUser, LikeTweet, UnfollowUser, UnlikeTweet};
 	use crate::post_validation::{DeleteTweet, PostReply, PostTweet};
 	use crate::read_validation::{ReadTweet, TimelineRequest};
@@ -433,5 +495,114 @@ mod tests {
 	fn prop_from_input_matches_spec(generated: GeneratedRequest) -> bool {
 		let request = generated.0;
 		from_input(&request) == Ok(expected_command(&request))
+	}
+
+	fn expected_response(result: &SpecResult) -> SpecResponse {
+		match result {
+			SpecResult::Success => SpecResponse::Ok,
+			SpecResult::Denied => SpecResponse::PermissionError,
+			SpecResult::Expired => SpecResponse::OutdatedLoginToken,
+			SpecResult::LoginFailed => SpecResponse::LoginError,
+			SpecResult::SignupFailed => SpecResponse::SignupError,
+			SpecResult::ReturnedTimeline(ids) => SpecResponse::Timeline(ids.clone()),
+			SpecResult::IssuedSession(sid) => SpecResponse::SessionToken(*sid),
+			SpecResult::CreatedPost(pid) => SpecResponse::TweetId(*pid),
+			SpecResult::ReturnedPost {
+				author,
+				text,
+				likes,
+				replies,
+			} => SpecResponse::Tweet {
+				username: author.clone(),
+				text: text.clone(),
+				likes: *likes,
+				replies: replies.clone(),
+			},
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedResult(SpecResult);
+
+	impl Arbitrary for GeneratedResult {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self(
+				match *g
+					.choose(&[0u8, 1, 2, 3, 4, 5, 6, 7, 8])
+					.expect("result table is non-empty")
+				{
+					0 => SpecResult::Success,
+					1 => SpecResult::Denied,
+					2 => SpecResult::Expired,
+					3 => SpecResult::LoginFailed,
+					4 => SpecResult::SignupFailed,
+					5 => SpecResult::ReturnedTimeline(vec![
+						TweetId::new(u64::arbitrary(g)),
+						TweetId::new(u64::arbitrary(g)),
+					]),
+					6 => SpecResult::IssuedSession(SessionId::new(u64::arbitrary(g))),
+					7 => SpecResult::CreatedPost(TweetId::new(u64::arbitrary(g))),
+					_ => SpecResult::ReturnedPost {
+						author: single_line_string(g),
+						text: single_line_string(g),
+						likes: u64::arbitrary(g),
+						replies: vec![TweetId::new(u64::arbitrary(g))],
+					},
+				},
+			)
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.to-output-matches-spec: every spec Result constructor
+	// maps to the exact matching spec Response constructor.
+	#[test]
+	fn to_output_matches_spec() {
+		let cases = vec![
+			(SpecResult::Success, SpecResponse::Ok),
+			(SpecResult::Denied, SpecResponse::PermissionError),
+			(SpecResult::Expired, SpecResponse::OutdatedLoginToken),
+			(SpecResult::LoginFailed, SpecResponse::LoginError),
+			(SpecResult::SignupFailed, SpecResponse::SignupError),
+			(
+				SpecResult::ReturnedTimeline(vec![TweetId::new(1), TweetId::new(2)]),
+				SpecResponse::Timeline(vec![TweetId::new(1), TweetId::new(2)]),
+			),
+			(
+				SpecResult::IssuedSession(SessionId::new(7)),
+				SpecResponse::SessionToken(SessionId::new(7)),
+			),
+			(
+				SpecResult::CreatedPost(TweetId::new(3)),
+				SpecResponse::TweetId(TweetId::new(3)),
+			),
+			(
+				SpecResult::ReturnedPost {
+					author: "alice".to_owned(),
+					text: "hi".to_owned(),
+					likes: 4,
+					replies: vec![TweetId::new(3)],
+				},
+				SpecResponse::Tweet {
+					username: "alice".to_owned(),
+					text: "hi".to_owned(),
+					likes: 4,
+					replies: vec![TweetId::new(3)],
+				},
+			),
+		];
+		for (result, expected) in cases {
+			assert_eq!(to_output(&result), expected);
+		}
+	}
+
+	// Mirrors ImplProofs.to-output-matches-spec.
+	#[quickcheck]
+	fn prop_to_output_matches_spec(generated: GeneratedResult) -> bool {
+		let result = generated.0;
+		to_output(&result) == expected_response(&result)
 	}
 }

@@ -22,9 +22,10 @@ open import Relation.Nullary.Negation.Core          using (¬_)
 open import Helpers
 open import Interface                               using (TweetId; tweet-id; show; escape; _++_;
                                                            LoginToken; _≟ₜ_; _≟ₗ_;
-                                                           Response; permission-error;
-                                                           outdated-login-token; login-error;
-                                                           signup-error; to-response; to-output;
+                                                           Response; ok; permission-error;
+                                                           outdated-login-token; timeline;
+                                                           session-token; login-error; signup-error;
+                                                           tweet; to-response; to-output;
                                                            unlines-crlf; date; octet-strlen)
 import Twitter
 
@@ -5061,3 +5062,36 @@ from-input-matches-spec (Interface.private-timeline tk n) = refl
 from-input-matches-spec (Interface.login user pass) = refl
 from-input-matches-spec (Interface.logout tk) = refl
 from-input-matches-spec (Interface.signup user pass) = refl
+
+--------------------------------------------------------------------------------
+--                    RESULT → RESPONSE MAPPING (INTERFACE)                   --
+--------------------------------------------------------------------------------
+
+-- Mirror of the Rust `to_output` mapping over the spec's Result type.
+to-output-mirror : SpecTwitter.Result → Response
+to-output-mirror SpecTwitter.success = ok
+to-output-mirror SpecTwitter.denied = permission-error
+to-output-mirror SpecTwitter.expired = outdated-login-token
+to-output-mirror SpecTwitter.login-failed = login-error
+to-output-mirror SpecTwitter.signup-failed = signup-error
+to-output-mirror (SpecTwitter.returned-timeline ids) = timeline ids
+to-output-mirror (SpecTwitter.issued-session sid) = session-token sid
+to-output-mirror (SpecTwitter.created-post pid) = tweet-id pid
+to-output-mirror (SpecTwitter.returned-post author txt likes replies) =
+  tweet author txt likes replies
+
+-- Aligns with prop_to_output_matches_spec and to_output_matches_spec. For
+-- every spec Result, the mirror mapping matches `Interface.to-output`
+-- constructor-for-constructor.
+to-output-matches-spec :
+  (r : SpecTwitter.Result) →
+  to-output-mirror r ≡ Interface.to-output r
+to-output-matches-spec SpecTwitter.success = refl
+to-output-matches-spec SpecTwitter.denied = refl
+to-output-matches-spec SpecTwitter.expired = refl
+to-output-matches-spec SpecTwitter.login-failed = refl
+to-output-matches-spec SpecTwitter.signup-failed = refl
+to-output-matches-spec (SpecTwitter.returned-timeline ids) = refl
+to-output-matches-spec (SpecTwitter.issued-session sid) = refl
+to-output-matches-spec (SpecTwitter.created-post pid) = refl
+to-output-matches-spec (SpecTwitter.returned-post author txt likes replies) = refl
