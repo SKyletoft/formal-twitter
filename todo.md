@@ -1,5 +1,16 @@
 # Tasks
 
+- [ ] Inventory `∀` statements in `spec/Twitter.agda` World record fields (lines 63–107), recording each line number and enclosing field
+- [ ] Inventory `∀` statements in `spec/Twitter.agda` predicates `ValidSession`, `PostIsNew`, and `CanReadPost` (lines 145–186)
+- [ ] Inventory `∀` statements in `spec/Twitter.agda` helper definitions (lines 245–246) and commented helper block (lines 357–358)
+- [ ] Inventory `∀` statements in `Step` constructors lines 385–466 (`successful-post`, `successful-reply`, `failed-reply`, `delete-post`, `failed-delete-*`, `failed-access`)
+- [ ] Inventory `∀` statements in `Step` constructors lines 468–537 (`create-account`, `failed-create-account`, `login`, `failed-login-*`, `cant-read-post-*`)
+- [ ] Inventory `∀` statements in `Step` constructors lines 538–611 (`read-post-*`, `get-*-timeline`, `like-post`)
+- [ ] Inventory `∀` statements in `Step` constructors lines 613–700 (`failed-like-post`, `unlike-post`, `failed-unlike-post`, `follow-user`, `unfollow-user`, `logout`, `session-timeout`)
+- [ ] Inventory commented-out `∀` statements in `Step` constructors lines 702–718 (`reap-tombstones`)
+- [ ] Verify `spec/Interface.agda` contains no `forall`/`∀` statements and record the zero-result finding
+- [ ] Consolidate a master inventory of all `spec/Twitter.agda` `∀` occurrences with line numbers, enclosing clauses, and a total count verified against grep
+- [ ] Consolidate the final combined inventory for `spec/Twitter.agda` and `spec/Interface.agda`, cross-checking counts and line numbers for completeness
 - [ ] Extract the line range of the `valid_cases()` helper in `backend/src/request_validation.rs`
 - [ ] Identify the `#[test]` covering valid canonical endpoint bodies and report its name and line range
 - [ ] Identify the `#[test]` covering valid body framing and UTF-8 encodings and report its name and line range
