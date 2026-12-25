@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Open backend/src/request_validation.rs and read the first 50 lines
 - [ ] Locate the line containing 'pub fn decode_request' in that file range
 - [ ] Report the line number and signature found
 - [ ] List every unit test that round-trips a post-tweet request, with test name and line range
@@ -345,3 +344,4 @@
 - [x] Add decoder unit/property tests for empty bodies and exact line counts
 - [x] Add tweet ID parsing tests for valid values, leading zeros, overflow, and bounds
 - [x] Add matching Agda proofs for token parsing properties
+- [x] Identify all Rust test modules in `backend/src` and `backend/tests` that touch request decoding
