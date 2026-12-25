@@ -1,6 +1,16 @@
 # Tasks
 
-- [ ] Enumerate every malformed branch in the endpoint handler with file:line references
+- [ ] Inventory request fields for publish/post-tweet and post-reply (session token, text, optional parent tweet id)
+- [ ] Inventory request fields for delete-tweet, like, and unlike (session token, tweet id)
+- [ ] Inventory request fields for follow-user and unfollow-user (session token, target username)
+- [ ] Inventory request fields for get-tweet (optional session token, tweet id)
+- [ ] Inventory request fields for global-timeline and private-timeline (optional/required session token, length)
+- [ ] Inventory request fields for login and signup (username, password)
+- [ ] Inventory request fields for logout (session token)
+- [ ] Map each Action constructor in Interface.agda to its Command constructor in Twitter.agda and confirm field correspondence
+- [ ] Cross-check Content-Length bodies in to-request against extracted field lists (order, newline separators, octet-strlen)
+- [ ] Document extracted request fields in a single reference table in the backend
+- [ ] Write unit tests asserting each endpoint's parsed request fields match the spec-derived list
 - [ ] Enumerate every malformed decoding branch and covered shape in the request decoder
 - [ ] Map existing unit/property tests to each enumerated malformed branch
 - [ ] List unmatched malformed branches and report the coverage gaps
