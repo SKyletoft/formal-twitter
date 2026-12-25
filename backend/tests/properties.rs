@@ -14,7 +14,8 @@ use quickcheck::{Arbitrary, Gen, TestResult};
 use quickcheck_macros::quickcheck;
 
 use formal_twitter::db::{MIGRATIONS, establish};
-use formal_twitter::schema::{accounts, posts};
+use formal_twitter::schema::{accounts, posts, sessions};
+use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
 
 fn unique_i64(xs: &[i64]) -> bool {
@@ -720,4 +721,143 @@ fn migration_preserves_enum_checks(case: EnumCase) -> TestResult {
 	))
 	.execute(&mut conn);
 	TestResult::from_bool(inserted.is_ok() == (legal_visibility && legal_status))
+}
+
+// ---------------------------------------------------------------------------
+// Session validation: resolve_session (World.session-at / ValidSession)
+// ---------------------------------------------------------------------------
+
+/// A generated world fragment for session validation: a set of accounts, a
+/// set of session rows with unique sids and a legal `active`/`revoked`
+/// status, and a queried sid that is sometimes issued and sometimes not
+/// (`World.only-used-sids`: an unissued id is `unused`). Session usernames
+/// are drawn from the same small alphabet as account usernames, so both the
+/// account-present and the degenerate account-absent branch of
+/// `can-have-valid-session` get exercised; the `sessions` table deliberately
+/// has no FK on `username`, so the degenerate state is representable.
+#[derive(Clone, Debug)]
+struct SessionCase {
+	accounts: Vec<(String, String)>,
+	sessions: Vec<(i64, String, bool)>,
+	query: i64,
+}
+
+impl Arbitrary for SessionCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let accounts = unique_pairs(usize::arbitrary(g) % 5, g);
+		let n = usize::arbitrary(g) % 6;
+		let mut sids = BTreeSet::new();
+		while sids.len() < n {
+			sids.insert(1 + (i64::arbitrary(g) % 10));
+		}
+		let sessions: Vec<(i64, String, bool)> = sids
+			.iter()
+			.map(|&sid| (sid, small_name(g), u32::arbitrary(g) % 2 == 0))
+			.collect();
+		// Half the time the query is an issued sid, half the time an id
+		// outside the generated range 1..=10 (guaranteed unused).
+		let query = if !sessions.is_empty() && u32::arbitrary(g) % 2 == 0 {
+			sessions[usize::arbitrary(g) % sessions.len()].0
+		} else {
+			11 + (i64::arbitrary(g) % 10)
+		};
+		Self {
+			accounts,
+			sessions,
+			query,
+		}
+	}
+}
+
+fn seed_session_case(conn: &mut SqliteConnection, case: &SessionCase) {
+	for (u, p) in &case.accounts {
+		seed_account(conn, u, p);
+	}
+	for (sid, u, active) in &case.sessions {
+		diesel::insert_into(sessions::table)
+			.values((
+				sessions::id.eq(*sid),
+				sessions::username.eq(u),
+				sessions::status.eq(if *active {
+					SessionStatus::Active
+				} else {
+					SessionStatus::Revoked
+				}),
+			))
+			.execute(conn)
+			.expect("seed session");
+	}
+}
+
+fn all_session_rows(conn: &mut SqliteConnection) -> Vec<Session> {
+	sessions::table
+		.order(sessions::id.asc())
+		.load::<Session>(conn)
+		.expect("load sessions")
+}
+
+/// The `ValidSession` witness the generated world offers for `case.query`:
+/// `Some((username, password))` exactly when the session row exists, is
+/// `active`, and the username has an account — the `yes` branch of
+/// `can-have-valid-session`; `None` is its `no` branch (unused, revoked, or
+/// the degenerate account-absent state).
+fn expected_witness(case: &SessionCase) -> Option<(String, String)> {
+	let (_, username, active) = case.sessions.iter().find(|(sid, ..)| *sid == case.query)?;
+	if !active {
+		return None;
+	}
+	case.accounts
+		.iter()
+		.find(|(u, _)| u == username)
+		.map(|(u, p)| (u.clone(), p.clone()))
+}
+
+/// Mirrors the four case-analysis lemmas of `can-have-valid-session` in
+/// `ImplProofs.agda` (`unused-session-has-no-witness`,
+/// `revoked-session-has-no-witness`, `active-session-with-account-is-valid`,
+/// `active-session-without-account-is-illegal`): `resolve_session` returns
+/// the `ValidSession` witness (`session-at sid ≡ active user` ∧
+/// `account-at user ≡ just acc`) exactly when the session row exists, is
+/// `active`, and the username has an account — otherwise `Expired`, the
+/// outcome `Step.failed-access` maps to 401 `session_expired`
+/// (`spec/Interface.agda`). The returned username/account are exactly the
+/// stored ones, as in the spec's witness `valid-session p q`.
+#[quickcheck]
+fn resolve_session_matches_can_have_valid_session(case: SessionCase) -> TestResult {
+	let mut conn = mem();
+	seed_session_case(&mut conn, &case);
+
+	let outcome = resolve_session(&mut conn, case.query)
+		.expect("resolving a session must not error (total, like can-have-valid-session)");
+	let ok = match (&outcome, expected_witness(&case)) {
+		(SessionOutcome::Active { username, account }, Some((u, p))) => {
+			*username == u && account.username == u && account.password == p
+		}
+		(SessionOutcome::Expired, None) => true,
+		_ => false,
+	};
+	TestResult::from_bool(ok)
+}
+
+/// Mirrors `ImplProofs.failed-access-preserves-world`: the spec's expired
+/// outcome steps `before → before` (`Step.failed-access`), so session
+/// validation is a pure read — `resolve_session` resolves every input
+/// without error (totality, mirroring the total decision procedure
+/// `can-have-valid-session`), returns a stable result under repetition, and
+/// leaves the stored sessions and accounts unchanged.
+#[quickcheck]
+fn resolve_session_is_read_only_and_total(case: SessionCase) -> TestResult {
+	let mut conn = mem();
+	seed_session_case(&mut conn, &case);
+	let sessions_before = all_session_rows(&mut conn);
+	let accounts_before = all_accounts(&mut conn);
+
+	let first = resolve_session(&mut conn, case.query).expect("resolve");
+	let second = resolve_session(&mut conn, case.query).expect("resolve");
+
+	TestResult::from_bool(
+		first == second
+			&& all_session_rows(&mut conn) == sessions_before
+			&& all_accounts(&mut conn) == accounts_before,
+	)
 }
