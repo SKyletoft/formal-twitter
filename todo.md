@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Expose timeline selection through the API and reject unavailable selections
+- [ ] Define and validate the timeline selection request contract
+- [ ] Dispatch valid selections to the existing timeline read functions
+- [ ] Reject unavailable or unauthenticated selections with explicit HTTP errors
+- [ ] Add integration tests for selection success and rejection paths
+- [ ] Add unit/property tests and matching Agda proofs for availability and rejection
 - [ ] Add user-driven timeline selector to the frontend based on authentication state
 - [ ] Add unit, property, integration tests and matching Agda proofs for timeline selection
 - [ ] Handle selection reset or fallback on login, logout, and session expiry
