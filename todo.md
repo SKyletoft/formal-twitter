@@ -1,6 +1,20 @@
 # Tasks
 
-- [ ] Open backend/src/request_validation.rs and locate the `pub fn decode_request` signature line
+- [ ] Inventory all suspected gaps recorded in the current audit notes and assign each a unique identifier
+- [ ] Verify suspected malformed-method gaps are not covered by QuickCheck property tests
+- [ ] Verify suspected malformed-method gaps are not covered by network integration tests
+- [ ] Verify suspected malformed-route gaps (wrong path, trailing slash, case variant, query string, duplicate slash, missing leading slash) are not covered by property tests
+- [ ] Verify suspected malformed-route gaps are not covered by network integration tests
+- [ ] Verify suspected malformed line-count and body-framing gaps are not covered by property tests
+- [ ] Verify suspected malformed line-count and body-framing gaps are not covered by network integration tests
+- [ ] Verify suspected malformed UTF-8, token, tweet-id, and limit gaps are not covered by property tests
+- [ ] Verify suspected malformed UTF-8, token, tweet-id, and limit gaps are not covered by network integration tests
+- [ ] Verify suspected valid token, text, and line-ending shape gaps are not covered by property tests
+- [ ] Verify suspected valid token, text, and line-ending shape gaps are not covered by network integration tests
+- [ ] Verify suspected optional-auth and endpoint-specific valid shape gaps are not covered by property tests
+- [ ] Verify suspected optional-auth and endpoint-specific valid shape gaps are not covered by network integration tests
+- [ ] Cross-check each confirmed gap against `backend/ImplProofs.agda` to avoid duplicating existing proof coverage
+- [ ] Consolidate confirmed uncovered gaps with evidence (test names and file:line) and report findings
 - [ ] Record the exact start line of `decode_request` (the line containing `pub fn decode_request`)
 - [ ] Record the exact end line of `decode_request` (its closing brace)
 - [ ] Verify the recorded `decode_request` start/end lines bound only that function (no overlap with `decode_body` or `encode_request`)
