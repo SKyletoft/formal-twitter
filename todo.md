@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Users: SQLite schema, model, CRUD, and unit tests
 - [ ] Signup/login/logout with session tokens and password hashing, plus tests
 - [ ] Tweets: create/delete/list timeline, plus tests
 - [ ] Replies: link tweets to parents, list replies, plus tests
@@ -17,3 +16,4 @@
 - [ ] flake.nix with devShell and `nix run` entrypoint
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
 - [x] Diesel schema and migrations for the spec's entities
+- [x] Users: SQLite schema, model, CRUD, and unit tests
