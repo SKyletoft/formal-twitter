@@ -1,5 +1,13 @@
 # Tasks
 
+- [ ] Inventory test modules and test cases in `backend/src` that reference `decode_body`, `decode_request`, or HTTP request bodies
+- [ ] Enumerate unit tests in `request_validation.rs` covering `decode_body` framing rules (newlines, CRLF, terminators, empty bodies, UTF-8, embedded control characters)
+- [ ] Enumerate unit tests in `request_validation.rs` covering `decode_request` line counts, endpoint route matching, argument splitting, decimal/token parsing, and malformed shapes
+- [ ] Enumerate QuickCheck properties in `request_validation.rs` that exercise body framing or request decoding
+- [ ] Enumerate unit and QuickCheck tests in other validation modules (`auth_validation.rs`, `post_validation.rs`, `interaction_validation.rs`, `read_validation.rs`, `timeline.rs`, `visibility.rs`, `tweet_summary.rs`) that construct requests or depend on decoded bodies
+- [ ] Enumerate HTTP-level tests in `http_error.rs` that dispatch requests through Rocket routes and exercise body framing
+- [ ] Enumerate `interface.rs` tests that pass bodies through `decode_request` or map decoded requests to commands
+- [ ] Produce a consolidated file:line inventory of all located tests/properties and flag any framing path not covered
 - [ ] Locate the source file that defines `POST_TWEET_ROUTE`
 - [ ] Read and report the declared value of `POST_TWEET_ROUTE`
 - [ ] Enumerate all Rust source files under `backend/src`
