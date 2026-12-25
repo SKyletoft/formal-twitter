@@ -1,6 +1,5 @@
 # Tasks
 
-- [x] Implement visibility and filter helpers for timeline reads
 - [ ] Wire session validation and visibility helpers into timeline read paths
 - [ ] Implement public, authenticated-global, and private timeline selection with optional hydration
 - [ ] Add hydrated timeline response serialization with optional `tweets` map
@@ -33,3 +32,4 @@
 - [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
+- [x] Implement visibility and filter helpers for timeline reads
