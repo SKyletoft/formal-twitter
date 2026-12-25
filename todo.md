@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Implement hydrated timeline endpoint
+- [ ] Implement session validation and visibility/filter helpers for timeline reads
+- [ ] Implement public, authenticated-global, and private timeline selection with optional hydration
+- [ ] Add hydrated timeline response serialization with optional `tweets` map
+- [ ] Wire `hydrate` support into timeline HTTP endpoints
 - [ ] Implement batch tweet lookup endpoint
 - [ ] Add tests for serialization and endpoint behavior
 - [ ] Add ImplProofs.agda proofs for serialization and endpoint contracts
