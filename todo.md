@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] Implement public, authenticated-global, and private timeline selection with optional hydration
+- [ ] Define timeline selection types/state for public, authenticated-global, and private timelines
+- [ ] Implement selection logic and defaults based on authentication state
+- [ ] Wire public timeline fetching
+- [ ] Wire authenticated-global timeline fetching
+- [ ] Wire private timeline fetching with auth enforcement
+- [ ] Add optional hydration support to timeline retrieval
+- [ ] Add tests for selection, hydration, and auth boundaries
 - [ ] Add hydrated timeline response serialization with optional `tweets` map
 - [ ] Wire `hydrate` support into timeline HTTP endpoints
 - [ ] Implement batch tweet lookup endpoint
