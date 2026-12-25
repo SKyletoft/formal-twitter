@@ -1,6 +1,14 @@
 # Tasks
 
-- [ ] Locate all backend unit, QuickCheck property, and network integration test files/cases that exercise body framing through decode_body, decode_request, or HTTP requests
+- [ ] List every Rust test module under `backend/src` and confirm whether any integration tests exist under `backend/tests`
+- [ ] Extract all test and QuickCheck property names from `request_validation.rs` and `post_validation.rs` into a temporary list
+- [ ] Extract all test and QuickCheck property names from `read_validation.rs`, `interaction_validation.rs`, and `auth_validation.rs` into the temporary list
+- [ ] Extract all test and QuickCheck property names from `http_error.rs`, `timeline.rs`, `visibility.rs`, `tweet_summary.rs`, and `session.rs` into the temporary list
+- [ ] Deduplicate the temporary list into one mapping of test module path and test name
+- [ ] Map each malformed UTF-8 inventory entry to its exact test module and test name
+- [ ] Map each malformed token inventory entry to its exact test module and test name
+- [ ] Map each malformed text inventory entry to its exact test module and test name
+- [ ] Consolidate the mapped entries into one list of exact test modules and test names referenced by "those tests"
 - [ ] Inventory covered malformed body-framing shapes for LF, CRLF, and mixed line endings with test names and file:line references
 - [ ] Inventory covered malformed framing shapes for missing final line terminator and trailing lone CR with test names and file:line references
 - [ ] Inventory covered malformed framing shapes for empty body, empty token line, and extra separator/extra line cases with test names and file:line references
