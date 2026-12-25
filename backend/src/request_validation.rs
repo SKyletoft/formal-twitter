@@ -682,7 +682,7 @@ mod tests {
 		LoginRequest, LogoutRequest, MAX_TIMELINE_LIMIT, MalformedRequest, POST_REPLY_ROUTE,
 		POST_TWEET_ROUTE, PRIVATE_TIMELINE_ROUTE, Request, SIGNUP_ROUTE, SemanticError,
 		SignupRequest, UNFOLLOW_USER_ROUTE, UNLIKE_TWEET_ROUTE, ValidationError, WireError,
-		decode_body, decode_request, encode_request, parse_tweet_id, run_validation,
+		decode_body, decode_request, encode_request, parse_token, parse_tweet_id, run_validation,
 		validate_limit_bounds, validate_request_shape,
 	};
 	use crate::interaction_validation::{
@@ -1115,6 +1115,92 @@ mod tests {
 					text: "text".to_owned(),
 					parent: tid,
 				}),
+			),
+		]
+	}
+
+	fn token_wire_forms(value: u64, field: &str) -> Vec<(&'static str, String, Request)> {
+		let sid = SessionId::new(value);
+		vec![
+			(
+				POST_TWEET_ROUTE,
+				format!("{field}\nhello\n"),
+				Request::Post(PostTweet {
+					token: sid,
+					text: "hello".to_owned(),
+				}),
+			),
+			(
+				POST_REPLY_ROUTE,
+				format!("{field}\ntext\n2\n"),
+				Request::Reply(PostReply {
+					token: sid,
+					text: "text".to_owned(),
+					parent: TweetId::new(2),
+				}),
+			),
+			(
+				DELETE_TWEET_ROUTE,
+				format!("{field}\n2\n"),
+				Request::Delete(DeleteTweet {
+					token: sid,
+					tweet_id: TweetId::new(2),
+				}),
+			),
+			(
+				LIKE_TWEET_ROUTE,
+				format!("{field}\n2\n"),
+				Request::Like(LikeTweet {
+					token: sid,
+					tweet_id: TweetId::new(2),
+				}),
+			),
+			(
+				UNLIKE_TWEET_ROUTE,
+				format!("{field}\n2\n"),
+				Request::Unlike(UnlikeTweet {
+					token: sid,
+					tweet_id: TweetId::new(2),
+				}),
+			),
+			(
+				FOLLOW_USER_ROUTE,
+				format!("{field}\nbob\n"),
+				Request::Follow(FollowUser {
+					token: sid,
+					followee: "bob".to_owned(),
+				}),
+			),
+			(
+				UNFOLLOW_USER_ROUTE,
+				format!("{field}\nbob\n"),
+				Request::Unfollow(UnfollowUser {
+					token: sid,
+					followee: "bob".to_owned(),
+				}),
+			),
+			(
+				GET_TWEET_ROUTE,
+				format!("{field}\n7\n"),
+				Request::GetTweet(ReadTweet {
+					token: Some(sid),
+					tweet_id: TweetId::new(7),
+				}),
+			),
+			(
+				GLOBAL_TIMELINE_ROUTE,
+				format!("{field}\n10\n"),
+				Request::GlobalTimeline(TimelineRequest::authenticated_global(sid, 10)),
+			),
+			(
+				PRIVATE_TIMELINE_ROUTE,
+				format!("{field}\n10\n"),
+				Request::PrivateTimeline(TimelineRequest::personal(sid, 10)),
+			),
+			(
+				LOGOUT_ROUTE,
+				format!("{field}\n"),
+				Request::Logout(LogoutRequest { token: sid }),
 			),
 		]
 	}
@@ -1874,6 +1960,102 @@ mod tests {
 		}
 	}
 
+	// Mirrors ImplProofs.token-parsing-boundaries.
+	#[test]
+	fn token_parsing_accepts_valid_values_and_leading_zeros() {
+		let accepted = [
+			("0", 0u64),
+			("00", 0),
+			("1", 1),
+			("42", 42),
+			(&(u64::MAX - 1).to_string(), u64::MAX - 1),
+			(&u64::MAX.to_string(), u64::MAX),
+		];
+		for (field, value) in accepted {
+			assert_eq!(
+				parse_token(field),
+				Ok(SessionId::new(value)),
+				"parse_token({field:?})"
+			);
+		}
+
+		let long_zero = "0".repeat(1000);
+		let long_zero_prefix = format!("{long_zero}42");
+		let leading_zero_cases = [
+			("0007".to_owned(), 7u64),
+			("0000".to_owned(), 0),
+			(format!("000{}", u64::MAX), u64::MAX),
+			(long_zero_prefix.clone(), 42),
+		];
+		for (field, value) in leading_zero_cases {
+			assert_eq!(
+				parse_token(&field),
+				Ok(SessionId::new(value)),
+				"parse_token({field:?})"
+			);
+		}
+
+		let mut wire_cases: Vec<(u64, String)> = Vec::new();
+		for value in [0u64, 1, 42, u64::MAX - 1, u64::MAX] {
+			wire_cases.push((value, value.to_string()));
+			wire_cases.push((value, format!("000{value}")));
+		}
+		wire_cases.push((42, long_zero_prefix));
+		for (value, field) in wire_cases {
+			for (path, body, expected) in token_wire_forms(value, &field) {
+				assert_eq!(
+					decode_request(API_METHOD, path, body.as_bytes()),
+					Ok(expected),
+					"{path} with token {body:?}"
+				);
+			}
+		}
+	}
+
+	// Mirrors ImplProofs.token-parsing-boundaries.
+	#[test]
+	fn token_parsing_rejects_overflow_and_invalid_syntax() {
+		let overflow = (u128::from(u64::MAX) + 1).to_string();
+		assert_eq!(overflow, "18446744073709551616");
+		let long_overflow = "9".repeat(1000);
+		let mut invalid = vec![
+			overflow.clone(),
+			format!("000{overflow}"),
+			u128::MAX.to_string(),
+			long_overflow.clone(),
+			format!("000{long_overflow}"),
+		];
+		for field in [
+			"-1", "-0", "+1", "", " ", " 1", "1 ", "1.0", "abc", "１", "١",
+		] {
+			invalid.push(field.to_owned());
+			if !field.is_empty() {
+				invalid.push(format!("000{field}"));
+			}
+		}
+
+		for field in &invalid {
+			let error = parse_token(field).unwrap_err();
+			assert_eq!(
+				error,
+				MalformedRequest::InvalidToken,
+				"parse_token({field:?})"
+			);
+			assert_malformed_contract(error);
+
+			for (path, body, _) in token_wire_forms(0, field) {
+				let error = decode_request(API_METHOD, path, body.as_bytes()).unwrap_err();
+				assert_eq!(
+					error,
+					MalformedRequest::InvalidToken,
+					"{path} should reject token {field:?}"
+				);
+				assert_malformed_contract(error);
+			}
+		}
+	}
+
+	// Mirrors ImplProofs.token-parsing-boundaries.
 	#[test]
 	fn empty_token_line_is_never_anonymous() {
 		let cases: [(&str, &str); 11] = [
@@ -3038,6 +3220,86 @@ mod tests {
 									== MALFORMED_RESPONSE
 						})
 				})
+	}
+
+	// Mirrors ImplProofs.token-parsing-boundaries.
+	#[quickcheck]
+	fn prop_token_parse_boundaries(value: u64, zero_count: u8) -> bool {
+		let zeros = "0".repeat(zero_count as usize);
+		let canonical = value.to_string();
+		let leading_zero = format!("{zeros}{canonical}");
+		let max = u64::MAX.to_string();
+		let max_leading_zero = format!("{zeros}{max}");
+		let overflow = (u128::from(u64::MAX) + 1).to_string();
+		let overflow_with_zeros = format!("{zeros}{overflow}");
+		let invalid_syntax = [
+			"-1", "-0", "+1", "", " ", " 1", "1 ", "1.0", "abc", "１", "١",
+		];
+		let invalid: Vec<String> = invalid_syntax
+			.iter()
+			.flat_map(|field| {
+				let prefixed = (!field.is_empty()).then(|| format!("{zeros}{field}"));
+				std::iter::once((*field).to_owned()).chain(prefixed)
+			})
+			.collect();
+
+		let direct = parse_token(&canonical) == Ok(SessionId::new(value))
+			&& parse_token(&leading_zero) == Ok(SessionId::new(value))
+			&& parse_token(&max) == Ok(SessionId::new(u64::MAX))
+			&& parse_token(&max_leading_zero) == Ok(SessionId::new(u64::MAX))
+			&& parse_token(&overflow) == Err(MalformedRequest::InvalidToken)
+			&& parse_token(&overflow_with_zeros) == Err(MalformedRequest::InvalidToken)
+			&& parse_token("") == Err(MalformedRequest::InvalidToken)
+			&& invalid
+				.iter()
+				.all(|field| parse_token(field) == Err(MalformedRequest::InvalidToken));
+		if !direct {
+			return false;
+		}
+
+		let accepted = [canonical.as_str(), leading_zero.as_str()]
+			.into_iter()
+			.all(|field| {
+				token_wire_forms(value, field)
+					.into_iter()
+					.all(|(path, body, expected)| {
+						decode_request(API_METHOD, path, body.as_bytes()) == Ok(expected)
+					})
+			}) && [max.as_str(), max_leading_zero.as_str()]
+			.into_iter()
+			.all(|field| {
+				token_wire_forms(u64::MAX, field)
+					.into_iter()
+					.all(|(path, body, expected)| {
+						decode_request(API_METHOD, path, body.as_bytes()) == Ok(expected)
+					})
+			});
+		if !accepted {
+			return false;
+		}
+
+		let malformed_response =
+			ValidationError::Malformed(MalformedRequest::InvalidToken).response();
+		malformed_response == MALFORMED_RESPONSE
+			&& [overflow.as_str(), overflow_with_zeros.as_str()]
+				.into_iter()
+				.chain(invalid.iter().map(String::as_str))
+				.all(|field| {
+					token_wire_forms(0, field)
+						.into_iter()
+						.all(|(path, body, _)| {
+							let error =
+								decode_request(API_METHOD, path, body.as_bytes()).unwrap_err();
+							error == MalformedRequest::InvalidToken
+								&& ValidationError::Malformed(error).response()
+									== MALFORMED_RESPONSE
+						})
+				}) && decode_request(API_METHOD, GET_TWEET_ROUTE, b"7\n")
+			== Ok(Request::GetTweet(ReadTweet {
+				token: None,
+				tweet_id: TweetId::new(7),
+			})) && decode_request(API_METHOD, GLOBAL_TIMELINE_ROUTE, b"10\n")
+			== Ok(Request::GlobalTimeline(TimelineRequest::public(10)))
 	}
 
 	// Implementation-level extension: timeline limit bounds are not spec

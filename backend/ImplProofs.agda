@@ -8,6 +8,7 @@ open import Data.Nat.Base                           using (zero; suc; _≤_; z�
 open import Data.Nat.Properties                     using () renaming (_≟_ to _≟ₙ_)
 open import Data.String                             using (String)
                                                     renaming (_≟_ to _≟ₛ_)
+open import Data.String.Base                        using (toList)
 open import Level                                  using (Level)
 open import Data.List                               using (List; []; _∷_; length;
                                                           filter; filterᵇ; take)
@@ -729,6 +730,429 @@ tweet-id-parsing-boundaries parse parse-show zeros parse-leading-zero
         (cong (parse-maybe-tweet-id parse)
           (action-overflow-wire-extracted wire a))
         (parse-maybe-overflow parse wire p (action-tweet-id a))
+
+--------------------------------------------------------------------------------
+--                    LOGIN TOKEN FIELD PARSING (INTERFACE)                  --
+--------------------------------------------------------------------------------
+
+show-token : LoginToken → String
+show-token (Interface.token n) = show n
+
+-- Extracts the token field line from the wire body of an endpoint frame.
+-- Optional-token endpoints return nothing when the token line is omitted.
+token-wire-field : RequestEndpoint → List String → Maybe String
+token-wire-field endpoint-post (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-reply (wire ∷ _ ∷ _ ∷ []) = just wire
+token-wire-field endpoint-delete (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-like (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-unlike (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-follow (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-unfollow (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-get-tweet (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-global-timeline (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-private-timeline (wire ∷ _ ∷ []) = just wire
+token-wire-field endpoint-logout (wire ∷ []) = just wire
+token-wire-field _ _ = nothing
+
+-- Replaces the token field line in an endpoint frame with a given string.
+replace-wire-token : RequestEndpoint → List String → String → List String
+replace-wire-token endpoint-post (_ ∷ txt ∷ []) wire =
+  wire ∷ txt ∷ []
+replace-wire-token endpoint-reply (_ ∷ txt ∷ tid ∷ []) wire =
+  wire ∷ txt ∷ tid ∷ []
+replace-wire-token endpoint-delete (_ ∷ tid ∷ []) wire =
+  wire ∷ tid ∷ []
+replace-wire-token endpoint-like (_ ∷ tid ∷ []) wire =
+  wire ∷ tid ∷ []
+replace-wire-token endpoint-unlike (_ ∷ tid ∷ []) wire =
+  wire ∷ tid ∷ []
+replace-wire-token endpoint-follow (_ ∷ user ∷ []) wire =
+  wire ∷ user ∷ []
+replace-wire-token endpoint-unfollow (_ ∷ user ∷ []) wire =
+  wire ∷ user ∷ []
+replace-wire-token endpoint-get-tweet (_ ∷ tid ∷ []) wire =
+  wire ∷ tid ∷ []
+replace-wire-token endpoint-global-timeline (_ ∷ limit ∷ []) wire =
+  wire ∷ limit ∷ []
+replace-wire-token endpoint-private-timeline (_ ∷ limit ∷ []) wire =
+  wire ∷ limit ∷ []
+replace-wire-token endpoint-logout (_ ∷ []) wire =
+  wire ∷ []
+replace-wire-token _ xs _ = xs
+
+action-token : Interface.Action → Maybe LoginToken
+action-token (Interface.post-tweet tk _) = just tk
+action-token (Interface.post-reply tk _ _) = just tk
+action-token (Interface.delete-tweet tk _) = just tk
+action-token (Interface.like tk _) = just tk
+action-token (Interface.unlike tk _) = just tk
+action-token (Interface.follow tk _) = just tk
+action-token (Interface.unfollow tk _) = just tk
+action-token (Interface.get-tweet (just tk) _) = just tk
+action-token (Interface.get-tweet nothing _) = nothing
+action-token (Interface.global-timeline (just tk) _) = just tk
+action-token (Interface.global-timeline nothing _) = nothing
+action-token (Interface.private-timeline tk _) = just tk
+action-token (Interface.login _ _) = nothing
+action-token (Interface.signup _ _) = nothing
+action-token (Interface.logout tk) = just tk
+
+wire-token : Interface.Action → Maybe String
+wire-token a =
+  token-wire-field (action-endpoint a) (action-body-lines a)
+
+action-overflow-token-wire : String → Interface.Action → Maybe String
+action-overflow-token-wire overflow a =
+  token-wire-field (action-endpoint a)
+    (replace-wire-token (action-endpoint a) (action-body-lines a) overflow)
+
+maybe-show-token : Maybe LoginToken → Maybe String
+maybe-show-token nothing = nothing
+maybe-show-token (just tk) = just (show-token tk)
+
+maybe-overflow-token : String → Maybe LoginToken → Maybe String
+maybe-overflow-token wire nothing = nothing
+maybe-overflow-token wire (just _) = just wire
+
+parse-maybe-token : (String → Maybe LoginToken) → Maybe String → Maybe LoginToken
+parse-maybe-token parse nothing = nothing
+parse-maybe-token parse (just wire) = parse wire
+
+token-failure-response : Maybe LoginToken → Maybe WireErrorResponse
+token-failure-response nothing = just malformed-request-response
+token-failure-response (just _) = nothing
+
+action-wire-token :
+  (a : Interface.Action) →
+  wire-token a ≡ maybe-show-token (action-token a)
+action-wire-token (Interface.post-tweet (Interface.token tk) txt) = refl
+action-wire-token
+    (Interface.post-reply (Interface.token tk) txt (tweet-id twt)) = refl
+action-wire-token
+    (Interface.delete-tweet (Interface.token tk) (tweet-id twt)) = refl
+action-wire-token
+    (Interface.like (Interface.token tk) (tweet-id twt)) = refl
+action-wire-token
+    (Interface.unlike (Interface.token tk) (tweet-id twt)) = refl
+action-wire-token (Interface.follow (Interface.token tk) user) = refl
+action-wire-token (Interface.unfollow (Interface.token tk) user) = refl
+action-wire-token
+    (Interface.get-tweet nothing (tweet-id twt)) = refl
+action-wire-token
+    (Interface.get-tweet (just (Interface.token tk)) (tweet-id twt)) = refl
+action-wire-token (Interface.global-timeline nothing len) = refl
+action-wire-token
+    (Interface.global-timeline (just (Interface.token tk)) len) = refl
+action-wire-token (Interface.private-timeline (Interface.token tk) len) = refl
+action-wire-token (Interface.login username passwd) = refl
+action-wire-token (Interface.signup username passwd) = refl
+action-wire-token (Interface.logout (Interface.token tk)) = refl
+
+action-overflow-token-wire-extracted :
+  (overflow : String) (a : Interface.Action) →
+  action-overflow-token-wire overflow a
+  ≡ maybe-overflow-token overflow (action-token a)
+action-overflow-token-wire-extracted overflow
+    (Interface.post-tweet (Interface.token tk) txt) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.post-reply (Interface.token tk) txt (tweet-id twt)) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.delete-tweet (Interface.token tk) (tweet-id twt)) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.like (Interface.token tk) (tweet-id twt)) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.unlike (Interface.token tk) (tweet-id twt)) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.follow (Interface.token tk) user) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.unfollow (Interface.token tk) user) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.get-tweet nothing (tweet-id twt)) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.get-tweet (just (Interface.token tk)) (tweet-id twt)) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.global-timeline nothing len) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.global-timeline (just (Interface.token tk)) len) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.private-timeline (Interface.token tk) len) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.login username passwd) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.signup username passwd) = refl
+action-overflow-token-wire-extracted overflow
+    (Interface.logout (Interface.token tk)) = refl
+
+parse-maybe-token-show :
+  (parse-token : String → Maybe LoginToken)
+  (parse-show : (tk : LoginToken) →
+    parse-token (show-token tk) ≡ just tk)
+  (m : Maybe LoginToken) →
+  parse-maybe-token parse-token (maybe-show-token m) ≡ m
+parse-maybe-token-show parse parse-show nothing = refl
+parse-maybe-token-show parse parse-show (just tk) = parse-show tk
+
+parse-maybe-token-leading-zero :
+  (parse-token : String → Maybe LoginToken)
+  (zeros : String)
+  (parse-leading-zero : (tk : LoginToken) →
+    parse-token (zeros ++ show-token tk) ≡ just tk)
+  (m : Maybe LoginToken) →
+  parse-maybe-token parse-token
+    (leading-zero-field zeros (maybe-show-token m))
+  ≡ m
+parse-maybe-token-leading-zero parse zeros parse-leading-zero nothing = refl
+parse-maybe-token-leading-zero parse zeros parse-leading-zero (just tk) =
+  parse-leading-zero tk
+
+parse-maybe-token-overflow :
+  (parse-token : String → Maybe LoginToken)
+  (overflow : String)
+  (parse-overflow : parse-token overflow ≡ nothing)
+  (m : Maybe LoginToken) →
+  parse-maybe-token parse-token (maybe-overflow-token overflow m) ≡ nothing
+parse-maybe-token-overflow parse overflow po nothing = refl
+parse-maybe-token-overflow parse overflow po (just _) = po
+
+-- Aligns with empty_token_line_is_never_anonymous's optional-token cases:
+-- omitting the token line yields nothing, while an empty token line is a
+-- present just "" field.
+empty-token-wire-distinction :
+  token-wire-field endpoint-get-tweet ("7" ∷ []) ≡ nothing
+  ×ₛ token-wire-field endpoint-get-tweet ("" ∷ "7" ∷ []) ≡ just ""
+  ×ₛ token-wire-field endpoint-global-timeline ("10" ∷ []) ≡ nothing
+  ×ₛ token-wire-field endpoint-global-timeline ("" ∷ "10" ∷ []) ≡ just ""
+empty-token-wire-distinction = refl , refl , refl , refl
+
+-- Aligns with prop_token_parse_boundaries, prop_decimal_boundary_rules (token
+-- cases), numeric_fields_validate_boundaries_and_collapse (token endpoints),
+-- and empty_token_line_is_never_anonymous. The parser accepts canonical and
+-- arbitrary leading-zero renderings of every token and of the maximum token,
+-- and rejects overflow, non-empty invalid syntax (with or without a
+-- leading-zero run), and the empty field, collapsing those parse failures to
+-- malformed_request. For every spec Action body: the eleven token-bearing
+-- wire positions parse canonical and leading-zero renderings back to the
+-- Action's token; actions without a token field stay tokenless with no token
+-- line on the wire; and for token-bearing actions an overflowing, invalid, or
+-- empty wire token parses to nothing and collapses to malformed_request. An
+-- empty token field is still a present field (just "") on token-bearing
+-- Actions and is rejected rather than treated as anonymous, whereas anonymous
+-- requests omit the token line (nothing).
+token-parsing-boundaries :
+  (parse-token : String → Maybe LoginToken)
+  (parse-show : (tk : LoginToken) →
+    parse-token (show-token tk) ≡ just tk)
+  (zeros : String)
+  (parse-leading-zero : (tk : LoginToken) →
+    parse-token (zeros ++ show-token tk) ≡ just tk)
+  (max-token : LoginToken)
+  (overflow : String)
+  (parse-overflow : parse-token overflow ≡ nothing)
+  (parse-leading-zero-overflow :
+    parse-token (zeros ++ overflow) ≡ nothing)
+  (invalid : String)
+  (parse-invalid : parse-token invalid ≡ nothing)
+  (nonempty-invalid : toList invalid ≢ [])
+  (parse-leading-zero-invalid :
+    toList invalid ≢ [] → parse-token (zeros ++ invalid) ≡ nothing)
+  (parse-empty : parse-token "" ≡ nothing)
+  (a : Interface.Action) →
+  (parse-token (show-token max-token) ≡ just max-token)
+  ×ₛ (parse-token (zeros ++ show-token max-token) ≡ just max-token)
+  ×ₛ (parse-token overflow ≡ nothing)
+  ×ₛ (token-failure-response (parse-token overflow)
+        ≡ just malformed-request-response)
+  ×ₛ (parse-token (zeros ++ overflow) ≡ nothing)
+  ×ₛ (token-failure-response (parse-token (zeros ++ overflow))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-token invalid ≡ nothing)
+  ×ₛ (token-failure-response (parse-token invalid)
+        ≡ just malformed-request-response)
+  ×ₛ (parse-token (zeros ++ invalid) ≡ nothing)
+  ×ₛ (token-failure-response (parse-token (zeros ++ invalid))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-token "" ≡ nothing)
+  ×ₛ (token-failure-response (parse-token "")
+        ≡ just malformed-request-response)
+  ×ₛ (parse-maybe-token parse-token (wire-token a)
+        ≡ action-token a)
+  ×ₛ (parse-maybe-token parse-token
+        (leading-zero-field zeros (wire-token a))
+        ≡ action-token a)
+  ×ₛ (action-token a ≡ nothing →
+        wire-token a ≡ nothing
+        ×ₛ action-overflow-token-wire overflow a ≡ nothing
+        ×ₛ action-overflow-token-wire (zeros ++ overflow) a ≡ nothing
+        ×ₛ action-overflow-token-wire invalid a ≡ nothing
+        ×ₛ action-overflow-token-wire (zeros ++ invalid) a ≡ nothing
+        ×ₛ action-overflow-token-wire "" a ≡ nothing)
+  ×ₛ ((tk : LoginToken) → action-token a ≡ just tk →
+        (parse-maybe-token parse-token
+           (action-overflow-token-wire overflow a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse-token
+                (action-overflow-token-wire overflow a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse-token
+              (action-overflow-token-wire (zeros ++ overflow) a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse-token
+                (action-overflow-token-wire (zeros ++ overflow) a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse-token
+              (action-overflow-token-wire invalid a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse-token
+                (action-overflow-token-wire invalid a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse-token
+              (action-overflow-token-wire (zeros ++ invalid) a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse-token
+                (action-overflow-token-wire (zeros ++ invalid) a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse-token
+              (action-overflow-token-wire "" a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse-token
+                (action-overflow-token-wire "" a))
+              ≡ just malformed-request-response)
+        ×ₛ action-overflow-token-wire "" a ≡ just "")
+token-parsing-boundaries parse parse-show zeros parse-leading-zero
+    max-token overflow parse-overflow parse-leading-zero-overflow invalid
+    parse-invalid nonempty-invalid parse-leading-zero-invalid parse-empty a =
+  parse-show max-token ,
+  parse-leading-zero max-token ,
+  parse-overflow ,
+  cong token-failure-response parse-overflow ,
+  parse-leading-zero-overflow ,
+  cong token-failure-response parse-leading-zero-overflow ,
+  parse-invalid ,
+  cong token-failure-response parse-invalid ,
+  parse-leading-zero-invalid nonempty-invalid ,
+  cong token-failure-response (parse-leading-zero-invalid nonempty-invalid) ,
+  parse-empty ,
+  cong token-failure-response parse-empty ,
+  canonical-wire ,
+  leading-wire ,
+  tokenless-branch ,
+  token-bearing-branch
+  where
+    canonical-wire :
+      parse-maybe-token parse (wire-token a)
+      ≡ action-token a
+    canonical-wire =
+      trans
+        (cong (parse-maybe-token parse) (action-wire-token a))
+        (parse-maybe-token-show parse parse-show (action-token a))
+
+    leading-wire :
+      parse-maybe-token parse
+        (leading-zero-field zeros (wire-token a))
+      ≡ action-token a
+    leading-wire =
+      trans
+        (cong (parse-maybe-token parse)
+          (cong (leading-zero-field zeros) (action-wire-token a)))
+        (parse-maybe-token-leading-zero parse zeros parse-leading-zero
+          (action-token a))
+
+    rejects-wire :
+      (wire : String) →
+      parse wire ≡ nothing →
+      parse-maybe-token parse (action-overflow-token-wire wire a)
+      ≡ nothing
+    rejects-wire wire p =
+      trans
+        (cong (parse-maybe-token parse)
+          (action-overflow-token-wire-extracted wire a))
+        (parse-maybe-token-overflow parse wire p (action-token a))
+
+    tokenless-wire :
+      action-token a ≡ nothing → wire-token a ≡ nothing
+    tokenless-wire eq =
+      trans (action-wire-token a) (cong maybe-show-token eq)
+
+    tokenless-field :
+      (wire : String) → action-token a ≡ nothing →
+      action-overflow-token-wire wire a ≡ nothing
+    tokenless-field wire eq =
+      trans (action-overflow-token-wire-extracted wire a)
+        (cong (maybe-overflow-token wire) eq)
+
+    tokenless-branch :
+      action-token a ≡ nothing →
+        wire-token a ≡ nothing
+        ×ₛ action-overflow-token-wire overflow a ≡ nothing
+        ×ₛ action-overflow-token-wire (zeros ++ overflow) a ≡ nothing
+        ×ₛ action-overflow-token-wire invalid a ≡ nothing
+        ×ₛ action-overflow-token-wire (zeros ++ invalid) a ≡ nothing
+        ×ₛ action-overflow-token-wire "" a ≡ nothing
+    tokenless-branch eq =
+      tokenless-wire eq ,
+      tokenless-field overflow eq ,
+      tokenless-field (zeros ++ overflow) eq ,
+      tokenless-field invalid eq ,
+      tokenless-field (zeros ++ invalid) eq ,
+      tokenless-field "" eq
+
+    empty-present :
+      (tk : LoginToken) → action-token a ≡ just tk →
+      action-overflow-token-wire "" a ≡ just ""
+    empty-present tk eq =
+      trans (action-overflow-token-wire-extracted "" a)
+        (cong (maybe-overflow-token "") eq)
+
+    token-bearing-branch :
+      (tk : LoginToken) → action-token a ≡ just tk →
+        (parse-maybe-token parse
+           (action-overflow-token-wire overflow a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse
+                (action-overflow-token-wire overflow a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse
+              (action-overflow-token-wire (zeros ++ overflow) a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse
+                (action-overflow-token-wire (zeros ++ overflow) a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse
+              (action-overflow-token-wire invalid a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse
+                (action-overflow-token-wire invalid a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse
+              (action-overflow-token-wire (zeros ++ invalid) a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse
+                (action-overflow-token-wire (zeros ++ invalid) a))
+              ≡ just malformed-request-response)
+        ×ₛ (parse-maybe-token parse
+              (action-overflow-token-wire "" a) ≡ nothing)
+        ×ₛ (token-failure-response
+              (parse-maybe-token parse
+                (action-overflow-token-wire "" a))
+              ≡ just malformed-request-response)
+        ×ₛ action-overflow-token-wire "" a ≡ just ""
+    token-bearing-branch tk eq =
+      rejects-wire overflow parse-overflow ,
+      cong token-failure-response
+        (rejects-wire overflow parse-overflow) ,
+      rejects-wire (zeros ++ overflow) parse-leading-zero-overflow ,
+      cong token-failure-response
+        (rejects-wire (zeros ++ overflow) parse-leading-zero-overflow) ,
+      rejects-wire invalid parse-invalid ,
+      cong token-failure-response (rejects-wire invalid parse-invalid) ,
+      rejects-wire (zeros ++ invalid)
+        (parse-leading-zero-invalid nonempty-invalid) ,
+      cong token-failure-response
+        (rejects-wire (zeros ++ invalid)
+          (parse-leading-zero-invalid nonempty-invalid)) ,
+      rejects-wire "" parse-empty ,
+      cong token-failure-response (rejects-wire "" parse-empty) ,
+      empty-present tk eq
 
 --------------------------------------------------------------------------------
 --                           SESSION VALIDATION                               --
