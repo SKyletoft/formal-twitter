@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Validate timeline selection parameters
 - [ ] Validate tweet ID parsing
 - [ ] Validate limit bounds
 - [ ] Map malformed and semantic validation failures to explicit error responses
@@ -58,6 +57,7 @@
 - [ ] Define validation rules and errors for signup, login, and logout requests
 - [ ] Parse request method, route, and body framing into typed requests
 - [ ] Validate post, reply, and delete request fields and errors
+- [ ] Validate timeline selection parameters
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
