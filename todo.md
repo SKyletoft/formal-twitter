@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Validate post, reply, and delete request fields and errors
 - [ ] Validate like, unlike, follow, and unfollow request fields and errors
 - [ ] Validate timeline selection, tweet IDs, and limits
 - [ ] Map malformed and semantic validation failures to explicit error responses
@@ -57,6 +56,7 @@
 - [ ] Define common request parsing and malformed-request error rules
 - [ ] Define validation rules and errors for signup, login, and logout requests
 - [ ] Parse request method, route, and body framing into typed requests
+- [ ] Validate post, reply, and delete request fields and errors
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
