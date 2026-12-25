@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] Locate and list the test files/cases covering valid body shapes
+- [ ] Extract publish/post-tweet request fields from spec/Twitter.agda and spec/Interface.agda
+- [ ] Extract post-reply request fields from spec/Twitter.agda and spec/Interface.agda, including optional vs required parent tweet id
+- [ ] Inventory session token field representation and parsing in PostTweet/PostReply and request_validation.rs
+- [ ] Inventory text field representation, encoding, and validation constraints for post-tweet and post-reply
+- [ ] Inventory parent tweet id representation, optionality, and parsing for post-tweet vs post-reply
+- [ ] Map post-tweet and post-reply routes, request variants, and encode/decode paths to spec fields
+- [ ] Inventory existing tests and proofs covering publish/post-tweet and post-reply request fields
+- [ ] Summarize the request-field inventory and any spec/backend discrepancies
 - [ ] Inventory line-count coverage (1, 2, 3+ lines) across valid body tests
 - [ ] Inventory CRLF vs LF line-ending coverage across valid body tests
 - [ ] Inventory token form coverage (mentions, hashtags, URLs, etc.) across valid body tests
