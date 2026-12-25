@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Locate all Rust test files under `backend/src` and `backend/tests` containing valid request-body tests
 - [ ] List unit tests in `backend/src/request_validation.rs` covering valid body shapes with test name and line range
 - [ ] List unit tests in `backend/src/post_validation.rs` covering valid post body shapes with test name and line range
 - [ ] List unit tests in `backend/src/read_validation.rs`, `interaction_validation.rs`, and `auth_validation.rs` covering valid body shapes with names and line ranges
@@ -372,3 +371,4 @@
 - [x] Add tweet ID parsing tests for valid values, leading zeros, overflow, and bounds
 - [x] Add matching Agda proofs for token parsing properties
 - [x] Identify all Rust test modules in `backend/src` and `backend/tests` that touch request decoding
+- [x] Search unit tests under backend/src for POST /api/post-tweet request decode coverage
