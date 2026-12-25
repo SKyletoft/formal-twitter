@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Tweets: create/delete/list timeline, plus tests
+- [ ] Create tweet: schema/migrations, `publish` endpoint, unit tests and Agda proofs
+- [ ] Delete tweet: endpoint (mark deleted), unit tests and Agda proofs
+- [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
+- [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
+- [ ] Integration tests over HTTP for post/delete/timeline endpoints
 - [ ] Replies: link tweets to parents, list replies, plus tests
 - [ ] Likes: follow/like/unlike models and queries, plus tests
 - [ ] Follows: follow/unfollow models, follower/following queries, plus tests
