@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] Audit existing unit tests for valid POST /api/post-tweet decoding and round-trip coverage and list exact gaps
+- [ ] Audit existing POST /api/post-tweet malformed method, route, and line-count unit test coverage and list exact gaps
+- [ ] Add isolated malformed-method unit tests for POST /api/post-tweet covering wrong, lowercase, and empty methods
+- [ ] Add isolated malformed-route unit tests for POST /api/post-tweet covering wrong path, trailing slash, case variant, query string, duplicate slash, and missing leading slash
+- [ ] Add isolated line-count unit tests for POST /api/post-tweet covering empty body, one line, extra lines, and extra terminator
+- [ ] Add matching ImplProofs.agda proofs for the malformed POST /api/post-tweet method and route unit tests
+- [ ] Add matching ImplProofs.agda proof for the malformed POST /api/post-tweet line-count unit tests
+- [ ] Run cargo fmt, clippy, Rust tests, and Agda typecheck for the new POST /api/post-tweet malformed unit tests
 - [ ] Add isolated valid POST /api/post-tweet test fixtures without modifying shared endpoint test tables
 - [ ] Add decode unit tests for valid POST /api/post-tweet token shapes (canonical, zero, u64::MAX, leading zeros)
 - [ ] Add decode unit tests for valid POST /api/post-tweet text shapes (empty, whitespace, punctuation, multibyte UTF-8, lone CR)
