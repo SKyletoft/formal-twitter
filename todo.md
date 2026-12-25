@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Define validation rules and error responses for invalid requests
+- [ ] Define common request parsing and malformed-request error rules
+- [ ] Define validation rules and errors for signup, login, and logout requests
+- [ ] Define validation rules and errors for post, reply, and delete requests
+- [ ] Define validation rules and errors for like, unlike, follow, and unfollow requests
+- [ ] Define validation rules and errors for tweet reads and timeline requests
+- [ ] Consolidate all request validation rules into a complete error-response contract
 - [ ] Implement request parsing and validation
 - [ ] Add unit and property tests with matching Agda proofs
 - [ ] Add network integration tests for timeline selection requests
