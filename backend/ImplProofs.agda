@@ -127,3 +127,44 @@ allocations-distinct :
 allocations-distinct new used eq =
   alloc-fresh {new = new} {used = alloc-used new used}
     (subst (alloc-used new used) (sym eq) (alloc-valid {new = new} {used = used}))
+
+--------------------------------------------------------------------------------
+--  User registration: World.account-at and Step.register
+--
+--  The users module implements these lemmas: `register` maps
+--  `Step.create-account` to `SignupOutcome.Created` and
+--  `Step.failed-create-account` to `SignupOutcome.AlreadyExists`;
+--  `find_account` implements `World.account-at`.
+--------------------------------------------------------------------------------
+
+-- A successful register leaves the account-at of every other username
+-- unchanged: the account component of the "everything else unchanged" clause
+-- of Step.create-account. The spec clause quantifies over all sid/pid/u1/u2;
+-- sid and pid are carried along here (they do not occur in the conclusion,
+-- but nothing else in this lemma mentions sessions or posts, so Agda cannot
+-- infer them) in order to instantiate the clause.
+--
+-- Property test: register_of_fresh_username_creates_exactly_one_account.
+register-preserves-other-accounts :
+  ∀ {before after : World} {username passwd u1 : String}
+    {sid : SessionId} {pid : PostId} →
+  Step before (register username passwd) after success →
+  username ≢ u1 →
+  World.account-at before u1 ≡ World.account-at after u1
+register-preserves-other-accounts {before} {after} {username} {passwd} {u1}
+  {sid} {pid} (create-account _ _ unchanged) ne =
+  proj₁ (unchanged {sid = sid} {pid = pid} ne ne)
+
+-- Step.failed-create-account (and Proofs.FailedRegisterDoesNothing): when
+-- the account already exists, register fails with signup-failed and the
+-- world is unchanged. The users module maps this to
+-- SignupOutcome.AlreadyExists; the accounts.username primary key is what
+-- makes the duplicate insert fail, and a failed insert writes nothing.
+--
+-- Property test: register_of_existing_username_fails_and_preserves_world.
+failed-register-preserves-world :
+  ∀ {before after : World} {username passwd : String} →
+  World.account-at before username ≢ nothing →
+  Step before (register username passwd) after signup-failed →
+  after ≡ before
+failed-register-preserves-world _ (failed-create-account _) = refl
