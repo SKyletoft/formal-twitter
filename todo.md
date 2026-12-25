@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
+- [ ] Add request framing/decoder tests (UTF-8, LF/CRLF, empty bodies, line counts, method/path matching) with aligned Agda proofs
+- [ ] Add numeric field parsing tests (tokens, tweet IDs, limits, leading zeros, overflow, bounds) with aligned Agda proofs
+- [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
+- [ ] Add validation-order and failure-precedence tests (malformed before session/target checks, expired before denied) with aligned Agda proofs
+- [ ] Add exact error-response mapping tests (status, body, collapse of malformed/denial causes) with aligned Agda proofs
+- [ ] Add Interface `from-input`/`to-request`/`to-output` mapping tests and proofs, and align all new properties with `ImplProofs.agda` without postulates
 - [ ] Add unit and property tests with matching Agda proofs
 - [ ] Add network integration tests for timeline selection requests
 - [ ] Dispatch valid selections to the existing timeline read functions
