@@ -51,14 +51,19 @@
 //! | Signup | `/api/signup` | 2 | arbitrary single-line UTF-8 username, password |
 //! | Logout | `/api/logout` | 1 | token |
 //!
-//! Token, tweet/parent ID, and limit fields accept only ASCII decimal digits
-//! fitting the implementation's `u64`/`usize` types; leading zeros are
-//! accepted. Empty, signed, whitespace-padded, non-decimal, non-ASCII, or
-//! overflowing numeric values are malformed. An empty token line is malformed
-//! and is never an anonymous request; anonymous access is encoded by omitting
-//! the token line. Text, usernames, passwords, and followees have no added
-//! constraints and may be empty. Login, signup, and logout are structural only
-//! here: no credential or account policy is added.
+//! Token and tweet/parent ID fields accept only ASCII decimal digits fitting
+//! the implementation's `u64` type; limit fields accept only ASCII decimal
+//! digits in `0..=MAX_TIMELINE_LIMIT` (see [`MAX_TIMELINE_LIMIT`]), where zero
+//! is valid and yields an empty timeline. Leading zeros are accepted. Empty,
+//! signed, whitespace-padded, non-decimal, non-ASCII, overflowing, or
+//! above-cap limits are malformed; all limit failures collapse to
+//! [`MalformedRequest::InvalidLimit`]. Out-of-range limits are rejected rather
+//! than clamped, because clamping would diverge from the spec's `take n`.
+//! An empty token line is malformed and is never an anonymous request;
+//! anonymous access is encoded by omitting the token line. Text, usernames,
+//! passwords, and followees have no added constraints and may be empty. Login,
+//! signup, and logout are structural only here: no credential or account
+//! policy is added.
 //!
 //! # Body framing
 //!
@@ -78,7 +83,7 @@
 //!    valid. It performs no world or session lookup and cannot mutate state.
 //! 2. Structural shape validation ([`validate_request_shape`]) rejects
 //!    contradictory typed requests such as mismatched timeline selection and
-//!    token presence.
+//!    token presence, and rejects timeline limits above [`MAX_TIMELINE_LIMIT`].
 //! 3. Semantic validation consumes the typed request and a world snapshot and
 //!    returns only accepted or semantically rejected outcomes
 //!    ([`SemanticError`]); malformed requests never reach it.
@@ -132,6 +137,14 @@ pub const LOGIN_ROUTE: &str = "/api/login";
 pub const SIGNUP_ROUTE: &str = "/api/signup";
 /// Exact route for logout requests.
 pub const LOGOUT_ROUTE: &str = "/api/logout";
+
+/// Implementation-level cap on accepted timeline limits.
+///
+/// The spec treats the limit as an unbounded `Nat`; rejecting limits above this
+/// finite server-side bound is an implementation extension. Limits in
+/// `0..=MAX_TIMELINE_LIMIT`, including zero, are valid. Larger limits are
+/// malformed (`MalformedRequest::InvalidLimit`), never clamped.
+pub const MAX_TIMELINE_LIMIT: usize = 1_000;
 
 /// A structurally valid login request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,7 +326,19 @@ fn parse_tweet_id(field: &str) -> Result<TweetId, MalformedRequest> {
 }
 
 fn parse_limit(field: &str) -> Result<usize, MalformedRequest> {
-	parse_decimal::<usize>(field, MalformedRequest::InvalidLimit)
+	let limit = parse_decimal::<usize>(field, MalformedRequest::InvalidLimit)?;
+	validate_limit_bounds(limit)?;
+	Ok(limit)
+}
+
+/// Validates that a timeline limit is within the implementation's accepted
+/// bounds (`0..=MAX_TIMELINE_LIMIT`).
+pub fn validate_limit_bounds(limit: usize) -> Result<(), MalformedRequest> {
+	if limit <= MAX_TIMELINE_LIMIT {
+		Ok(())
+	} else {
+		Err(MalformedRequest::InvalidLimit)
+	}
 }
 
 fn expect_lines(lines: &[&str], expected: usize) -> Result<(), MalformedRequest> {
@@ -585,8 +610,9 @@ fn validate_single_line(text: &str) -> Result<(), MalformedRequest> {
 }
 
 /// Rejects typed request values that cannot be encoded as one valid wire
-/// request, including contradictory timeline selection/token pairs and
-/// free-text fields containing a line separator.
+/// request, including contradictory timeline selection/token pairs, timeline
+/// limits above `MAX_TIMELINE_LIMIT`, and free-text fields containing a line
+/// separator.
 pub fn validate_request_shape(request: &Request) -> Result<(), MalformedRequest> {
 	match request {
 		Request::Post(request) => validate_single_line(&request.text),
@@ -606,20 +632,26 @@ pub fn validate_request_shape(request: &Request) -> Result<(), MalformedRequest>
 		| Request::Unlike(_)
 		| Request::GetTweet(_)
 		| Request::Logout(_) => Ok(()),
-		Request::GlobalTimeline(request) => match (request.selection, request.token) {
-			(TimelineSelection::Public, None)
-			| (TimelineSelection::AuthenticatedGlobal, Some(_)) => Ok(()),
-			(TimelineSelection::Public, Some(_))
-			| (TimelineSelection::AuthenticatedGlobal, None) => Err(MalformedRequest::ContradictorySession),
-			(TimelineSelection::Personal, _) => Err(MalformedRequest::InvalidSelection),
-		},
-		Request::PrivateTimeline(request) => match (request.selection, request.token) {
-			(TimelineSelection::Personal, Some(_)) => Ok(()),
-			(TimelineSelection::Personal, None) => Err(MalformedRequest::ContradictorySession),
-			(TimelineSelection::Public, _) | (TimelineSelection::AuthenticatedGlobal, _) => {
-				Err(MalformedRequest::InvalidSelection)
+		Request::GlobalTimeline(request) => {
+			validate_limit_bounds(request.limit)?;
+			match (request.selection, request.token) {
+				(TimelineSelection::Public, None)
+				| (TimelineSelection::AuthenticatedGlobal, Some(_)) => Ok(()),
+				(TimelineSelection::Public, Some(_))
+				| (TimelineSelection::AuthenticatedGlobal, None) => Err(MalformedRequest::ContradictorySession),
+				(TimelineSelection::Personal, _) => Err(MalformedRequest::InvalidSelection),
 			}
-		},
+		}
+		Request::PrivateTimeline(request) => {
+			validate_limit_bounds(request.limit)?;
+			match (request.selection, request.token) {
+				(TimelineSelection::Personal, Some(_)) => Ok(()),
+				(TimelineSelection::Personal, None) => Err(MalformedRequest::ContradictorySession),
+				(TimelineSelection::Public, _) | (TimelineSelection::AuthenticatedGlobal, _) => {
+					Err(MalformedRequest::InvalidSelection)
+				}
+			}
+		}
 	}
 }
 
@@ -647,10 +679,11 @@ mod tests {
 	use super::{
 		API_METHOD, DELETE_TWEET_ROUTE, DenialReason, ErrorResponse, FOLLOW_USER_ROUTE,
 		GET_TWEET_ROUTE, GLOBAL_TIMELINE_ROUTE, LIKE_TWEET_ROUTE, LOGIN_ROUTE, LOGOUT_ROUTE,
-		LoginRequest, LogoutRequest, MalformedRequest, POST_REPLY_ROUTE, POST_TWEET_ROUTE,
-		PRIVATE_TIMELINE_ROUTE, Request, SIGNUP_ROUTE, SemanticError, SignupRequest,
-		UNFOLLOW_USER_ROUTE, UNLIKE_TWEET_ROUTE, ValidationError, WireError, decode_body,
-		decode_request, encode_request, run_validation, validate_request_shape,
+		LoginRequest, LogoutRequest, MAX_TIMELINE_LIMIT, MalformedRequest, POST_REPLY_ROUTE,
+		POST_TWEET_ROUTE, PRIVATE_TIMELINE_ROUTE, Request, SIGNUP_ROUTE, SemanticError,
+		SignupRequest, UNFOLLOW_USER_ROUTE, UNLIKE_TWEET_ROUTE, ValidationError, WireError,
+		decode_body, decode_request, encode_request, run_validation, validate_limit_bounds,
+		validate_request_shape,
 	};
 	use crate::interaction_validation::{
 		FollowUser, LikeTweet, UnfollowUser, UnlikeTweet, validate_follow, validate_like,
@@ -712,6 +745,10 @@ mod tests {
 			.chars()
 			.filter(|character| *character != '\n')
 			.collect()
+	}
+
+	fn arbitrary_valid_limit(g: &mut Gen) -> usize {
+		usize::arbitrary(g) % (MAX_TIMELINE_LIMIT + 1)
 	}
 
 	fn has_crlf_line_endings(body: &str) -> bool {
@@ -786,14 +823,14 @@ mod tests {
 				8 => Request::GlobalTimeline(if bool::arbitrary(g) {
 					TimelineRequest::authenticated_global(
 						SessionId::new(u64::arbitrary(g)),
-						usize::arbitrary(g),
+						arbitrary_valid_limit(g),
 					)
 				} else {
-					TimelineRequest::public(usize::arbitrary(g))
+					TimelineRequest::public(arbitrary_valid_limit(g))
 				}),
 				9 => Request::PrivateTimeline(TimelineRequest::personal(
 					SessionId::new(u64::arbitrary(g)),
-					usize::arbitrary(g),
+					arbitrary_valid_limit(g),
 				)),
 				10 => Request::Login(LoginRequest {
 					username: single_line_string(g),
@@ -987,6 +1024,27 @@ mod tests {
 				(PRIVATE_TIMELINE_ROUTE, format!("1\n{value}\n")),
 			],
 		}
+	}
+
+	fn timeline_wire_forms(limit: usize, field: &str) -> Vec<(&'static str, String, Request)> {
+		let sid = SessionId::new(1);
+		vec![
+			(
+				GLOBAL_TIMELINE_ROUTE,
+				format!("{field}\n"),
+				Request::GlobalTimeline(TimelineRequest::public(limit)),
+			),
+			(
+				GLOBAL_TIMELINE_ROUTE,
+				format!("1\n{field}\n"),
+				Request::GlobalTimeline(TimelineRequest::authenticated_global(sid, limit)),
+			),
+			(
+				PRIVATE_TIMELINE_ROUTE,
+				format!("1\n{field}\n"),
+				Request::PrivateTimeline(TimelineRequest::personal(sid, limit)),
+			),
+		]
 	}
 
 	fn invalid_numeric_values(overflow: String) -> Vec<String> {
@@ -1309,7 +1367,12 @@ mod tests {
 	#[test]
 	fn numeric_fields_validate_boundaries_and_collapse() {
 		let id_invalid = invalid_numeric_values((u128::from(u64::MAX) + 1).to_string());
-		let limit_invalid = invalid_numeric_values((usize::MAX as u128 + 1).to_string());
+		let mut limit_invalid = invalid_numeric_values((usize::MAX as u128 + 1).to_string());
+		limit_invalid.extend(invalid_numeric_values(
+			(MAX_TIMELINE_LIMIT as u128 + 1).to_string(),
+		));
+		limit_invalid.sort();
+		limit_invalid.dedup();
 
 		let token_cases: Vec<(&str, BodyBuilder)> = vec![
 			(POST_TWEET_ROUTE, |v| format!("{v}\nhello\n")),
@@ -1430,12 +1493,72 @@ mod tests {
 			decode_request("POST", GLOBAL_TIMELINE_ROUTE, b"0010\n").unwrap(),
 			Request::GlobalTimeline(TimelineRequest::public(10))
 		);
-		let max_limit = usize::MAX.to_string();
+		let max_limit = MAX_TIMELINE_LIMIT.to_string();
 		let body = format!("1\n{max_limit}\n");
 		assert_eq!(
 			decode_request("POST", PRIVATE_TIMELINE_ROUTE, body.as_bytes()).unwrap(),
-			Request::PrivateTimeline(TimelineRequest::personal(SessionId::new(1), usize::MAX))
+			Request::PrivateTimeline(TimelineRequest::personal(
+				SessionId::new(1),
+				MAX_TIMELINE_LIMIT
+			))
 		);
+		let above_cap = (MAX_TIMELINE_LIMIT + 1).to_string();
+		let body = format!("1\n{above_cap}\n");
+		let error = decode_request("POST", PRIVATE_TIMELINE_ROUTE, body.as_bytes()).unwrap_err();
+		assert_eq!(error, MalformedRequest::InvalidLimit);
+		assert_malformed_contract(error);
+	}
+
+	#[test]
+	fn limit_bounds_cover_all_timeline_forms_and_leading_zeros() {
+		let accepted = [0usize, 1, MAX_TIMELINE_LIMIT];
+		let rejected = [
+			MAX_TIMELINE_LIMIT
+				.checked_add(1)
+				.expect("test cap must leave room for an above-cap boundary"),
+			usize::MAX,
+		];
+
+		for limit in accepted {
+			assert_eq!(validate_limit_bounds(limit), Ok(()));
+			let canonical = timeline_wire_forms(limit, &limit.to_string());
+			let leading_zero = timeline_wire_forms(limit, &format!("000{limit}"));
+			for (path, body, expected) in canonical.into_iter().chain(leading_zero) {
+				assert_eq!(
+					decode_request(API_METHOD, path, body.as_bytes()).unwrap(),
+					expected
+				);
+				assert_eq!(validate_request_shape(&expected), Ok(()));
+				let encoded = encode_request(&expected).expect("accepted limit should encode");
+				assert_eq!(encoded.path, path);
+				assert_eq!(
+					decode_request(encoded.method, encoded.path, encoded.body.as_bytes()),
+					Ok(expected)
+				);
+			}
+		}
+
+		for limit in rejected {
+			let bounds_error = validate_limit_bounds(limit).unwrap_err();
+			assert_eq!(bounds_error, MalformedRequest::InvalidLimit);
+			assert_malformed_contract(bounds_error);
+
+			let canonical = timeline_wire_forms(limit, &limit.to_string());
+			let leading_zero = timeline_wire_forms(limit, &format!("000{limit}"));
+			for (path, body, expected) in canonical.into_iter().chain(leading_zero) {
+				let decode_error = decode_request(API_METHOD, path, body.as_bytes()).unwrap_err();
+				assert_eq!(decode_error, MalformedRequest::InvalidLimit);
+				assert_malformed_contract(decode_error);
+
+				let shape_error = validate_request_shape(&expected).unwrap_err();
+				assert_eq!(shape_error, MalformedRequest::InvalidLimit);
+				assert_malformed_contract(shape_error);
+
+				let encode_error = encode_request(&expected).unwrap_err();
+				assert_eq!(encode_error, MalformedRequest::InvalidLimit);
+				assert_malformed_contract(encode_error);
+			}
+		}
 	}
 
 	#[test]
@@ -1889,6 +2012,30 @@ mod tests {
 				});
 			let error = result.unwrap_err();
 			assert_eq!(error, ValidationError::Malformed(cause));
+			assert_eq!(error.response(), MALFORMED_RESPONSE);
+		}
+	}
+
+	#[test]
+	fn above_cap_limit_is_malformed_before_session_lookup() {
+		let world = PanicWorld;
+		let sid = SessionId::new(1);
+		let limit = MAX_TIMELINE_LIMIT + 1;
+		let forms = timeline_wire_forms(limit, &limit.to_string());
+		for (path, body, _) in forms {
+			let calls = Cell::new(0usize);
+			let result: Result<(), ValidationError> =
+				run_validation(API_METHOD, path, body.as_bytes(), &world, |world, _| {
+					calls.set(calls.get() + 1);
+					let _ = world.session_status(sid);
+					Ok(())
+				});
+			assert_eq!(calls.get(), 0);
+			let error = result.unwrap_err();
+			assert_eq!(
+				error,
+				ValidationError::Malformed(MalformedRequest::InvalidLimit)
+			);
 			assert_eq!(error.response(), MALFORMED_RESPONSE);
 		}
 	}
@@ -2430,18 +2577,15 @@ mod tests {
 			DecimalFieldKind::Limit => MalformedRequest::InvalidLimit,
 		};
 		let canonical = match kind {
-			DecimalFieldKind::Limit => match usize::try_from(value) {
-				Ok(value) => value.to_string(),
-				Err(_) => return true,
-			},
+			DecimalFieldKind::Limit => (value % (MAX_TIMELINE_LIMIT as u64 + 1)).to_string(),
 			_ => value.to_string(),
 		};
 		let max = match kind {
-			DecimalFieldKind::Limit => usize::MAX.to_string(),
+			DecimalFieldKind::Limit => MAX_TIMELINE_LIMIT.to_string(),
 			_ => u64::MAX.to_string(),
 		};
 		let overflow = match kind {
-			DecimalFieldKind::Limit => (usize::MAX as u128 + 1).to_string(),
+			DecimalFieldKind::Limit => (MAX_TIMELINE_LIMIT as u128 + 1).to_string(),
 			_ => (u128::from(u64::MAX) + 1).to_string(),
 		};
 		let leading_zero = format!("000{canonical}");
@@ -2483,6 +2627,47 @@ mod tests {
 				decode_request(API_METHOD, path, body.as_bytes()).unwrap_err() == expected_invalid
 			})
 		})
+	}
+
+	// Implementation-level extension: timeline limit bounds are not spec
+	// outcomes, so no ImplProofs theorem mirrors this property. Narrowing the
+	// accepted limits does not change the spec's selection guarantee, which is
+	// already proved by selection-bounded-subsequence.
+	#[quickcheck]
+	fn prop_timeline_limit_bounds_cover_every_form(limit: usize) -> bool {
+		let accepted = limit <= MAX_TIMELINE_LIMIT;
+		let expected_bounds = if accepted {
+			Ok(())
+		} else {
+			Err(MalformedRequest::InvalidLimit)
+		};
+		if validate_limit_bounds(limit) != expected_bounds {
+			return false;
+		}
+
+		timeline_wire_forms(limit, &limit.to_string())
+			.into_iter()
+			.all(|(path, body, expected)| {
+				let decoded = decode_request(API_METHOD, path, body.as_bytes());
+				let shape = validate_request_shape(&expected);
+				let encoded = encode_request(&expected);
+				if accepted {
+					let Ok(encoded) = encoded else {
+						return false;
+					};
+					decoded == Ok(expected.clone())
+						&& shape == Ok(()) && encoded.method == API_METHOD
+						&& encoded.path == path
+						&& decode_request(encoded.method, encoded.path, encoded.body.as_bytes())
+							== Ok(expected)
+				} else {
+					decoded == Err(MalformedRequest::InvalidLimit)
+						&& shape == Err(MalformedRequest::InvalidLimit)
+						&& encoded == Err(MalformedRequest::InvalidLimit)
+						&& ValidationError::Malformed(MalformedRequest::InvalidLimit).response()
+							== MALFORMED_RESPONSE
+				}
+			})
 	}
 
 	// Implementation-level malformed-over-semantic precedence contract.

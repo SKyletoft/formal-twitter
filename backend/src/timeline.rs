@@ -821,6 +821,22 @@ mod tests {
 			read_personal_timeline(&source, SessionId::new(1), 0),
 			Err(TimelineError::Expired)
 		);
+
+		let valid_source = RecordingSource::new(SessionStatus::Active("alice".to_owned()), true)
+			.with_newest_first(vec![TweetId::new(1), TweetId::new(2)])
+			.with_posts(vec![
+				record(1, "bob", Visibility::Everyone, PostStatus::Live),
+				record(2, "alice", Visibility::Everyone, PostStatus::Live),
+			]);
+		assert_eq!(read_public_timeline(&valid_source, 0), Ok(Vec::new()));
+		assert_eq!(
+			read_authenticated_global_timeline(&valid_source, SessionId::new(1), 0),
+			Ok(Vec::new())
+		);
+		assert_eq!(
+			read_personal_timeline(&valid_source, SessionId::new(1), 0),
+			Ok(Vec::new())
+		);
 	}
 
 	#[test]

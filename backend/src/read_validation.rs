@@ -24,12 +24,15 @@
 //! contract: `POST` and one of `/api/get-tweet`, `/api/global-timeline`, or
 //! `/api/private-timeline`; 1 or 2 lines for tweet reads and global timelines,
 //! exactly 2 lines for private timelines; ASCII decimal tokens and tweet IDs
-//! fitting `u64` and limits fitting `usize`. These endpoints have no
-//! arbitrary UTF-8 text field. Empty token lines are malformed, never
-//! anonymous. Contradictory typed timeline requests are rejected by the shared
-//! structural shape check before semantic validation. Every structural cause
-//! maps to the one shared `400 {"error": "malformed_request"}` response, never
-//! to `401` or `403`.
+//! fitting `u64` and limits fitting `usize`. Timeline limits are additionally
+//! bounded to `0..=MAX_TIMELINE_LIMIT` (an implementation-level cap; the spec
+//! accepts any `Nat`); zero is valid and yields an empty timeline, and
+//! out-of-range limits are rejected as malformed rather than clamped. These
+//! endpoints have no arbitrary UTF-8 text field. Empty token lines are
+//! malformed, never anonymous. Contradictory typed timeline requests and
+//! above-cap limits are rejected by the shared structural shape check before
+//! semantic validation. Every structural cause maps to the one shared
+//! `400 {"error": "malformed_request"}` response, never to `401` or `403`.
 //!
 //! This semantic layer runs only after structural acceptance, performs no
 //! mutation, and never sees a malformed request. A well-formed request whose
