@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] QuickCheck property test for publish-without-parent with matching proof in `ImplProofs.agda`
 - [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
 - [ ] Persistence: ensure posts are written to SQLite before serving
 - [ ] Unit tests, property tests, and matching Agda proofs for visibility default, ordering, and persistence
@@ -37,3 +36,4 @@
 - [x] Implement `publish` in `posts.rs` per `spec/Twitter.agda`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post id or `Expired` outcome, with unit tests
 - [x] Bootstrap Rocket in `main.rs`: managed persistent SQLite state via `db::establish`, reentrant startup, request guard/rosette for DB access
 - [x] Wire `POST /api/post-tweet` route per `Interface.agda` (parse token+text body; `created-post` → `{"tweet_id": "<id>"}`; expired session → 401 `{"error": "session_expired"}`) — currently only `GET /` exists, so the test has no endpoint to hit
+- [x] QuickCheck property test for publish-without-parent with matching proof in `ImplProofs.agda`
