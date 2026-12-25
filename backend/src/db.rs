@@ -58,10 +58,13 @@ pub fn establish(path: &Path) -> QueryResult<SqliteConnection> {
 mod tests {
 	use std::path::Path;
 
+	use diesel::connection::SimpleConnection;
+	use diesel::migration::{Migration, MigrationVersion};
 	use diesel::prelude::*;
 	use diesel::sqlite::SqliteConnection;
+	use diesel_migrations::MigrationHarness;
 
-	use super::establish;
+	use super::{MIGRATIONS, establish};
 	use crate::schema::{accounts, follows, likes, posts, sessions};
 
 	fn mem() -> SqliteConnection {
@@ -73,6 +76,13 @@ mod tests {
 		std::fs::create_dir_all(&dir).expect("create temp dir");
 		dir.join("test.db")
 	}
+
+	/// Diesel records only the numeric version prefix in
+	/// `__diesel_schema_migrations`: `00000000000000_initial` →
+	/// `00000000000000`, and the posts migration `00000000000001_posts` →
+	/// `00000000000001`.
+	const INITIAL_VERSION: &str = "00000000000000";
+	const POSTS_VERSION: &str = "00000000000001";
 
 	fn seed_post(conn: &mut SqliteConnection, id: i64, author: &str) {
 		diesel::sql_query(format!(
@@ -96,6 +106,52 @@ mod tests {
 			.get_result::<Rowid>(conn)
 			.expect("last insert rowid")
 			.rowid
+	}
+
+	/// The migration versions recorded as applied in `__diesel_schema_migrations`.
+	fn applied_versions(conn: &mut SqliteConnection) -> Vec<String> {
+		#[derive(QueryableByName)]
+		struct Version {
+			// The explicit `sql_type` keeps the derive from inferring a table
+			// name from the struct name.
+			#[diesel(sql_type = diesel::sql_types::Text)]
+			version: String,
+		}
+		diesel::sql_query("SELECT version FROM __diesel_schema_migrations ORDER BY version")
+			.get_results::<Version>(conn)
+			.expect("query applied migration versions")
+			.into_iter()
+			.map(|v| v.version)
+			.collect()
+	}
+
+	/// Simulates a database from before the posts migration existed: opens
+	/// `path` and applies only `00000000000000_initial`.
+	fn old_schema_conn(path: &Path) -> SqliteConnection {
+		let mut conn = SqliteConnection::establish(&path.to_string_lossy()).expect("open database");
+		conn.batch_execute("PRAGMA foreign_keys = ON")
+			.expect("enable foreign keys");
+		let pending = conn
+			.pending_migrations(MIGRATIONS)
+			.expect("list pending migrations");
+		let initial = pending
+			.iter()
+			.find(|m| m.name().version().as_owned() == MigrationVersion::from(INITIAL_VERSION))
+			.expect("initial migration must be embedded");
+		conn.run_migration(&**initial)
+			.expect("apply the initial migration");
+		conn
+	}
+
+	/// Applies every migration pending on `conn` (the upgrade path: anything
+	/// after the migrations already recorded as applied).
+	fn apply_pending(conn: &mut SqliteConnection) {
+		let pending = conn
+			.pending_migrations(MIGRATIONS)
+			.expect("list pending migrations");
+		for m in &pending {
+			conn.run_migration(&**m).expect("apply pending migration");
+		}
 	}
 
 	/// The program must be reentrant: starting from an existing database must
@@ -432,5 +488,95 @@ mod tests {
 			account_rows[0].default_visibility, "everyone",
 			"Step.create-account always registers with everyone"
 		);
+	}
+
+	/// The posts/tweets migration (`00000000000001_posts`) must be embedded in
+	/// the binary and applied by `establish`: after establishing a fresh
+	/// database, `__diesel_schema_migrations` records the posts migration
+	/// (version `00000000000001`).
+	/// See `ImplProofs.migration-preserves-post-invariants`.
+	#[test]
+	fn posts_migration_is_embedded_and_applied() {
+		let mut conn = mem();
+		let versions = applied_versions(&mut conn);
+		assert!(
+			versions.contains(&POSTS_VERSION.to_string()),
+			"the posts migration must be embedded and applied by establish, got {versions:?}"
+		);
+		assert!(
+			versions.contains(&INITIAL_VERSION.to_string()),
+			"the initial migration must be applied, got {versions:?}"
+		);
+	}
+
+	/// Upgrade path (the reentrancy requirement): a database created before
+	/// the posts migration existed — only `00000000000000_initial` applied —
+	/// must accept the new migration without losing data. The migration's
+	/// `up.sql` is idempotent (`CREATE TABLE IF NOT EXISTS`), so applying it
+	/// to a database that already holds `posts` must be a no-op on the data:
+	/// every stored post, reply and like survives, and re-establishing on the
+	/// migrated database succeeds.
+	/// See `ImplProofs.migration-preserves-post-invariants`.
+	#[test]
+	fn posts_migration_upgrade_preserves_existing_world() {
+		let db = temp_db("posts-migration-upgrade");
+		let mut conn = old_schema_conn(&db);
+
+		// Seed a small world on the old schema.
+		diesel::sql_query("INSERT INTO accounts (username, password) VALUES ('alice', 'pw')")
+			.execute(&mut conn)
+			.expect("insert account");
+		seed_post(&mut conn, 1, "alice");
+		diesel::sql_query(
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (2, 'alice', 'reply', 'followers-only', 'live', 1)",
+		)
+		.execute(&mut conn)
+		.expect("insert reply");
+		diesel::sql_query("INSERT INTO likes (post_id, username) VALUES (1, 'alice')")
+			.execute(&mut conn)
+			.expect("insert like");
+
+		// Apply the migrations pending on this database (the posts migration,
+		// once it exists).
+		apply_pending(&mut conn);
+
+		// The migration is recorded …
+		let versions = applied_versions(&mut conn);
+		assert!(
+			versions.contains(&POSTS_VERSION.to_string()),
+			"the posts migration must apply to an existing database, got {versions:?}"
+		);
+
+		// … and every stored post, reply and like survives: `World.post-at`,
+		// the derived `newest-first`, and `Post.likes` are unchanged.
+		let newest_first: Vec<i64> = posts::table
+			.select(posts::id)
+			.order(posts::id.desc())
+			.load(&mut conn)
+			.expect("newest-first");
+		assert_eq!(newest_first, vec![2, 1]);
+		let reply_parent: Option<i64> = posts::table
+			.filter(posts::id.eq(2))
+			.select(posts::parent_id)
+			.first(&mut conn)
+			.expect("load reply parent");
+		assert_eq!(reply_parent, Some(1));
+		let like_count: i64 = likes::table
+			.count()
+			.get_result(&mut conn)
+			.expect("count likes");
+		assert_eq!(like_count, 1);
+
+		// Reentrant: establishing again on the migrated database succeeds and
+		// loses nothing.
+		drop(conn);
+		let mut conn = establish(&db).expect("re-establish after migration");
+		let account_count: i64 = accounts::table
+			.count()
+			.get_result(&mut conn)
+			.expect("count accounts");
+		assert_eq!(account_count, 1, "data must survive the migration");
+		std::fs::remove_dir_all(db.parent().expect("db has a parent")).ok();
 	}
 }

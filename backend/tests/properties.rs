@@ -2,16 +2,19 @@
 //! is designed to enforce. Each property below has a matching proof in
 //! `backend/ImplProofs.agda`, and checks the same thing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use diesel::connection::SimpleConnection;
+use diesel::migration::{Migration, MigrationVersion};
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
+use diesel_migrations::MigrationHarness;
 use quickcheck::{Arbitrary, Gen, TestResult};
 use quickcheck_macros::quickcheck;
 
-use formal_twitter::db::establish;
-use formal_twitter::schema::accounts;
+use formal_twitter::db::{MIGRATIONS, establish};
+use formal_twitter::schema::{accounts, posts};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
 
 fn unique_i64(xs: &[i64]) -> bool {
@@ -367,4 +370,354 @@ fn register_of_existing_username_fails_and_preserves_world(
 		"a failed register changes nothing"
 	);
 	TestResult::from_bool(true)
+}
+
+// ---------------------------------------------------------------------------
+// The posts/tweets migration (00000000000001_posts)
+// ---------------------------------------------------------------------------
+
+/// Diesel records only the numeric version prefix in
+/// `__diesel_schema_migrations`: `00000000000000_initial` →
+/// `00000000000000`, and the posts migration `00000000000001_posts` →
+/// `00000000000001`.
+const INITIAL_VERSION: &str = "00000000000000";
+const POSTS_VERSION: &str = "00000000000001";
+
+/// Simulates a database from before the posts migration existed: opens an
+/// in-memory database and applies only `00000000000000_initial`.
+fn old_db() -> SqliteConnection {
+	let mut conn = SqliteConnection::establish(":memory:").expect("open in-memory database");
+	conn.batch_execute("PRAGMA foreign_keys = ON")
+		.expect("enable foreign keys");
+	let pending = conn
+		.pending_migrations(MIGRATIONS)
+		.expect("list pending migrations");
+	let initial = pending
+		.iter()
+		.find(|m| m.name().version().as_owned() == MigrationVersion::from(INITIAL_VERSION))
+		.expect("initial migration must be embedded");
+	conn.run_migration(&**initial)
+		.expect("apply the initial migration");
+	conn
+}
+
+/// Applies every migration pending on `conn` (the upgrade path).
+fn apply_pending(conn: &mut SqliteConnection) {
+	let pending = conn
+		.pending_migrations(MIGRATIONS)
+		.expect("list pending migrations");
+	for m in &pending {
+		conn.run_migration(&**m).expect("apply pending migration");
+	}
+}
+
+/// The migration versions recorded as applied in `__diesel_schema_migrations`.
+fn applied_versions(conn: &mut SqliteConnection) -> Vec<String> {
+	#[derive(QueryableByName)]
+	struct Version {
+		#[diesel(sql_type = diesel::sql_types::Text)]
+		version: String,
+	}
+	diesel::sql_query("SELECT version FROM __diesel_schema_migrations ORDER BY version")
+		.get_results::<Version>(conn)
+		.expect("query applied migration versions")
+		.into_iter()
+		.map(|v| v.version)
+		.collect()
+}
+
+/// A generated post row: unique `id` (`World.used-post-ids`), legal
+/// `Visibility`/`PostStatus` strings, and a parent that is either absent or
+/// an existing id different from its own (`World.only-valid-replies`:
+/// `child-pid ≢ parent-pid`).
+#[derive(Clone, Debug)]
+struct GenPost {
+	id: i64,
+	author: String,
+	text: String,
+	visibility: String,
+	status: String,
+	parent: Option<i64>,
+}
+
+/// A generated spec-shaped world fragment: unique post ids, replies pointing
+/// at existing distinct parents, and set-style likes
+/// (`World.no-duplicate-likes`).
+#[derive(Clone, Debug)]
+struct WorldFragment {
+	posts: Vec<GenPost>,
+	likes: Vec<(i64, String)>,
+}
+
+impl Arbitrary for WorldFragment {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let n = 1 + (usize::arbitrary(g) % 6);
+		// Unique ids in ascending order, so a reply's parent is always an
+		// earlier — thus existing — id, never its own.
+		let mut ids: Vec<i64> = Vec::new();
+		while ids.len() < n {
+			let id = 1 + (i64::arbitrary(g) % 12);
+			if !ids.contains(&id) {
+				ids.push(id);
+			}
+		}
+		ids.sort_unstable();
+		let posts: Vec<GenPost> = ids
+			.iter()
+			.enumerate()
+			.map(|(i, &id)| GenPost {
+				id,
+				author: small_name(g),
+				text: small_name(g),
+				visibility: ["everyone", "followers-only"][usize::arbitrary(g) % 2].to_string(),
+				status: ["live", "deleted"][usize::arbitrary(g) % 2].to_string(),
+				parent: if i == 0 {
+					None
+				} else {
+					Some(ids[usize::arbitrary(g) % i])
+				},
+			})
+			.collect();
+		// Set-style likes: unique (post_id, username) pairs.
+		let mut likes = Vec::new();
+		let mut seen = BTreeSet::new();
+		for _ in 0..(usize::arbitrary(g) % 5) {
+			let post = posts[usize::arbitrary(g) % posts.len()].id;
+			let user = small_name(g);
+			if seen.insert((post, user.clone())) {
+				likes.push((post, user));
+			}
+		}
+		Self { posts, likes }
+	}
+}
+
+fn seed_fragment(conn: &mut SqliteConnection, frag: &WorldFragment) {
+	for p in &frag.posts {
+		let parent = p.parent.map_or("NULL".to_string(), |id| id.to_string());
+		diesel::sql_query(format!(
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES ({}, '{}', '{}', '{}', '{}', {})",
+			p.id, p.author, p.text, p.visibility, p.status, parent
+		))
+		.execute(conn)
+		.expect("seed post");
+	}
+	for (post, user) in &frag.likes {
+		diesel::sql_query(format!(
+			"INSERT INTO likes (post_id, username) VALUES ({post}, '{user}')"
+		))
+		.execute(conn)
+		.expect("seed like");
+	}
+}
+
+/// A stored post row: `(id, author, text, visibility, status, parent_id)`.
+type PostRow = (i64, String, String, String, String, Option<i64>);
+
+/// `World.post-at` as stored: every post row, ordered by id.
+fn load_posts(conn: &mut SqliteConnection) -> Vec<PostRow> {
+	posts::table
+		.select((
+			posts::id,
+			posts::author,
+			posts::text,
+			posts::visibility,
+			posts::status,
+			posts::parent_id,
+		))
+		.order(posts::id.asc())
+		.load::<PostRow>(conn)
+		.expect("load posts")
+}
+
+/// The derived `World.newest-first`: `SELECT id FROM posts ORDER BY id DESC`.
+fn newest_first(conn: &mut SqliteConnection) -> Vec<i64> {
+	posts::table
+		.select(posts::id)
+		.order(posts::id.desc())
+		.load::<i64>(conn)
+		.expect("newest-first")
+}
+
+/// The derived reply lists, newest-first per parent: `Post.replies` is
+/// obtained by filtering `parent_id`, so ids are unique and ordered by
+/// descending id.
+fn replies_by_parent(conn: &mut SqliteConnection) -> Vec<(i64, Vec<i64>)> {
+	#[derive(QueryableByName)]
+	struct Reply {
+		#[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+		parent_id: Option<i64>,
+		#[diesel(sql_type = diesel::sql_types::BigInt)]
+		child_id: i64,
+	}
+	let mut map: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+	for row in diesel::sql_query(
+		"SELECT parent_id, id AS child_id FROM posts WHERE parent_id IS NOT NULL ORDER BY id DESC",
+	)
+	.get_results::<Reply>(conn)
+	.expect("load replies")
+	{
+		map.entry(row.parent_id.expect("non-null parent"))
+			.or_default()
+			.push(row.child_id);
+	}
+	map.into_iter().collect()
+}
+
+/// Mirrors `ImplProofs.migration-preserves-post-invariants`: the posts
+/// migration stores no data (its DDL is idempotent), so upgrading a database
+/// from the old schema leaves `World.post-at`, the derived `newest-first` and
+/// the derived replies unchanged — and the spec invariants
+/// (`World.only-valid-posts`, `World.no-duplicate-posts`,
+/// `World.only-valid-replies`) continue to hold after the migration.
+#[quickcheck]
+fn posts_migration_upgrade_preserves_spec_world(frag: WorldFragment) -> TestResult {
+	let mut conn = old_db();
+	seed_fragment(&mut conn, &frag);
+
+	// The world before the migration: `World.post-at`, the derived
+	// `newest-first`, and the derived replies of each post.
+	let before_posts = load_posts(&mut conn);
+	let before_newest_first = newest_first(&mut conn);
+	let before_replies = replies_by_parent(&mut conn);
+
+	apply_pending(&mut conn);
+
+	// The world after the migration.
+	let versions = applied_versions(&mut conn);
+	let after_posts = load_posts(&mut conn);
+	let after_newest_first = newest_first(&mut conn);
+	let after_replies = replies_by_parent(&mut conn);
+
+	// The spec invariants hold after the migration:
+	// `World.only-valid-posts` (every newest-first id has a post),
+	// `World.no-duplicate-posts` (newest-first is duplicate-free), and
+	// `World.only-valid-replies` (every derived reply points at an existing,
+	// distinct parent; derived reply lists are duplicate-free).
+	let ids: BTreeSet<i64> = after_posts.iter().map(|p| p.0).collect();
+	let only_valid_posts = after_newest_first.iter().all(|id| ids.contains(id));
+	let no_duplicate_posts = unique_i64(&after_newest_first);
+	let only_valid_replies = after_replies.iter().all(|(parent, children)| {
+		ids.contains(parent)
+			&& children
+				.iter()
+				.all(|child| *child != *parent && ids.contains(child))
+			&& unique_i64(children)
+	});
+
+	TestResult::from_bool(
+		versions.contains(&POSTS_VERSION.to_string())
+			&& before_posts == after_posts
+			&& before_newest_first == after_newest_first
+			&& before_replies == after_replies
+			&& only_valid_posts
+			&& no_duplicate_posts
+			&& only_valid_replies,
+	)
+}
+
+/// A parent and a distinct child id.
+#[derive(Clone, Debug)]
+struct ReplyPair {
+	pid: i64,
+	child: i64,
+}
+
+impl Arbitrary for ReplyPair {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let pid = 1 + (i64::arbitrary(g) % 100);
+		let child = loop {
+			let c = 1 + (i64::arbitrary(g) % 100);
+			if c != pid {
+				break c;
+			}
+		};
+		Self { pid, child }
+	}
+}
+
+/// Mirrors `ImplProofs.self-parent-post-is-illegal`: `World.only-valid-replies`
+/// requires `child-pid ≢ parent-pid`, so a post that is its own parent could
+/// never exist in a valid world. The migration's row CHECK
+/// `parent_id IS NULL OR parent_id <> id` enforces exactly this: the
+/// self-parenting insert must fail, while a legal reply (distinct id, existing
+/// parent) succeeds and the derived reply list never contains the post itself.
+#[quickcheck]
+fn self_parent_post_is_illegal_and_rejected(pair: ReplyPair) -> TestResult {
+	let mut conn = mem();
+	let ReplyPair { pid, child } = pair;
+	diesel::sql_query(format!(
+		"INSERT INTO posts (id, author, text, visibility, status) \
+		 VALUES ({pid}, 'a', 't', 'everyone', 'live')"
+	))
+	.execute(&mut conn)
+	.expect("insert parent post");
+
+	// A legal reply: distinct id, existing parent.
+	let legal_reply = diesel::sql_query(format!(
+		"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+		 VALUES ({child}, 'b', 't', 'everyone', 'live', {pid})"
+	))
+	.execute(&mut conn);
+
+	// The self-parenting post: must be rejected by the CHECK constraint.
+	let self_parent = diesel::sql_query(format!(
+		"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+		 VALUES ({pid}, 'c', 't', 'everyone', 'live', {pid})"
+	))
+	.execute(&mut conn);
+
+	// The derived replies of `pid` contain the child, never `pid` itself.
+	let replies: Vec<i64> = posts::table
+		.filter(posts::parent_id.eq(pid))
+		.select(posts::id)
+		.order(posts::id.desc())
+		.load(&mut conn)
+		.expect("load replies");
+
+	TestResult::from_bool(
+		legal_reply.is_ok()
+			&& self_parent.is_err()
+			&& replies == vec![child]
+			&& !replies.contains(&pid),
+	)
+}
+
+/// Enum values drawn from an alphabet that includes both the spec's
+/// constructors and illegal strings, so both acceptance and rejection get
+/// exercised.
+#[derive(Clone, Debug)]
+struct EnumCase {
+	visibility: String,
+	status: String,
+}
+
+impl Arbitrary for EnumCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let visibilities = ["everyone", "followers-only", "secret", "hidden", "private"];
+		let statuses = ["live", "deleted", "archived", "pending", "gone"];
+		Self {
+			visibility: visibilities[usize::arbitrary(g) % visibilities.len()].to_string(),
+			status: statuses[usize::arbitrary(g) % statuses.len()].to_string(),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.visibility-is-exhaustive` and
+/// `ImplProofs.poststatus-is-exhaustive`: the spec's `Visibility` and
+/// `PostStatus` have exactly the constructors the migration's CHECK
+/// constraints allow (`('everyone', 'followers-only')`, `('live', 'deleted')`),
+/// so illegal enum values are unrepresentable in the migrated schema.
+#[quickcheck]
+fn migration_preserves_enum_checks(case: EnumCase) -> TestResult {
+	let mut conn = mem();
+	let legal_visibility = case.visibility == "everyone" || case.visibility == "followers-only";
+	let legal_status = case.status == "live" || case.status == "deleted";
+	let inserted = diesel::sql_query(format!(
+		"INSERT INTO posts (author, text, visibility, status) VALUES ('a', 't', '{}', '{}')",
+		case.visibility, case.status
+	))
+	.execute(&mut conn);
+	TestResult::from_bool(inserted.is_ok() == (legal_visibility && legal_status))
 }
