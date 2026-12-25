@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
+- [ ] Add endpoint request-shape tests covering valid and malformed shapes for all 13 endpoints
+- [ ] Add encode/decode round-trip property tests for every request shape
+- [ ] Add aligned Agda proofs for endpoint request-shape contracts in ImplProofs.agda
+- [ ] Add aligned Agda proofs for encode/decode round-trip contracts without postulates
+- [ ] Run cargo fmt, clippy, Rust tests, and Agda typecheck in the Nix devShell
 - [ ] Add validation-order and failure-precedence tests (malformed before session/target checks, expired before denied) with aligned Agda proofs
 - [ ] Add exact error-response mapping tests (status, body, collapse of malformed/denial causes) with aligned Agda proofs
 - [ ] Add Interface `from-input`/`to-request`/`to-output` mapping tests and proofs, and align all new properties with `ImplProofs.agda` without postulates
