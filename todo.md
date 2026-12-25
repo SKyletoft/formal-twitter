@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Locate the `POST_TWEET_ROUTE` constant and its declared value
+- [ ] Locate backend/src/request_validation.rs
+- [ ] Open backend/src/request_validation.rs
+- [ ] Read the first 50 lines of backend/src/request_validation.rs
 - [ ] Find where `POST_TWEET_ROUTE` is matched in `decode_request`
 - [ ] Trace the post-tweet decode path in `decode_request` (line parsing, token and body fields)
 - [ ] Locate the post-tweet encode path in `encode_request` for `Request::Post`
