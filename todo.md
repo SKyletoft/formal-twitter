@@ -1,5 +1,13 @@
 # Tasks
 
+- [ ] Locate the current audit notes files and confirm the authoritative set
+- [ ] Extract every suspected gap entry from the audit notes into a raw list with source file and line
+- [ ] Normalize each raw entry into a concise gap description
+- [ ] Deduplicate overlapping or repeated suspected gaps
+- [ ] Assign a unique identifier (e.g. GAP-001) to each deduplicated gap
+- [ ] Record the inventory table of identifier, description, and source reference
+- [ ] Cross-check the inventory against the audit notes to confirm no gap was omitted
+- [ ] Report the final identified gap inventory
 - [ ] Inventory test modules and test cases in `backend/src` that reference `decode_body`, `decode_request`, or HTTP request bodies
 - [ ] Enumerate unit tests in `request_validation.rs` covering `decode_body` framing rules (newlines, CRLF, terminators, empty bodies, UTF-8, embedded control characters)
 - [ ] Enumerate unit tests in `request_validation.rs` covering `decode_request` line counts, endpoint route matching, argument splitting, decimal/token parsing, and malformed shapes
