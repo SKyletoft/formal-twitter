@@ -1,9 +1,9 @@
 # Tasks
 
-- [ ] Implement the Rust domain model and `World` invariants matching `spec/Twitter.agda`, with Diesel/SQLite schema, migrations, and persistent reentrant startup from an existing database
-- [ ] Implement account transitions: signup with duplicate-username rejection, login with credential validation and session issuance, logout, and session timeout semantics
-- [ ] Implement tweet lifecycle transitions: post and reply publishing with reply visibility inheritance and newest-first ordering, deletion with author checks and deleted-post tombstones, and reading with public/followers-only visibility and live/deleted status checks
-- [ ] Implement likes, unlikes, follows, and unfollows with permission checks, duplicate-free like lists, and relationship updates
+- [ ] Implement signup in the Rust backend to create an account and reject duplicate usernames.
+- [ ] Implement login in the Rust backend to validate credentials and issue a session.
+- [ ] Implement logout in the Rust backend to terminate the active session.
+- [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
 - [ ] Implement public, authenticated-global, and personal timelines with filtering-before-truncation and newest-first order, plus auth-dependent availability, default selection, dispatch to the timeline read functions, and explicit rejection of unavailable or unauthenticated selections; cover with unit/property tests and aligned `ImplProofs.agda` proofs
 - [ ] Verify and complete request/response encoding and all `Action`/`Command`/`Result` mappings from `spec/Interface.agda`; document a spec-derived request-field reference table for every endpoint and add unit tests asserting parsed fields, ordering, and framing match the spec
 - [ ] Wire all API endpoints into the Rocket server and serve the static frontend
