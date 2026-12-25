@@ -1,6 +1,18 @@
 # Tasks
 
-- [ ] Inventory existing post-tweet request round-trip tests and properties in `backend/src/request_validation.rs`
+- [ ] Inventory all `forall` statements in `spec/Twitter.agda` and `spec/Interface.agda`, recording line numbers and their specifying clauses
+- [ ] Map each `forall` statement to its implementing function in `backend/src/lib.rs` and note the exact source location
+- [ ] Map each `forall` statement to its matching QuickCheck property test in `backend/src/` and record the test function location
+- [ ] Map each `forall` statement to its matching proof in `backend/ImplProofs.agda` and record the theorem location
+- [ ] Identify `forall` statements lacking a property test and report each gap with spec line and missing test location
+- [ ] Identify `forall` statements lacking a matching ImplProofs.agda proof and report each gap with spec line
+- [ ] Identify property tests whose assertions diverge from their Agda proof and report the mismatch locations
+- [ ] Identify internal unit tests in `backend/src/` with no matching proof in `backend/ImplProofs.agda`
+- [ ] Audit network integration tests for missing endpoint/HTTP-method/error-path coverage and list gaps with file and line
+- [ ] Audit authentication and session flows (`backend/src/auth_validation.rs`, `session.rs`) for uncovered cases with test locations
+- [ ] Audit validation modules (`post_validation.rs`, `interaction_validation.rs`, `read_validation.rs`, `request_validation.rs`, `http_error.rs`) for uncovered branches with file and line
+- [ ] Audit visibility and timeline behavior (`visibility.rs`, `timeline.rs`, `tweet_summary.rs`) for uncovered cases with test locations
+- [ ] Consolidate per-area gap findings into one deduplicated list of exact gaps with file and test locations
 - [ ] Inventory existing post-tweet response payload round-trip tests and properties in `backend/src/tweet_summary.rs` and handlers
 - [ ] Extract spec round-trip laws for `post-tweet` request encoding/decoding from `spec/Interface.agda`
 - [ ] Extract spec round-trip laws for `created-post`/`tweet-id` response JSON from `spec/Twitter.agda`
