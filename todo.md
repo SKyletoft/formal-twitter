@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
 - [ ] flake.nix with devShell and `nix run` entrypoint
 - [ ] Diesel schema and migrations for the spec's entities
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
@@ -10,3 +9,4 @@
 - [ ] Write network integration tests against a running server
 - [ ] Add matching proofs in `backend/ImplProofs.agda`; pass Agda typecheck without postulates, `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`
 - [ ] Implement the frontend.
+- [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
