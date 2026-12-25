@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Validate like, unlike, follow, and unfollow request fields and errors
 - [ ] Validate timeline selection, tweet IDs, and limits
 - [ ] Map malformed and semantic validation failures to explicit error responses
 - [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
@@ -67,3 +66,4 @@
 - [x] Define validation rules and errors for tweet reads and timeline requests
 - [x] Consolidate all request validation rules into a complete error-response contract
 - [x] Validate signup, login, and logout request fields and errors
+- [x] Validate like, unlike, follow, and unfollow request fields and errors
