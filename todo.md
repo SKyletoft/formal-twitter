@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add token parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add tweet ID parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add limit parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add matching Agda proofs for token parsing properties
@@ -69,6 +68,7 @@
 - [ ] Add decoder unit/property tests for UTF-8 handling and LF/CRLF framing
 - [ ] Add decoder unit/property tests for method/path matching
 - [ ] Add aligned Agda proofs in backend/ImplProofs.agda for each new decoder property
+- [ ] Add token parsing tests for valid values, leading zeros, overflow, and bounds
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
