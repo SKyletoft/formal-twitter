@@ -18,6 +18,7 @@ use formal_twitter::posts::{Post, PostStatus, PublishOutcome, publish};
 use formal_twitter::schema::{accounts, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
+use formal_twitter::web::bootstrap;
 
 fn unique_i64(xs: &[i64]) -> bool {
 	let mut seen = BTreeSet::new();
@@ -1104,7 +1105,9 @@ fn expired_publish_preserves_world(case: ExpiredPublishCase) -> TestResult {
 }
 
 /// A generated sequence of publishes by one valid session: random texts,
-/// random default visibility for the account.
+/// random default visibility for the account, and a random `split` index at
+/// which a restart may happen (the first `split` texts are published before
+/// the restart, the rest after — only the bootstrap test uses `split`).
 #[derive(Clone, Debug)]
 struct SuccessivePublishCase {
 	username: String,
@@ -1112,6 +1115,7 @@ struct SuccessivePublishCase {
 	visibility: Visibility,
 	sid: i64,
 	texts: Vec<String>,
+	split: usize,
 }
 
 impl Arbitrary for SuccessivePublishCase {
@@ -1122,15 +1126,17 @@ impl Arbitrary for SuccessivePublishCase {
 		} else {
 			Visibility::FollowersOnly
 		};
-		let texts = (0..(1 + usize::arbitrary(g) % 5))
+		let texts: Vec<String> = (0..(1 + usize::arbitrary(g) % 5))
 			.map(|_| small_name(g))
 			.collect();
+		let split = usize::arbitrary(g) % (texts.len() + 1);
 		Self {
 			username,
 			password: small_password(g),
 			visibility,
 			sid: 1,
 			texts,
+			split,
 		}
 	}
 }
@@ -1176,4 +1182,174 @@ fn successive_publishes_allocate_fresh_pids(case: SuccessivePublishCase) -> Test
 			&& unique_i64(&newest_first(&mut conn))
 			&& newest_first(&mut conn) == expected_newest_first,
 	)
+}
+
+// ---------------------------------------------------------------------------
+// Rocket bootstrap: managed persistent state, reentrant startup
+// ---------------------------------------------------------------------------
+
+/// A fresh, unique temp database path per QuickCheck invocation, so the
+/// generated cases do not collide on one file.
+fn unique_temp_db(tag: &str) -> std::path::PathBuf {
+	use std::sync::atomic::{AtomicU64, Ordering};
+	static COUNTER: AtomicU64 = AtomicU64::new(0);
+	let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+	let dir = std::env::temp_dir().join(format!("formal-twitter-{tag}-{}-{n}", std::process::id()));
+	std::fs::create_dir_all(&dir).expect("create temp dir");
+	dir.join("test.db")
+}
+
+/// Mirrors `ImplProofs.migration-preserves-post-invariants`: bootstrapping the
+/// server is reentrant. Starting from an existing database file runs no pending
+/// migrations (they are idempotent), so the stored `World` — `World.post-at`,
+/// the derived `newest-first`, and the derived replies — is unchanged by the
+/// restart, and the spec's post invariants (`World.only-valid-posts`,
+/// `World.no-duplicate-posts`, `World.only-valid-replies`) continue to hold.
+/// The bootstrap adds no new invariant; this is that preservation lemma applied
+/// to the reentrant-startup path (the plan notes no new proof is required).
+#[quickcheck]
+fn bootstrap_restart_preserves_stored_world(frag: WorldFragment) -> TestResult {
+	let path = unique_temp_db("bootstrap-restart");
+
+	// First bootstrap: create the database and seed the generated world.
+	let db = bootstrap(&path).expect("first bootstrap");
+	{
+		let mut conn = db.lock().expect("lock managed connection");
+		seed_fragment(&mut conn, &frag);
+	}
+	let (before_posts, before_newest, before_replies) = {
+		let mut conn = db.lock().expect("lock managed connection");
+		(
+			load_posts(&mut conn),
+			newest_first(&mut conn),
+			replies_by_parent(&mut conn),
+		)
+	};
+	drop(db);
+
+	// Restart: bootstrap again from the existing file (reentrant startup).
+	let db2 = bootstrap(&path).expect("bootstrap from an existing database");
+	let mut conn2 = db2.lock().expect("lock managed connection");
+	let after_posts = load_posts(&mut conn2);
+	let after_newest = newest_first(&mut conn2);
+	let after_replies = replies_by_parent(&mut conn2);
+
+	// The spec post invariants hold on the stored world after the restart.
+	let ids: BTreeSet<i64> = after_posts.iter().map(|p| p.0).collect();
+	let only_valid_posts = after_newest.iter().all(|id| ids.contains(id));
+	let no_duplicate_posts = unique_i64(&after_newest);
+	let only_valid_replies = after_replies.iter().all(|(parent, children)| {
+		ids.contains(parent)
+			&& children.iter().all(|c| *c != *parent && ids.contains(c))
+			&& unique_i64(children)
+	});
+
+	TestResult::from_bool(
+		before_posts == after_posts
+			&& before_newest == after_newest
+			&& before_replies == after_replies
+			&& only_valid_posts
+			&& no_duplicate_posts
+			&& only_valid_replies,
+	)
+}
+
+/// Mirrors `ImplProofs.published-tweet-fields` together with the reentrancy
+/// preservation above: a post created through the spec's `publish` path
+/// (`Step.successful-post`, persisted before serving) is part of the stored
+/// `World` and survives a reentrant restart — still present at its fresh pid,
+/// with the spec's fields (`new-post`: author = the session's username, text
+/// as given, visibility = `Account.default-visibility user`, status `live`,
+/// likes and replies empty, no parent), and the derived `newest-first`
+/// exactly the singleton `[pid]` (the spec's prepend on the empty
+/// before-world).
+#[quickcheck]
+fn bootstrap_persists_published_post(case: PublishTweetCase) -> TestResult {
+	let path = unique_temp_db("bootstrap-publish");
+	let db = bootstrap(&path).expect("bootstrap");
+	let pid = {
+		let mut conn = db.lock().expect("lock managed connection");
+		for (u, p, v) in &case.accounts {
+			seed_account_with_visibility(&mut conn, u, p, *v);
+		}
+		seed_active_session(&mut conn, case.session_sid, &case.session_username);
+		let outcome = publish(&mut conn, case.session_sid, &case.text)
+			.expect("publishing with a valid session must not error");
+		let PublishOutcome::Created { pid } = outcome else {
+			return TestResult::failed();
+		};
+		pid
+	};
+	drop(db);
+
+	// Restart: the created post must still be stored (persist-before-serving).
+	let db2 = bootstrap(&path).expect("bootstrap from an existing database");
+	let mut conn2 = db2.lock().expect("lock managed connection");
+	let post = published_post(&mut conn2, pid);
+	let newest = newest_first(&mut conn2);
+	TestResult::from_bool(
+		post.is_some_and(|p| {
+			p.author == case.session_username
+				&& p.text == case.text
+				&& p.visibility == *session_account(&case)
+				&& p.status == PostStatus::Live
+				&& p.parent_id.is_none()
+		}) && likes_of(&mut conn2, pid).is_empty()
+			&& replies_of(&mut conn2, pid).is_empty()
+			&& newest == vec![pid],
+	)
+}
+
+/// Mirrors `ImplProofs.successive-publishes-allocate-distinct-pids` and
+/// `ImplProofs.published-tweet-has-fresh-pid`, applied across a reentrant
+/// restart: the pid allocator state is part of the persistent database, so
+/// publishes before and after a restart all receive fresh, distinct pids —
+/// a pid allocated after the restart is absent from the stored world
+/// (`World.post-at before pid ≡ nothing`, `pid ∉ World.newest-first before`)
+/// exactly as one allocated before it. The restart itself is the
+/// `migration-preserves-post-invariants` preservation lemma (the stored world,
+/// including the account and session, is unchanged).
+#[quickcheck]
+fn fresh_pid_allocation_survives_restart(case: SuccessivePublishCase) -> TestResult {
+	let path = unique_temp_db("bootstrap-fresh-pid");
+
+	// First lifetime: seed the account/session and publish the first `split` texts.
+	let db = bootstrap(&path).expect("first bootstrap");
+	let mut pids: Vec<i64> = Vec::with_capacity(case.texts.len());
+	{
+		let mut conn = db.lock().expect("lock managed connection");
+		seed_account_with_visibility(&mut conn, &case.username, &case.password, case.visibility);
+		seed_active_session(&mut conn, case.sid, &case.username);
+		for text in &case.texts[..case.split] {
+			let outcome = publish(&mut conn, case.sid, text)
+				.expect("publishing with a valid session must not error");
+			let PublishOutcome::Created { pid } = outcome else {
+				return TestResult::failed();
+			};
+			pids.push(pid);
+		}
+	}
+	drop(db);
+
+	// Restart: the allocator state persists, so the remaining publishes still
+	// receive fresh pids — absent from the (persisted) derived newest-first —
+	// and distinct from every pid allocated before the restart.
+	let db2 = bootstrap(&path).expect("bootstrap from an existing database");
+	{
+		let mut conn = db2.lock().expect("lock managed connection");
+		for text in &case.texts[case.split..] {
+			let newest_before = newest_first(&mut conn);
+			let outcome = publish(&mut conn, case.sid, text)
+				.expect("publishing after a restart must not error");
+			let PublishOutcome::Created { pid } = outcome else {
+				return TestResult::failed();
+			};
+			if newest_before.contains(&pid) || pids.contains(&pid) {
+				return TestResult::failed();
+			}
+			pids.push(pid);
+		}
+	}
+
+	TestResult::from_bool(unique_i64(&pids) && pids.len() == case.texts.len())
 }
