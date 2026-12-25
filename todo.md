@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] List unit tests in `backend/src/request_validation.rs` covering valid body shapes with test name and line range
+- [ ] Identify the post-tweet request variant (`Request::Post`) declaration in `backend/src/request_validation.rs`
+- [ ] Locate the `POST_TWEET_ROUTE` constant and its declared value
+- [ ] Find where `POST_TWEET_ROUTE` is matched in `decode_request`
+- [ ] Trace the post-tweet decode path in `decode_request` (line parsing, token and body fields)
+- [ ] Locate the post-tweet encode path in `encode_request` for `Request::Post`
+- [ ] Confirm `validate_request_shape` entries relevant to `Request::Post`
+- [ ] Record file paths and line numbers for each located entry point
 - [ ] List unit tests in `backend/src/post_validation.rs` covering valid post body shapes with test name and line range
 - [ ] List unit tests in `backend/src/read_validation.rs`, `interaction_validation.rs`, and `auth_validation.rs` covering valid body shapes with names and line ranges
 - [ ] List unit tests in `backend/src/timeline.rs`, `session.rs`, `visibility.rs`, `tweet_summary.rs`, and `http_error.rs` covering valid body shapes with names and line ranges
