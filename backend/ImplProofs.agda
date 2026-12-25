@@ -18,7 +18,13 @@ open import Relation.Nullary.Decidable.Core         using (Dec; yes; no)
 open import Relation.Nullary.Negation.Core          using (¬_)
 
 open import Helpers
-open import Interface                               using (TweetId; tweet-id; show; escape; _++_)
+open import Interface                               using (TweetId; tweet-id; show; escape; _++_;
+                                                           LoginToken; _≟ₜ_; _≟ₗ_;
+                                                           Response; permission-error;
+                                                           outdated-login-token; login-error;
+                                                           signup-error; to-response; to-output;
+                                                           unlines-crlf; date; octet-strlen)
+import Twitter
 
 module ImplProofs
         (SessionId PostId : Set)
@@ -29,6 +35,8 @@ module ImplProofs
         where
 
 open import Twitter SessionId PostId _≟ₚ_ _≟ₛᵢ_
+
+module SpecTwitter = Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_
 
 --------------------------------------------------------------------------------
 --                    TWEET SUMMARY WIRE MODEL (INTERFACE)                     --
@@ -2440,35 +2448,96 @@ data DenialReason : Set where
   not-author        : DenialReason
   target-unreadable : DenialReason
 
-data DecisionFailure : Set where
-  malformed-failure : DecisionFailure
-  expired-failure   : DecisionFailure
-  denied-failure    : DenialReason → DecisionFailure
+data SpecFailure : Set where
+  spec-expired       : SpecFailure
+  spec-denied        : DenialReason → SpecFailure
+  spec-login-failed  : SpecFailure
+  spec-signup-failed : SpecFailure
 
-data WireFailure : Set where
-  malformed-wire       : WireFailure
-  session-expired-wire : WireFailure
-  access-denied-wire   : WireFailure
+failure-spec-result : SpecFailure → SpecTwitter.Result
+failure-spec-result spec-expired = SpecTwitter.expired
+failure-spec-result (spec-denied _) = SpecTwitter.denied
+failure-spec-result spec-login-failed = SpecTwitter.login-failed
+failure-spec-result spec-signup-failed = SpecTwitter.signup-failed
 
-wire-failure : DecisionFailure → WireFailure
-wire-failure malformed-failure = malformed-wire
-wire-failure expired-failure = session-expired-wire
-wire-failure (denied-failure _) = access-denied-wire
+failure-response : SpecFailure → Response
+failure-response f = to-output (failure-spec-result f)
 
-failure-result : DecisionFailure → Maybe Result
-failure-result malformed-failure = nothing
-failure-result expired-failure = just expired
-failure-result (denied-failure _) = just denied
+expected-failure-response : SpecFailure → Response
+expected-failure-response spec-expired = outdated-login-token
+expected-failure-response (spec-denied _) = permission-error
+expected-failure-response spec-login-failed = login-error
+expected-failure-response spec-signup-failed = signup-error
 
--- Aligns with denial_reasons_are_indistinguishable_on_the_wire.
-denial-reasons-wire-collapse :
-  (r : DenialReason) →
-  wire-failure (denied-failure r) ≡ access-denied-wire
-  ×ₛ failure-result (denied-failure r) ≡ just denied
-denial-reasons-wire-collapse parent-unreadable = refl , refl
-denial-reasons-wire-collapse post-missing = refl , refl
-denial-reasons-wire-collapse not-author = refl , refl
-denial-reasons-wire-collapse target-unreadable = refl , refl
+data SpecFailureWireClass : Set where
+  spec-session-expired-wire : SpecFailureWireClass
+  spec-access-denied-wire    : SpecFailureWireClass
+  spec-login-failed-wire     : SpecFailureWireClass
+  spec-signup-failed-wire    : SpecFailureWireClass
+
+spec-failure-wire-class : SpecFailure → SpecFailureWireClass
+spec-failure-wire-class spec-expired = spec-session-expired-wire
+spec-failure-wire-class (spec-denied _) = spec-access-denied-wire
+spec-failure-wire-class spec-login-failed = spec-login-failed-wire
+spec-failure-wire-class spec-signup-failed = spec-signup-failed-wire
+
+expected-spec-failure-wire-class : SpecFailure → SpecFailureWireClass
+expected-spec-failure-wire-class spec-expired = spec-session-expired-wire
+expected-spec-failure-wire-class (spec-denied _) = spec-access-denied-wire
+expected-spec-failure-wire-class spec-login-failed = spec-login-failed-wire
+expected-spec-failure-wire-class spec-signup-failed = spec-signup-failed-wire
+
+failure-wire-render : SpecFailure → String
+failure-wire-render spec-expired =
+  unlines-crlf
+    ("HTTP/1.1 401 Unauthorized"
+     ∷ "Date: " ++ date
+     ∷ "Content-Type: application/json"
+     ∷ "Content-Length: " ++ show (octet-strlen "{\"error\": \"session_expired\"}")
+     ∷ ""
+     ∷ "{\"error\": \"session_expired\"}"
+     ∷ [])
+failure-wire-render (spec-denied _) =
+  unlines-crlf
+    ("HTTP/1.1 403 Forbidden"
+     ∷ "Date: " ++ date
+     ∷ "Content-Type: application/json"
+     ∷ "Content-Length: " ++ show (octet-strlen "{\"error\": \"access_denied\"}")
+     ∷ ""
+     ∷ "{\"error\": \"access_denied\"}"
+     ∷ [])
+failure-wire-render spec-login-failed =
+  unlines-crlf
+    ("HTTP/1.1 401 Unauthorized"
+     ∷ "Date: " ++ date
+     ∷ "Content-Type: application/json"
+     ∷ "Content-Length: " ++ show (octet-strlen "{\"error\": \"login_failed\"}")
+     ∷ ""
+     ∷ "{\"error\": \"login_failed\"}"
+     ∷ [])
+failure-wire-render spec-signup-failed =
+  unlines-crlf
+    ("HTTP/1.1 400 Bad Request"
+     ∷ "Date: " ++ date
+     ∷ "Content-Type: application/json"
+     ∷ "Content-Length: " ++ show (octet-strlen "{\"error\": \"signup_failed\"}")
+     ∷ ""
+     ∷ "{\"error\": \"signup_failed\"}"
+     ∷ [])
+
+-- Aligns with prop_spec_failure_response_mapping, including the wire class
+-- mapping and the exact rendered status/body for every spec failure. The
+-- Denied branch quantifies all DenialReason values, so denial-reason collapse
+-- is part of this theorem rather than a separate proof.
+spec-failure-wire-mapping :
+  (f : SpecFailure) →
+  spec-failure-wire-class f ≡ expected-spec-failure-wire-class f
+  ×ₛ failure-response f ≡ expected-failure-response f
+  ×ₛ to-response (failure-response f) ≡ failure-wire-render f
+spec-failure-wire-mapping spec-expired = refl , refl , refl
+spec-failure-wire-mapping (spec-denied _) = refl , refl , refl
+spec-failure-wire-mapping spec-login-failed = refl , refl , refl
+spec-failure-wire-mapping spec-signup-failed = refl , refl , refl
 
 --------------------------------------------------------------------------------
 --                 TWEET READ AND TIMELINE VALIDATION                        --
@@ -2478,280 +2547,6 @@ data TimelineSelection : Set where
   selection-public : TimelineSelection
   selection-authenticated-global : TimelineSelection
   selection-personal : TimelineSelection
-
--- Structural wire model mirroring read_validation::decode_read_request,
--- read_validation::TimelineSelection::from_read_shape, and the structural
--- branch of read_validation::validate_timeline. Concrete ASCII decimal
--- parsing and route/method string comparison are abstracted to WireValue and
--- ReadEndpoint; the Rust structural tests cover those parser inputs, while
--- the proofs below cover the canonical shape decisions the decoder makes from
--- their results.
-
-data ReadEndpoint : Set where
-  endpoint-get-tweet : ReadEndpoint
-  endpoint-global-timeline : ReadEndpoint
-  endpoint-private-timeline : ReadEndpoint
-
-data WireValue : Set where
-  wire-parsed : Nat → WireValue
-  wire-invalid : WireValue
-
-data MalformedKind : Set where
-  unsupported-kind : MalformedKind
-  wrong-lines-kind : Nat → Nat → MalformedKind
-  invalid-token-kind : MalformedKind
-  invalid-tweet-kind : MalformedKind
-  invalid-limit-kind : MalformedKind
-  invalid-selection-kind : MalformedKind
-  contradictory-session-kind : MalformedKind
-
-data ReadRequestModel : Set where
-  tweet-model : Maybe Nat → Nat → ReadRequestModel
-  timeline-model : TimelineSelection → Maybe Nat → Nat → ReadRequestModel
-
-data ReadOutcome : Set where
-  read-ok : ReadRequestModel → ReadOutcome
-  read-bad : MalformedKind → ReadOutcome
-
-data FieldResult : Set where
-  field-ok : Nat → FieldResult
-  field-bad : MalformedKind → FieldResult
-
-decode-field : WireValue → MalformedKind → FieldResult
-decode-field (wire-parsed n) _ = field-ok n
-decode-field wire-invalid kind = field-bad kind
-
-decode-get-tweet : List WireValue → ReadOutcome
-decode-get-tweet [] = read-bad (wrong-lines-kind 1 0)
-decode-get-tweet (pid ∷ []) with decode-field pid invalid-tweet-kind
-... | field-ok n = read-ok (tweet-model nothing n)
-... | field-bad k = read-bad k
-decode-get-tweet (tok ∷ pid ∷ []) with decode-field tok invalid-token-kind
-... | field-bad k = read-bad k
-... | field-ok t with decode-field pid invalid-tweet-kind
-...   | field-ok n = read-ok (tweet-model (just t) n)
-...   | field-bad k = read-bad k
-decode-get-tweet (a ∷ b ∷ c ∷ rest) =
-  read-bad (wrong-lines-kind 2 (suc (suc (suc (length rest)))))
-
-decode-global-timeline : List WireValue → ReadOutcome
-decode-global-timeline [] = read-bad (wrong-lines-kind 1 0)
-decode-global-timeline (limit ∷ []) with decode-field limit invalid-limit-kind
-... | field-ok n = read-ok (timeline-model selection-public nothing n)
-... | field-bad k = read-bad k
-decode-global-timeline (tok ∷ limit ∷ [])
-  with decode-field tok invalid-token-kind
-... | field-bad k = read-bad k
-... | field-ok t with decode-field limit invalid-limit-kind
-...   | field-ok n =
-        read-ok (timeline-model selection-authenticated-global (just t) n)
-...   | field-bad k = read-bad k
-decode-global-timeline (a ∷ b ∷ c ∷ rest) =
-  read-bad (wrong-lines-kind 2 (suc (suc (suc (length rest)))))
-
-decode-private-timeline : List WireValue → ReadOutcome
-decode-private-timeline (tok ∷ limit ∷ [])
-  with decode-field tok invalid-token-kind
-... | field-bad k = read-bad k
-... | field-ok t with decode-field limit invalid-limit-kind
-...   | field-ok n = read-ok (timeline-model selection-personal (just t) n)
-...   | field-bad k = read-bad k
-decode-private-timeline lines = read-bad (wrong-lines-kind 2 (length lines))
-
-decode-read : Maybe ReadEndpoint → Bool → List WireValue → ReadOutcome
-decode-read _ false lines = read-bad unsupported-kind
-decode-read nothing true lines = read-bad unsupported-kind
-decode-read (just endpoint-get-tweet) true lines = decode-get-tweet lines
-decode-read (just endpoint-global-timeline) true lines =
-  decode-global-timeline lines
-decode-read (just endpoint-private-timeline) true lines =
-  decode-private-timeline lines
-
-selection-from-read-shape :
-  Maybe ReadEndpoint → Nat → Maybe TimelineSelection
-selection-from-read-shape (just endpoint-global-timeline) 1 =
-  just selection-public
-selection-from-read-shape (just endpoint-global-timeline) 2 =
-  just selection-authenticated-global
-selection-from-read-shape (just endpoint-private-timeline) 2 =
-  just selection-personal
-selection-from-read-shape _ _ = nothing
-
-data TimelineRequestModel : Set where
-  timeline-request : TimelineSelection → Maybe Nat → Nat → TimelineRequestModel
-
-data TimelineValidationOutcome : Set where
-  timeline-shape-ok : TimelineSelection → Maybe Nat → Nat → TimelineValidationOutcome
-  timeline-shape-bad : MalformedKind → TimelineValidationOutcome
-
-validate-timeline-shape : TimelineRequestModel → TimelineValidationOutcome
-validate-timeline-shape (timeline-request selection-public nothing limit) =
-  timeline-shape-ok selection-public nothing limit
-validate-timeline-shape (timeline-request selection-public (just _) limit) =
-  timeline-shape-bad contradictory-session-kind
-validate-timeline-shape
-    (timeline-request selection-authenticated-global (just sid) limit) =
-  timeline-shape-ok selection-authenticated-global (just sid) limit
-validate-timeline-shape
-    (timeline-request selection-authenticated-global nothing limit) =
-  timeline-shape-bad contradictory-session-kind
-validate-timeline-shape (timeline-request selection-personal (just sid) limit) =
-  timeline-shape-ok selection-personal (just sid) limit
-validate-timeline-shape (timeline-request selection-personal nothing limit) =
-  timeline-shape-bad contradictory-session-kind
-
--- Aligns with canonical_constructors_encode_valid_token_presence.
-canonical-constructors-encode-valid-token-presence :
-  validate-timeline-shape (timeline-request selection-public nothing 0)
-    ≡ timeline-shape-ok selection-public nothing 0
-  ×ₛ validate-timeline-shape
-       (timeline-request selection-authenticated-global (just 9) 12)
-    ≡ timeline-shape-ok selection-authenticated-global (just 9) 12
-  ×ₛ validate-timeline-shape
-       (timeline-request selection-personal (just 9) 34)
-    ≡ timeline-shape-ok selection-personal (just 9) 34
-canonical-constructors-encode-valid-token-presence = refl , refl , refl
-
--- Aligns with valid_request_shapes_decode_to_canonical_models.
-valid-request-shapes-decode-to-canonical-models :
-  decode-read (just endpoint-get-tweet) true (wire-parsed 7 ∷ [])
-    ≡ read-ok (tweet-model nothing 7)
-  ×ₛ decode-read (just endpoint-get-tweet) true
-       (wire-parsed 9 ∷ wire-parsed 7 ∷ [])
-    ≡ read-ok (tweet-model (just 9) 7)
-  ×ₛ decode-read (just endpoint-global-timeline) true (wire-parsed 0 ∷ [])
-    ≡ read-ok (timeline-model selection-public nothing 0)
-  ×ₛ decode-read (just endpoint-global-timeline) true
-       (wire-parsed 9 ∷ wire-parsed 0 ∷ [])
-    ≡ read-ok (timeline-model selection-authenticated-global (just 9) 0)
-  ×ₛ decode-read (just endpoint-private-timeline) true
-       (wire-parsed 9 ∷ wire-parsed 0 ∷ [])
-    ≡ read-ok (timeline-model selection-personal (just 9) 0)
-valid-request-shapes-decode-to-canonical-models =
-  refl , refl , refl , refl , refl
-
--- Aligns with leading_zeros_and_type_maxima_are_valid. Leading-zero strings
--- and type maxima parse to wire-parsed values; this decoder imposes no
--- additional length or bound checks.
-leading-zeros-and-type-maxima-are-valid :
-  (n : Nat) →
-  decode-read (just endpoint-get-tweet) true (wire-parsed n ∷ [])
-    ≡ read-ok (tweet-model nothing n)
-  ×ₛ decode-read (just endpoint-get-tweet) true
-       (wire-parsed n ∷ wire-parsed n ∷ [])
-    ≡ read-ok (tweet-model (just n) n)
-  ×ₛ decode-read (just endpoint-global-timeline) true (wire-parsed n ∷ [])
-    ≡ read-ok (timeline-model selection-public nothing n)
-  ×ₛ decode-read (just endpoint-private-timeline) true
-       (wire-parsed n ∷ wire-parsed n ∷ [])
-    ≡ read-ok (timeline-model selection-personal (just n) n)
-leading-zeros-and-type-maxima-are-valid n = refl , refl , refl , refl
-
--- Aligns with unsupported_method_or_route_is_malformed_never_expired_or_denied.
-unsupported-method-or-route-is-malformed :
-  (ep : Maybe ReadEndpoint) (lines : List WireValue) →
-  decode-read ep false lines ≡ read-bad unsupported-kind
-  ×ₛ decode-read nothing true lines ≡ read-bad unsupported-kind
-unsupported-method-or-route-is-malformed ep lines = refl , refl
-
--- Aligns with invalid_selection_shapes_are_malformed.
-invalid-selection-shapes-are-malformed :
-  selection-from-read-shape (just endpoint-get-tweet) 1 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-get-tweet) 2 ≡ nothing
-  ×ₛ selection-from-read-shape nothing 1 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-global-timeline) 0 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-global-timeline) 3 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-private-timeline) 0 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-private-timeline) 1 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-private-timeline) 3 ≡ nothing
-  ×ₛ selection-from-read-shape (just endpoint-global-timeline) 1
-       ≡ just selection-public
-  ×ₛ selection-from-read-shape (just endpoint-global-timeline) 2
-       ≡ just selection-authenticated-global
-  ×ₛ selection-from-read-shape (just endpoint-private-timeline) 2
-       ≡ just selection-personal
-invalid-selection-shapes-are-malformed =
-  refl , refl , refl , refl , refl , refl , refl , refl , refl , refl , refl
-
--- Aligns with wrong_line_counts_are_malformed.
-wrong-line-counts-are-malformed :
-  decode-get-tweet [] ≡ read-bad (wrong-lines-kind 1 0)
-  ×ₛ decode-get-tweet (wire-parsed 1 ∷ wire-parsed 2 ∷ wire-parsed 3 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 3)
-  ×ₛ decode-get-tweet
-       (wire-parsed 1 ∷ wire-parsed 2 ∷ wire-parsed 3 ∷ wire-parsed 4 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 4)
-  ×ₛ decode-global-timeline [] ≡ read-bad (wrong-lines-kind 1 0)
-  ×ₛ decode-global-timeline (wire-parsed 1 ∷ wire-parsed 2 ∷ wire-parsed 3 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 3)
-  ×ₛ decode-global-timeline
-       (wire-parsed 1 ∷ wire-parsed 2 ∷ wire-parsed 3 ∷ wire-parsed 4 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 4)
-  ×ₛ decode-private-timeline [] ≡ read-bad (wrong-lines-kind 2 0)
-  ×ₛ decode-private-timeline (wire-parsed 1 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 1)
-  ×ₛ decode-private-timeline (wire-parsed 1 ∷ wire-parsed 2 ∷ wire-parsed 3 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 3)
-  ×ₛ decode-private-timeline
-       (wire-parsed 1 ∷ wire-parsed 2 ∷ wire-parsed 3 ∷ wire-parsed 4 ∷ [])
-       ≡ read-bad (wrong-lines-kind 2 4)
-wrong-line-counts-are-malformed =
-  refl , refl , refl , refl , refl , refl , refl , refl , refl , refl
-
--- Aligns with invalid_numeric_fields_are_malformed.
-invalid-numeric-fields-are-malformed :
-  (bad : WireValue) → bad ≡ wire-invalid →
-  decode-read (just endpoint-get-tweet) true (bad ∷ [])
-    ≡ read-bad invalid-tweet-kind
-  ×ₛ decode-read (just endpoint-get-tweet) true (bad ∷ wire-parsed 7 ∷ [])
-    ≡ read-bad invalid-token-kind
-  ×ₛ decode-read (just endpoint-get-tweet) true (wire-parsed 7 ∷ bad ∷ [])
-    ≡ read-bad invalid-tweet-kind
-  ×ₛ decode-read (just endpoint-global-timeline) true (bad ∷ [])
-    ≡ read-bad invalid-limit-kind
-  ×ₛ decode-read (just endpoint-global-timeline) true
-       (bad ∷ wire-parsed 0 ∷ [])
-    ≡ read-bad invalid-token-kind
-  ×ₛ decode-read (just endpoint-global-timeline) true
-       (wire-parsed 7 ∷ bad ∷ [])
-    ≡ read-bad invalid-limit-kind
-  ×ₛ decode-read (just endpoint-private-timeline) true
-       (bad ∷ wire-parsed 0 ∷ [])
-    ≡ read-bad invalid-token-kind
-  ×ₛ decode-read (just endpoint-private-timeline) true
-       (wire-parsed 7 ∷ bad ∷ [])
-    ≡ read-bad invalid-limit-kind
-invalid-numeric-fields-are-malformed wire-invalid refl =
-  refl , refl , refl , refl , refl , refl , refl , refl
-invalid-numeric-fields-are-malformed (wire-parsed _) ()
-
--- Aligns with empty_token_line_is_malformed_not_anonymous. The empty token
--- line parses as wire-invalid; an omitted token line is a one-line body.
-empty-token-line-is-malformed-not-anonymous :
-  decode-read (just endpoint-get-tweet) true
-    (wire-invalid ∷ wire-parsed 7 ∷ [])
-    ≡ read-bad invalid-token-kind
-  ×ₛ decode-read (just endpoint-global-timeline) true
-       (wire-invalid ∷ wire-parsed 0 ∷ [])
-    ≡ read-bad invalid-token-kind
-  ×ₛ decode-read (just endpoint-private-timeline) true
-       (wire-invalid ∷ wire-parsed 0 ∷ [])
-    ≡ read-bad invalid-token-kind
-  ×ₛ decode-read (just endpoint-get-tweet) true (wire-parsed 7 ∷ [])
-    ≡ read-ok (tweet-model nothing 7)
-empty-token-line-is-malformed-not-anonymous = refl , refl , refl , refl
-
--- Aligns with contradictory_timeline_selection_and_token_are_malformed.
-contradictory-timeline-selection-and-token-are-malformed :
-  validate-timeline-shape (timeline-request selection-public (just 1) 0)
-    ≡ timeline-shape-bad contradictory-session-kind
-  ×ₛ validate-timeline-shape
-       (timeline-request selection-authenticated-global nothing 10)
-    ≡ timeline-shape-bad contradictory-session-kind
-  ×ₛ validate-timeline-shape
-       (timeline-request selection-personal nothing 10)
-    ≡ timeline-shape-bad contradictory-session-kind
-contradictory-timeline-selection-and-token-are-malformed = refl , refl , refl
 
 data ReadDecision (A : Set) : Set where
   read-accepted : A → ReadDecision A
@@ -3251,70 +3046,109 @@ timeline-validation-session-gating w sid limit =
          , personal-timeline-validation-just w sid limit r eqm)
   , refl
 
-data TimelineError : Set where
-  timeline-expired-error : TimelineError
+--------------------------------------------------------------------------------
+--                    VALIDATION PRESERVES THE WORLD SNAPSHOT                 --
+--------------------------------------------------------------------------------
 
-timeline-error-to-validation : TimelineError → DecisionFailure
-timeline-error-to-validation timeline-expired-error = expired-failure
+record ValidationCheck (Outcome : Set) : Set₁ where
+  constructor validation-check
+  field
+    validation-before : World
+    validation-after  : World
+    validation-result : Outcome
 
--- Aligns with timeline_expired_error_maps_to_validation_expired.
-timeline-expired-error-maps-to-validation-expired :
-  timeline-error-to-validation timeline-expired-error ≡ expired-failure
-timeline-expired-error-maps-to-validation-expired = refl
+validation-preserves-world : ∀ {Outcome : Set} → ValidationCheck Outcome → Set₁
+validation-preserves-world check =
+  ValidationCheck.validation-before check ≡
+  ValidationCheck.validation-after check
 
-malformed-wire-not-session-expired :
-  malformed-wire ≡ session-expired-wire → ⊥
-malformed-wire-not-session-expired ()
+post-validation-check :
+  World → SessionId → String → ValidationCheck (Decision (String ×ₛ String))
+post-validation-check w sid txt =
+  validation-check w w (post-decision w sid txt)
 
-malformed-wire-not-access-denied :
-  malformed-wire ≡ access-denied-wire → ⊥
-malformed-wire-not-access-denied ()
+reply-validation-check :
+  World → SessionId → String → PostId →
+  ValidationCheck (Decision (String ×ₛ String ×ₛ PostId))
+reply-validation-check w sid txt ppid =
+  validation-check w w (reply-decision w sid txt ppid)
 
-session-expired-wire-not-access-denied :
-  session-expired-wire ≡ access-denied-wire → ⊥
-session-expired-wire-not-access-denied ()
+delete-validation-check :
+  World → SessionId → PostId → ValidationCheck (Decision PostId)
+delete-validation-check w sid pid =
+  validation-check w w (delete-decision w sid pid)
 
-malformed-kind-to-failure : MalformedKind → DecisionFailure
-malformed-kind-to-failure _ = malformed-failure
+like-validation-check :
+  World → SessionId → PostId → ValidationCheck (Decision (String ×ₛ PostId))
+like-validation-check w sid pid =
+  validation-check w w (like-decision w sid pid)
 
--- Aligns with read_errors_map_to_shared_wire_classes and
--- prop_read_validation_error_mapping for every structural malformed kind,
--- including InvalidSelection.
-structural-malformed-wire-mapping :
-  (k : MalformedKind) →
-  wire-failure (malformed-kind-to-failure k) ≡ malformed-wire
-  ×ₛ (wire-failure (malformed-kind-to-failure k)
-        ≡ session-expired-wire → ⊥)
-  ×ₛ (wire-failure (malformed-kind-to-failure k)
-        ≡ access-denied-wire → ⊥)
-structural-malformed-wire-mapping k =
-  refl
-  , (λ ne → malformed-wire-not-session-expired ne)
-  , (λ ne → malformed-wire-not-access-denied ne)
+unlike-validation-check :
+  World → SessionId → PostId → ValidationCheck (Decision (String ×ₛ PostId))
+unlike-validation-check w sid pid =
+  validation-check w w (unlike-decision w sid pid)
 
--- Aligns with prop_read_validation_error_mapping and
--- read_errors_map_to_shared_wire_classes.
-read-validation-wire-mapping :
-  ((r : DenialReason) →
-    wire-failure (denied-failure r) ≡ access-denied-wire
-    ×ₛ (wire-failure (denied-failure r) ≡ malformed-wire → ⊥)
-    ×ₛ (wire-failure (denied-failure r) ≡ session-expired-wire → ⊥))
-  ×ₛ
-  (wire-failure malformed-failure ≡ malformed-wire
-    ×ₛ (wire-failure malformed-failure ≡ session-expired-wire → ⊥)
-    ×ₛ (wire-failure malformed-failure ≡ access-denied-wire → ⊥))
-  ×ₛ
-  (wire-failure expired-failure ≡ session-expired-wire
-    ×ₛ (wire-failure expired-failure ≡ malformed-wire → ⊥)
-    ×ₛ (wire-failure expired-failure ≡ access-denied-wire → ⊥))
-read-validation-wire-mapping =
-  (λ r →
-    proj₁ (denial-reasons-wire-collapse r)
-    , (λ ne → malformed-wire-not-access-denied (sym ne))
-    , (λ ne → session-expired-wire-not-access-denied (sym ne)))
-  , (refl
-     , (λ ne → malformed-wire-not-session-expired ne)
-     , (λ ne → malformed-wire-not-access-denied ne))
-  , (refl
-     , (λ ne → malformed-wire-not-session-expired (sym ne))
-     , (λ ne → session-expired-wire-not-access-denied ne))
+follow-validation-check :
+  World → SessionId → String → ValidationCheck (Decision (String ×ₛ String))
+follow-validation-check w sid followee =
+  validation-check w w (follow-decision w sid followee)
+
+unfollow-validation-check :
+  World → SessionId → String → ValidationCheck (Decision (String ×ₛ String))
+unfollow-validation-check w sid followee =
+  validation-check w w (unfollow-decision w sid followee)
+
+anonymous-read-validation-check :
+  World → PostId → ValidationCheck (ReadDecision (PostId ×ₛ Maybe String))
+anonymous-read-validation-check w pid =
+  validation-check w w (read-tweet-anonymous-decision w pid)
+
+authenticated-read-validation-check :
+  World → SessionId → PostId →
+  ValidationCheck (ReadDecision (PostId ×ₛ Maybe String))
+authenticated-read-validation-check w sid pid =
+  validation-check w w (read-tweet-authenticated-decision w sid pid)
+
+public-timeline-validation-check :
+  World → Nat →
+  ValidationCheck (Decision (TimelineSelection ×ₛ Maybe SessionId ×ₛ Nat))
+public-timeline-validation-check w limit =
+  validation-check w w (public-timeline-validation w limit)
+
+authenticated-global-timeline-validation-check :
+  World → SessionId → Nat →
+  ValidationCheck (Decision (TimelineSelection ×ₛ Maybe SessionId ×ₛ Nat))
+authenticated-global-timeline-validation-check w sid limit =
+  validation-check w w (authenticated-global-validation w sid limit)
+
+personal-timeline-validation-check :
+  World → SessionId → Nat →
+  ValidationCheck (Decision (TimelineSelection ×ₛ Maybe SessionId ×ₛ Nat))
+personal-timeline-validation-check w sid limit =
+  validation-check w w (personal-timeline-validation w sid limit)
+
+-- Aligns with prop_validation_leaves_world_unchanged. Every semantic
+-- validator consumes a world snapshot and returns only a Decision; the
+-- snapshot it hands forward is the same world it read, for accepted,
+-- expired, and denied outcomes alike. Mutation happens only in a separate
+-- spec Step at dispatch. Structural login/signup/logout have no semantic
+-- validator and perform no world lookup.
+validation-leaves-world-unchanged :
+  (w : World) (sid : SessionId) (pid : PostId) (txt : String)
+  (followee : String) (limit : Nat) →
+  validation-preserves-world (post-validation-check w sid txt)
+  ×ₛ validation-preserves-world (reply-validation-check w sid txt pid)
+  ×ₛ validation-preserves-world (delete-validation-check w sid pid)
+  ×ₛ validation-preserves-world (like-validation-check w sid pid)
+  ×ₛ validation-preserves-world (unlike-validation-check w sid pid)
+  ×ₛ validation-preserves-world (follow-validation-check w sid followee)
+  ×ₛ validation-preserves-world (unfollow-validation-check w sid followee)
+  ×ₛ validation-preserves-world (anonymous-read-validation-check w pid)
+  ×ₛ validation-preserves-world (authenticated-read-validation-check w sid pid)
+  ×ₛ validation-preserves-world (public-timeline-validation-check w limit)
+  ×ₛ validation-preserves-world
+       (authenticated-global-timeline-validation-check w sid limit)
+  ×ₛ validation-preserves-world
+       (personal-timeline-validation-check w sid limit)
+validation-leaves-world-unchanged w sid pid txt followee limit =
+  refl , refl , refl , refl , refl , refl , refl , refl , refl , refl , refl , refl

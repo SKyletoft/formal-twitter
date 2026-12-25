@@ -3,9 +3,10 @@
 //! This module is the canonical contract for choosing and reading a timeline.
 //! It is derived from `spec/Interface.agda` and `spec/Twitter.agda` and fixes
 //! the request fields, parameters, validation invariants, and selection
-//! semantics. Transport parsing, HTTP error-body policy, dispatch wiring,
-//! availability, and frontend state are separate layers defined by follow-on
-//! tasks; this contract is what those layers must preserve.
+//! semantics. Transport parsing and the complete HTTP error-response contract
+//! are owned by `crate::request_validation`; dispatch wiring, availability,
+//! and frontend state are separate layers; this contract is what those layers
+//! must preserve.
 //!
 //! The existing entry points implementing the contract are
 //! [`read_public_timeline`], [`read_authenticated_global_timeline`],
@@ -72,8 +73,8 @@
 //! route/action shape, and contradictory session presence. These structural
 //! errors are distinct from a well-formed request whose session happens to
 //! be expired, revoked, unknown, or active without an account: that is a
-//! valid request and produces the `expired` result below. Exact HTTP error
-//! bodies are defined by the validation/error-response task.
+//! valid request and produces the `expired` result below. Exact HTTP statuses
+//! and bodies are defined centrally by `crate::request_validation`.
 //!
 //! # Selection semantics
 //!
@@ -92,14 +93,14 @@
 //!   `None`.
 //! - **`AuthenticatedGlobal`** (`spec/Twitter.agda:566-574`): require a valid
 //!   session first via `can_have_valid_session`. Apply `can-read-post` for
-//!   that session via [`filter_readable`], then `take n`. It is not restricted
+//!   that session via [`filter_readable_as`], then `take n`. It is not restricted
 //!   to followed authors. Implemented by
 //!   [`read_authenticated_global_timeline`] / [`select_authenticated_global`],
 //!   and by [`read_global_timeline`] / [`select_global`] when the optional
 //!   session is `Some(sid)`.
 //! - **`Personal`** (`spec/Twitter.agda:555-564`): require a valid session
 //!   first via `can_have_valid_session`. Apply `can-read-post` for that
-//!   session via [`filter_readable`], then `follows-post-author` using the
+//!   session via [`filter_readable_as`], then `follows-post-author` using the
 //!   username from the validated session via [`filter_followed_authors`],
 //!   then `take n`. Self is not implicitly followed. Implemented by
 //!   [`read_personal_timeline`] / [`select_personal`]; it is reachable only
@@ -170,7 +171,7 @@ use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_ses
 use crate::tweet_summary::TweetId;
 use crate::visibility::{
 	PostStatus, PostView, TimelineReadWorld, Visibility, filter_followed_authors, filter_public,
-	filter_readable, take_first,
+	filter_readable_as, take_first,
 };
 
 /// Authorization-relevant post fields loaded in a batch.
@@ -461,7 +462,7 @@ pub fn select_public(snapshot: &TimelineSnapshot, limit: usize) -> TimelineResul
 /// Selects `AuthenticatedGlobal` (`read-global-timeline (just sid) n`) IDs.
 ///
 /// Validates `sid` first, returning [`TimelineError::Expired`] when invalid,
-/// then applies `spec/Twitter.agda:566-574`: [`filter_readable`]
+/// then applies `spec/Twitter.agda:566-574`: [`filter_readable_as`]
 /// (`can-read-post`) followed by [`take_first`] (`take n`). The result is not
 /// restricted to followed authors.
 pub fn select_authenticated_global(
@@ -469,21 +470,21 @@ pub fn select_authenticated_global(
 	sid: SessionId,
 	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	if can_have_valid_session(snapshot, sid).is_none() {
+	let Some(valid) = can_have_valid_session(snapshot, sid) else {
 		return Err(TimelineError::Expired);
-	}
+	};
 	if limit == 0 || snapshot.newest_first.is_empty() {
 		return Ok(Vec::new());
 	}
 	let indexed = IndexedSnapshot::new(snapshot);
-	let readable = filter_readable(&indexed, sid, &snapshot.newest_first);
+	let readable = filter_readable_as(&indexed, &valid.username, &snapshot.newest_first);
 	Ok(take_first(&readable, limit))
 }
 
 /// Selects `Personal` (`read-personal-timeline sid n`) IDs from `snapshot`.
 ///
 /// Validates `sid` first, returning [`TimelineError::Expired`] when invalid,
-/// then applies `spec/Twitter.agda:555-564`: [`filter_readable`]
+/// then applies `spec/Twitter.agda:555-564`: [`filter_readable_as`]
 /// (`can-read-post`), [`filter_followed_authors`] using the validated
 /// session username (`follows-post-author`), then [`take_first`] (`take n`).
 /// Self is not implicitly followed.
@@ -499,7 +500,7 @@ pub fn select_personal(
 		return Ok(Vec::new());
 	}
 	let indexed = IndexedSnapshot::new(snapshot);
-	let readable = filter_readable(&indexed, sid, &snapshot.newest_first);
+	let readable = filter_readable_as(&indexed, &valid.username, &snapshot.newest_first);
 	let followed = filter_followed_authors(&indexed, &valid.username, &readable);
 	Ok(take_first(&followed, limit))
 }

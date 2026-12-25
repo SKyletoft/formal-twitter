@@ -6,8 +6,9 @@
 //! `post_validation.rs`: request shapes, structural rules, semantic
 //! precedence, and error outcomes are fixed here for the HTTP parser and
 //! dispatch layers to preserve. Request parsing, Rocket handlers,
-//! persistence/mutation, timeline responses, and the final consolidated
-//! malformed-request body policy are separate follow-on layers.
+//! persistence/mutation, and timeline responses are separate layers; the
+//! shared malformed-request body policy is defined centrally in
+//! `crate::request_validation`.
 //!
 //! # Spec-derived request mapping
 //!
@@ -21,10 +22,11 @@
 //! # Endpoint-specific structural rules
 //!
 //! These rules belong to the structural layer that runs before any world or
-//! session inspection. Their exact malformed-request wire response is owned
-//! by the common malformed-request and consolidation tasks; it must never use
-//! HTTP `401` (`session_expired`) or `403` (`access_denied`), because the
-//! frontend treats `401` specially as session expiry.
+//! session inspection. The shared contract in `crate::request_validation`
+//! defines their wire response: every malformed cause maps to the one
+//! `400 {"error": "malformed_request"}` response and never to HTTP `401`
+//! (`session_expired`) or `403` (`access_denied`), because the frontend treats
+//! `401` specially as session expiry.
 //!
 //! - The exact method and route must match:
 //!   - `POST /api/like-tweet`
@@ -50,12 +52,12 @@
 //! session validation using [`crate::session::can_have_valid_session`]
 //! (`ValidSession`, `Twitter.agda:145-154`). `Unused` (including unknown IDs),
 //! `Revoked`, and `Active` sessions without an account all yield
-//! [`ValidationError::Expired`], matching `failed-access`
+//! [`SemanticError::Expired`], matching `failed-access`
 //! (`Twitter.agda:462-466`). `Expired` always dominates `Denied`.
 //!
 //! ## Like and unlike
 //!
-//! After session validation, both require [`crate::visibility::can_read_post`]
+//! After session validation, both require [`crate::visibility::can_read_post_as`]
 //! (`CanReadPost`, `Twitter.agda:166-185`, `:283-338`):
 //!
 //! - `like-post` (`Twitter.agda:585-611`) requires `ValidSession` and
@@ -68,8 +70,8 @@
 //! Deny when the target post is missing, deleted, or `followers-only` and the
 //! validated user does not follow the author. There is no implicit self-follow
 //! exception, matching `can_read_post`. All unreadable-target causes collapse
-//! to [`DenialReason::TargetUnreadable`] on the wire: the response makes no
-//! reason distinction.
+//! to [`DenialReason::TargetUnreadable`]: the shared response contract makes
+//! no reason distinction.
 //!
 //! Validation must not inspect `Post.likes`. `like-post` only requires
 //! membership after the transition and `unlike-post` only requires
@@ -103,23 +105,23 @@
 //!
 //! # Domain errors and wire outcome mapping
 //!
-//! [`DenialReason`] values exist only for diagnostics and collapse through
-//! [`ValidationError::wire_error`] to [`WireError::AccessDenied`].
+//! [`DenialReason`] values exist only for diagnostics and collapse in
+//! `crate::request_validation` to the one `access_denied` response.
 //!
 //! | Validation outcome | Spec `Result` | `Response` (`Interface.agda:203-309`) | HTTP |
 //! |---|---|---|---|
 //! | Accepted | `success` | `ok` | 200 empty body |
 //! | `Expired` | `expired` | `outdated-login-token` | 401 `{"error": "session_expired"}` |
 //! | `Denied` (like/unlike only) | `denied` | `permission-error` | 403 `{"error": "access_denied"}` |
-//! | `Malformed` | not in spec | pending common malformed contract | not 401/403 |
+//! | `Malformed` | not in spec | `crate::request_validation`: 400 `{"error": "malformed_request"}` | not 401/403 |
 //!
 //! Unlike post/reply, an accepted interaction produces `Result success`, not
 //! `created-post`, so the response has no created-post ID and an empty body.
 
-use crate::post_validation::{DenialReason, ValidationError};
+use crate::request_validation::{DenialReason, SemanticError};
 use crate::session::{SessionId, SessionLookup, can_have_valid_session};
 use crate::tweet_summary::TweetId;
-use crate::visibility::{TimelineReadWorld, can_read_post};
+use crate::visibility::{TimelineReadWorld, can_read_post_as};
 
 /// A structurally valid like request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,13 +183,13 @@ pub struct AcceptedUnfollow {
 pub fn validate_like<W: TimelineReadWorld>(
 	world: &W,
 	request: &LikeTweet,
-) -> Result<AcceptedLike, ValidationError> {
+) -> Result<AcceptedLike, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
-	if !can_read_post(world, request.token, request.tweet_id) {
-		return Err(ValidationError::Denied(DenialReason::TargetUnreadable));
+	if !can_read_post_as(world, &session.username, request.tweet_id) {
+		return Err(SemanticError::Denied(DenialReason::TargetUnreadable));
 	}
 
 	Ok(AcceptedLike {
@@ -200,13 +202,13 @@ pub fn validate_like<W: TimelineReadWorld>(
 pub fn validate_unlike<W: TimelineReadWorld>(
 	world: &W,
 	request: &UnlikeTweet,
-) -> Result<AcceptedUnlike, ValidationError> {
+) -> Result<AcceptedUnlike, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
-	if !can_read_post(world, request.token, request.tweet_id) {
-		return Err(ValidationError::Denied(DenialReason::TargetUnreadable));
+	if !can_read_post_as(world, &session.username, request.tweet_id) {
+		return Err(SemanticError::Denied(DenialReason::TargetUnreadable));
 	}
 
 	Ok(AcceptedUnlike {
@@ -219,9 +221,9 @@ pub fn validate_unlike<W: TimelineReadWorld>(
 pub fn validate_follow<W: SessionLookup>(
 	world: &W,
 	request: &FollowUser,
-) -> Result<AcceptedFollow, ValidationError> {
+) -> Result<AcceptedFollow, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
 	Ok(AcceptedFollow {
@@ -234,9 +236,9 @@ pub fn validate_follow<W: SessionLookup>(
 pub fn validate_unfollow<W: SessionLookup>(
 	world: &W,
 	request: &UnfollowUser,
-) -> Result<AcceptedUnfollow, ValidationError> {
+) -> Result<AcceptedUnfollow, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
 	Ok(AcceptedUnfollow {
@@ -255,7 +257,7 @@ mod tests {
 		UnfollowUser, UnlikeTweet, validate_follow, validate_like, validate_unfollow,
 		validate_unlike,
 	};
-	use crate::post_validation::{DenialReason, MalformedRequest, ValidationError, WireError};
+	use crate::request_validation::{DenialReason, SemanticError};
 	use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 	use crate::tweet_summary::TweetId;
 	use crate::visibility::{PostStatus, PostView, TimelineReadWorld, Visibility};
@@ -606,11 +608,11 @@ mod tests {
 		for world in [missing, deleted_public, deleted_private, private_unfollowed] {
 			assert_eq!(
 				validate_like(&world, &like_request(1, 1)),
-				Err(ValidationError::Denied(DenialReason::TargetUnreadable))
+				Err(SemanticError::Denied(DenialReason::TargetUnreadable))
 			);
 			assert_eq!(
 				validate_unlike(&world, &unlike_request(1, 1)),
-				Err(ValidationError::Denied(DenialReason::TargetUnreadable))
+				Err(SemanticError::Denied(DenialReason::TargetUnreadable))
 			);
 		}
 	}
@@ -626,11 +628,11 @@ mod tests {
 
 		assert_eq!(
 			validate_like(&private_self, &like_request(1, 1)),
-			Err(ValidationError::Denied(DenialReason::TargetUnreadable))
+			Err(SemanticError::Denied(DenialReason::TargetUnreadable))
 		);
 		assert_eq!(
 			validate_unlike(&private_self, &unlike_request(1, 1)),
-			Err(ValidationError::Denied(DenialReason::TargetUnreadable))
+			Err(SemanticError::Denied(DenialReason::TargetUnreadable))
 		);
 	}
 
@@ -640,11 +642,11 @@ mod tests {
 			world.posts = vec![post(1, "bob", Visibility::Everyone, PostStatus::Live)];
 			assert_eq!(
 				validate_like(&world, &like_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_unlike(&world, &unlike_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -657,19 +659,19 @@ mod tests {
 
 			assert_eq!(
 				validate_like(&world, &like_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_unlike(&world, &unlike_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_like(&world, &like_request(1, 99)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_unlike(&world, &unlike_request(1, 99)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -711,11 +713,11 @@ mod tests {
 		for world in invalid_session_worlds() {
 			assert_eq!(
 				validate_follow(&world, &follow_request(1, "bob")),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_unfollow(&world, &unfollow_request(1, "bob")),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -731,37 +733,10 @@ mod tests {
 		for world in invalid_session_worlds() {
 			let follow = validate_follow(&world, &follow_request(1, "bob"));
 			let unfollow = validate_unfollow(&world, &unfollow_request(1, "bob"));
-			assert!(matches!(follow, Err(ValidationError::Expired)));
-			assert!(matches!(unfollow, Err(ValidationError::Expired)));
-			assert!(!matches!(follow, Err(ValidationError::Denied(_))));
-			assert!(!matches!(unfollow, Err(ValidationError::Denied(_))));
-		}
-	}
-
-	#[test]
-	fn interaction_errors_map_to_the_shared_wire_classes() {
-		assert_eq!(
-			ValidationError::Expired.wire_error(),
-			WireError::SessionExpired
-		);
-		assert_eq!(
-			ValidationError::Denied(DenialReason::TargetUnreadable).wire_error(),
-			WireError::AccessDenied
-		);
-
-		for malformed in [
-			MalformedRequest::UnsupportedMethodOrRoute,
-			MalformedRequest::WrongLineCount {
-				expected: 2,
-				actual: 1,
-			},
-			MalformedRequest::InvalidToken,
-			MalformedRequest::InvalidTweetId,
-		] {
-			let error = ValidationError::Malformed(malformed);
-			assert_eq!(error.wire_error(), WireError::Malformed);
-			assert_ne!(error.wire_error(), WireError::SessionExpired);
-			assert_ne!(error.wire_error(), WireError::AccessDenied);
+			assert!(matches!(follow, Err(SemanticError::Expired)));
+			assert!(matches!(unfollow, Err(SemanticError::Expired)));
+			assert!(!matches!(follow, Err(SemanticError::Denied(_))));
+			assert!(!matches!(unfollow, Err(SemanticError::Denied(_))));
 		}
 	}
 
@@ -784,9 +759,9 @@ mod tests {
 						accepted.username == user && accepted.tweet_id == tweet_id
 					})
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(_)) => valid.is_some() && !readable,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(_)) => valid.is_some() && !readable,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -809,9 +784,9 @@ mod tests {
 						accepted.username == user && accepted.tweet_id == tweet_id
 					})
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(_)) => valid.is_some() && !readable,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(_)) => valid.is_some() && !readable,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -830,9 +805,9 @@ mod tests {
 			Ok(accepted) => {
 				valid.is_some_and(|user| accepted.follower == user && accepted.followee == followee)
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(_)) => false,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -851,9 +826,9 @@ mod tests {
 			Ok(accepted) => {
 				valid.is_some_and(|user| accepted.follower == user && accepted.followee == followee)
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(_)) => false,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -875,7 +850,7 @@ mod tests {
 					tweet_id,
 				}
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		) && matches!(
 			validate_unlike(
 				&world,
@@ -884,7 +859,7 @@ mod tests {
 					tweet_id,
 				}
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		) && matches!(
 			validate_follow(
 				&world,
@@ -893,7 +868,7 @@ mod tests {
 					followee: followee.clone(),
 				}
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		) && matches!(
 			validate_unfollow(
 				&world,
@@ -902,7 +877,7 @@ mod tests {
 					followee
 				},
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		)
 	}
 }

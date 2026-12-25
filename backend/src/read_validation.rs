@@ -4,9 +4,9 @@
 //! endpoints. It is derived from `spec/Interface.agda` and `spec/Twitter.agda`
 //! and fixes request shapes, structural rules, semantic precedence, and error
 //! outcomes that the HTTP parser and dispatch layers must preserve. Request
-//! parsing, Rocket handlers, persistence, and the final consolidated
-//! malformed-request body policy are separate layers defined by follow-on
-//! tasks.
+//! parsing, Rocket handlers, and persistence are separate layers; the shared
+//! malformed-request body policy is defined centrally in
+//! `crate::request_validation`.
 //!
 //! # Spec-derived request mapping
 //!
@@ -20,43 +20,21 @@
 //!
 //! # Structural rules
 //!
-//! This layer runs before any world or session lookup, never mutates state,
-//! and never maps to HTTP `401` (`session_expired`) or `403`
-//! (`access_denied`), because the frontend treats `401` specially as session
-//! expiry. The exact malformed-request wire response is owned by the common
-//! malformed-request and consolidation tasks.
+//! Structural decoding is owned by the shared `crate::request_validation`
+//! contract: `POST` and one of `/api/get-tweet`, `/api/global-timeline`, or
+//! `/api/private-timeline`; 1 or 2 lines for tweet reads and global timelines,
+//! exactly 2 lines for private timelines; ASCII decimal tokens and tweet IDs
+//! fitting `u64` and limits fitting `usize`. These endpoints have no
+//! arbitrary UTF-8 text field. Empty token lines are malformed, never
+//! anonymous. Contradictory typed timeline requests are rejected by the shared
+//! structural shape check before semantic validation. Every structural cause
+//! maps to the one shared `400 {"error": "malformed_request"}` response, never
+//! to `401` or `403`.
 //!
-//! - `POST` and the exact route must match one of:
-//!   - `/api/get-tweet`
-//!   - `/api/global-timeline`
-//!   - `/api/private-timeline`
-//! - Exact body line counts are required. Extra or missing lines are
-//!   malformed:
-//!   - `get-tweet`: 1 line (`tweet_id`) or 2 lines (`token`, `tweet_id`)
-//!   - `global-timeline`: 1 line (`n`) or 2 lines (`token`, `n`)
-//!   - `private-timeline`: exactly 2 lines (`token`, `n`)
-//!     For the variable-width endpoints, a missing body reports
-//!     `WrongLineCount { expected: 1, actual: 0 }`; more than 2 lines reports
-//!     `WrongLineCount { expected: 2, actual }`. For `private-timeline`, every
-//!     non-2 count reports `expected: 2`.
-//! - Token and tweet IDs are ASCII decimal digits fitting `u64`; limits are
-//!   ASCII decimal digits fitting `usize`. Empty, signed, whitespace-padded,
-//!   non-decimal, or overflowing values are malformed. Leading zeros are
-//!   accepted because the value still fits. There are no length caps,
-//!   trimming, normalization, or extra fields.
-//! - An empty token line is malformed (`InvalidToken`), not anonymous.
-//!   Anonymous access is encoded by omitting the token line.
-//! - Contradictory request models are malformed
-//!   (`ContradictorySession`): `Public` carrying a token,
-//!   `AuthenticatedGlobal` or `Personal` lacking a token, or any other
-//!   selection/token disagreement. A selection shape that does not correspond
-//!   to a canonical timeline route/line-count pair is
-//!   `InvalidSelection` ([`TimelineSelection::from_read_shape`]). Method
-//!   mismatches and unknown routes are `UnsupportedMethodOrRoute`; the three
-//!   canonical selections are exactly the route/line-count shapes listed
-//!   above.
-//! - A well-formed request whose session is unknown, `Unused`, `Revoked`, or
-//!   `Active` without an account is semantic `Expired`, not malformed.
+//! This semantic layer runs only after structural acceptance, performs no
+//! mutation, and never sees a malformed request. A well-formed request whose
+//! session is unknown, `Unused`, `Revoked`, or `Active` without an account is
+//! semantic `Expired`, not malformed.
 //!
 //! # Semantic validation and precedence
 //!
@@ -75,7 +53,7 @@
 //! account yield `Expired` (`failed-access`). After that, the read requires
 //! [`crate::visibility::can_read_post`] (`Twitter.agda:166-185`): a missing,
 //! deleted, or unfollowed followers-only post yields
-//! [`ValidationError::Denied`] with [`DenialReason::TargetUnreadable`],
+//! [`SemanticError::Denied`] with [`DenialReason::TargetUnreadable`],
 //! matching `cant-read-post-public`, `cant-read-post-private`, and
 //! `cant-read-post-private-deleted` (`Twitter.agda:516-536`). A readable
 //! post yields acceptance matching `read-post-logged-in`
@@ -112,28 +90,18 @@
 //! | Accepted timeline | `returned-timeline` | `timeline` | 200 with `Cache-Control: no-store` |
 //! | `Expired` | `expired` | `outdated-login-token` | 401 `{"error": "session_expired"}` |
 //! | `Denied` | `denied` | `permission-error` | 403 `{"error": "access_denied"}` |
-//! | `Malformed` | not in spec | pending common malformed contract | not 401/403 |
+//! | `Malformed` | not in spec | `crate::request_validation`: 400 `{"error": "malformed_request"}` | not 401/403 |
 //!
-//! Denial reasons stay internal and collapse through
-//! [`ValidationError::wire_error`] to [`WireError::AccessDenied`].
-//! [`crate::timeline::TimelineError::Expired`] maps to
-//! [`ValidationError::Expired`], so timeline selection and this validation
-//! layer cannot diverge.
+//! Denial reasons stay internal and collapse in `crate::request_validation`
+//! to the one `access_denied` response. [`crate::timeline::TimelineError::Expired`]
+//! maps to [`SemanticError::Expired`], so timeline selection and this
+//! validation layer cannot diverge.
 
-use crate::post_validation::{MalformedRequest, ValidationError};
+use crate::request_validation::{DenialReason, SemanticError};
 use crate::session::{SessionId, SessionLookup, can_have_valid_session};
 use crate::timeline::TimelineError;
 use crate::tweet_summary::TweetId;
 use crate::visibility::{TimelineReadWorld, can_read_post_as, is_post_public};
-
-/// Exact method for all three read endpoints.
-pub const READ_METHOD: &str = "POST";
-/// Exact route for tweet reads.
-pub const GET_TWEET_ROUTE: &str = "/api/get-tweet";
-/// Exact route for global timeline reads (public or authenticated).
-pub const GLOBAL_TIMELINE_ROUTE: &str = "/api/global-timeline";
-/// Exact route for personal/private timeline reads.
-pub const PRIVATE_TIMELINE_ROUTE: &str = "/api/private-timeline";
 
 /// A structurally valid tweet-read request.
 ///
@@ -161,30 +129,16 @@ pub enum TimelineSelection {
 	Personal,
 }
 
-impl TimelineSelection {
-	/// Derives the canonical timeline selection from a timeline route and body
-	/// line count.
-	///
-	/// Returns [`MalformedRequest::InvalidSelection`] when `route` is not a
-	/// timeline route or `line_count` matches no canonical selection shape.
-	pub fn from_read_shape(route: &str, line_count: usize) -> Result<Self, MalformedRequest> {
-		match (route, line_count) {
-			(GLOBAL_TIMELINE_ROUTE, 1) => Ok(Self::Public),
-			(GLOBAL_TIMELINE_ROUTE, 2) => Ok(Self::AuthenticatedGlobal),
-			(PRIVATE_TIMELINE_ROUTE, 2) => Ok(Self::Personal),
-			_ => Err(MalformedRequest::InvalidSelection),
-		}
-	}
-}
-
 /// A structurally valid timeline request.
 ///
 /// The canonical constructors produce the valid token-presence combinations:
 /// `Public` has no token, while `AuthenticatedGlobal` and `Personal` always
 /// have a token. Fields remain public for deserialization, so a contradictory
-/// combination can still be constructed directly; [`validate_timeline`]
-/// rejects it as
-/// [`crate::post_validation::MalformedRequest::ContradictorySession`].
+/// combination can still be constructed directly; the shared structural
+/// shape check in `crate::request_validation` rejects it as
+/// `MalformedRequest::ContradictorySession` before semantic validation.
+/// Callers that do not go through the shared pipeline must run
+/// `validate_request_shape` before semantic validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineRequest {
 	pub selection: TimelineSelection,
@@ -221,13 +175,6 @@ impl TimelineRequest {
 	}
 }
 
-/// Result of structurally decoding any of the three read endpoints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadRequest {
-	Tweet(ReadTweet),
-	Timeline(TimelineRequest),
-}
-
 /// Accepted tweet-read outcome handed to the read layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedTweetRead {
@@ -244,124 +191,6 @@ pub struct AcceptedTimeline {
 	pub limit: usize,
 }
 
-/// Structurally decodes a read request before any world or session lookup.
-///
-/// The method and route must match exactly, and `lines` must contain the
-/// exact body line count for that endpoint. Structural failures return
-/// [`ValidationError::Malformed`] and never `Expired` or `Denied`.
-pub fn decode_read_request(
-	method: &str,
-	path: &str,
-	lines: &[&str],
-) -> Result<ReadRequest, ValidationError> {
-	if method != READ_METHOD {
-		return Err(malformed(MalformedRequest::UnsupportedMethodOrRoute));
-	}
-
-	match path {
-		GET_TWEET_ROUTE => decode_get_tweet(lines),
-		GLOBAL_TIMELINE_ROUTE => decode_global_timeline(lines),
-		PRIVATE_TIMELINE_ROUTE => decode_private_timeline(lines),
-		_ => Err(malformed(MalformedRequest::UnsupportedMethodOrRoute)),
-	}
-}
-
-fn malformed(request: MalformedRequest) -> ValidationError {
-	ValidationError::Malformed(request)
-}
-
-fn parse_ascii_decimal(
-	value: &str,
-	on_invalid: fn() -> ValidationError,
-) -> Result<u64, ValidationError> {
-	if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-		return Err(on_invalid());
-	}
-	value.parse::<u64>().map_err(|_| on_invalid())
-}
-
-fn invalid_token() -> ValidationError {
-	malformed(MalformedRequest::InvalidToken)
-}
-
-fn invalid_tweet_id() -> ValidationError {
-	malformed(MalformedRequest::InvalidTweetId)
-}
-
-fn invalid_limit() -> ValidationError {
-	malformed(MalformedRequest::InvalidLimit)
-}
-
-fn decode_token(value: &str) -> Result<SessionId, ValidationError> {
-	parse_ascii_decimal(value, invalid_token).map(SessionId::new)
-}
-
-fn decode_tweet_id(value: &str) -> Result<TweetId, ValidationError> {
-	parse_ascii_decimal(value, invalid_tweet_id).map(TweetId::new)
-}
-
-fn decode_limit(value: &str) -> Result<usize, ValidationError> {
-	if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-		return Err(invalid_limit());
-	}
-	value.parse::<usize>().map_err(|_| invalid_limit())
-}
-
-fn wrong_line_count(expected: usize, actual: usize) -> ValidationError {
-	malformed(MalformedRequest::WrongLineCount { expected, actual })
-}
-
-fn decode_get_tweet(lines: &[&str]) -> Result<ReadRequest, ValidationError> {
-	match lines {
-		[tweet_id] => Ok(ReadRequest::Tweet(ReadTweet {
-			token: None,
-			tweet_id: decode_tweet_id(tweet_id)?,
-		})),
-		[token, tweet_id] => Ok(ReadRequest::Tweet(ReadTweet {
-			token: Some(decode_token(token)?),
-			tweet_id: decode_tweet_id(tweet_id)?,
-		})),
-		_ => Err(wrong_line_count(
-			if lines.is_empty() { 1 } else { 2 },
-			lines.len(),
-		)),
-	}
-}
-
-fn selection_for(route: &str, line_count: usize) -> Result<TimelineSelection, ValidationError> {
-	TimelineSelection::from_read_shape(route, line_count).map_err(malformed)
-}
-
-fn decode_global_timeline(lines: &[&str]) -> Result<ReadRequest, ValidationError> {
-	match lines {
-		[limit] => Ok(ReadRequest::Timeline(TimelineRequest {
-			selection: selection_for(GLOBAL_TIMELINE_ROUTE, 1)?,
-			token: None,
-			limit: decode_limit(limit)?,
-		})),
-		[token, limit] => Ok(ReadRequest::Timeline(TimelineRequest {
-			selection: selection_for(GLOBAL_TIMELINE_ROUTE, 2)?,
-			token: Some(decode_token(token)?),
-			limit: decode_limit(limit)?,
-		})),
-		_ => Err(wrong_line_count(
-			if lines.is_empty() { 1 } else { 2 },
-			lines.len(),
-		)),
-	}
-}
-
-fn decode_private_timeline(lines: &[&str]) -> Result<ReadRequest, ValidationError> {
-	match lines {
-		[token, limit] => Ok(ReadRequest::Timeline(TimelineRequest {
-			selection: selection_for(PRIVATE_TIMELINE_ROUTE, 2)?,
-			token: Some(decode_token(token)?),
-			limit: decode_limit(limit)?,
-		})),
-		_ => Err(wrong_line_count(2, lines.len())),
-	}
-}
-
 /// Validates a tweet-read request after structural decoding.
 ///
 /// Anonymous requests require a public live post; authenticated requests
@@ -370,7 +199,7 @@ fn decode_private_timeline(lines: &[&str]) -> Result<ReadRequest, ValidationErro
 pub fn validate_read_tweet<W: TimelineReadWorld>(
 	world: &W,
 	request: &ReadTweet,
-) -> Result<AcceptedTweetRead, ValidationError> {
+) -> Result<AcceptedTweetRead, SemanticError> {
 	let Some(sid) = request.token else {
 		if is_post_public(world, request.tweet_id) {
 			return Ok(AcceptedTweetRead {
@@ -378,16 +207,14 @@ pub fn validate_read_tweet<W: TimelineReadWorld>(
 				viewer: None,
 			});
 		}
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
 	let Some(session) = can_have_valid_session(world, sid) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 	if !can_read_post_as(world, &session.username, request.tweet_id) {
-		return Err(ValidationError::Denied(
-			crate::post_validation::DenialReason::TargetUnreadable,
-		));
+		return Err(SemanticError::Denied(DenialReason::TargetUnreadable));
 	}
 
 	Ok(AcceptedTweetRead {
@@ -396,15 +223,17 @@ pub fn validate_read_tweet<W: TimelineReadWorld>(
 	})
 }
 
-/// Validates a timeline request after structural decoding.
+/// Validates a timeline request after structural shape validation.
 ///
-/// Contradictory selection/token combinations are malformed. Public requests
-/// perform no session lookup; authenticated global and personal requests
-/// validate the session before any candidate read. There is no denial path.
+/// Contradictory selection/token combinations are rejected by the shared
+/// structural shape check in `crate::request_validation` and never reach
+/// this semantic validator. Public requests perform no session lookup;
+/// authenticated global and personal requests validate the session before
+/// any candidate read. There is no denial path.
 pub fn validate_timeline<W: SessionLookup>(
 	world: &W,
 	request: &TimelineRequest,
-) -> Result<AcceptedTimeline, ValidationError> {
+) -> Result<AcceptedTimeline, SemanticError> {
 	match (request.selection, request.token) {
 		(TimelineSelection::Public, None) => Ok(AcceptedTimeline {
 			selection: TimelineSelection::Public,
@@ -413,10 +242,12 @@ pub fn validate_timeline<W: SessionLookup>(
 		}),
 		(TimelineSelection::Public, Some(_))
 		| (TimelineSelection::AuthenticatedGlobal, None)
-		| (TimelineSelection::Personal, None) => Err(malformed(MalformedRequest::ContradictorySession)),
+		| (TimelineSelection::Personal, None) => {
+			unreachable!("contradictory timeline requests are rejected before semantic validation")
+		}
 		(selection, Some(sid)) => {
 			if can_have_valid_session(world, sid).is_none() {
-				return Err(ValidationError::Expired);
+				return Err(SemanticError::Expired);
 			}
 			Ok(AcceptedTimeline {
 				selection,
@@ -427,12 +258,12 @@ pub fn validate_timeline<W: SessionLookup>(
 	}
 }
 
-impl From<TimelineError> for ValidationError {
+impl From<TimelineError> for SemanticError {
 	/// Maps timeline selection's only contract error onto the shared
-	/// validation taxonomy.
+	/// semantic error taxonomy.
 	fn from(error: TimelineError) -> Self {
 		match error {
-			TimelineError::Expired => ValidationError::Expired,
+			TimelineError::Expired => SemanticError::Expired,
 		}
 	}
 }
@@ -445,15 +276,13 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		AcceptedTimeline, AcceptedTweetRead, GET_TWEET_ROUTE, GLOBAL_TIMELINE_ROUTE,
-		PRIVATE_TIMELINE_ROUTE, READ_METHOD, ReadRequest, ReadTweet, TimelineRequest,
-		TimelineSelection, decode_read_request, validate_read_tweet, validate_timeline,
+		AcceptedTimeline, AcceptedTweetRead, ReadTweet, TimelineRequest, TimelineSelection,
+		validate_read_tweet, validate_timeline,
 	};
-	use crate::post_validation::{DenialReason, MalformedRequest, ValidationError, WireError};
+	use crate::request_validation::{DenialReason, SemanticError};
 	use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 	use crate::timeline::{
-		PostRecord, TimelineError, TimelineSnapshot, select_authenticated_global, select_personal,
-		select_public,
+		PostRecord, TimelineSnapshot, select_authenticated_global, select_personal, select_public,
 	};
 	use crate::tweet_summary::TweetId;
 	use crate::visibility::{PostStatus, PostView, TimelineReadWorld, Visibility};
@@ -736,334 +565,6 @@ mod tests {
 	}
 
 	#[test]
-	fn canonical_constructors_encode_valid_token_presence() {
-		let sid = SessionId::new(9);
-
-		assert_eq!(
-			TimelineRequest::public(0),
-			TimelineRequest {
-				selection: TimelineSelection::Public,
-				token: None,
-				limit: 0,
-			}
-		);
-		assert_eq!(
-			TimelineRequest::authenticated_global(sid, 12),
-			TimelineRequest {
-				selection: TimelineSelection::AuthenticatedGlobal,
-				token: Some(sid),
-				limit: 12,
-			}
-		);
-		assert_eq!(
-			TimelineRequest::personal(sid, 34),
-			TimelineRequest {
-				selection: TimelineSelection::Personal,
-				token: Some(sid),
-				limit: 34,
-			}
-		);
-	}
-
-	#[test]
-	fn valid_request_shapes_decode_to_canonical_models() {
-		assert_eq!(
-			decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &["7"]),
-			Ok(ReadRequest::Tweet(ReadTweet {
-				token: None,
-				tweet_id: TweetId::new(7),
-			}))
-		);
-		assert_eq!(
-			decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &["9", "7"]),
-			Ok(ReadRequest::Tweet(ReadTweet {
-				token: Some(SessionId::new(9)),
-				tweet_id: TweetId::new(7),
-			}))
-		);
-		assert_eq!(
-			decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &["0"]),
-			Ok(ReadRequest::Timeline(TimelineRequest {
-				selection: TimelineSelection::Public,
-				token: None,
-				limit: 0,
-			}))
-		);
-		assert_eq!(
-			decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &["9", "0"]),
-			Ok(ReadRequest::Timeline(TimelineRequest {
-				selection: TimelineSelection::AuthenticatedGlobal,
-				token: Some(SessionId::new(9)),
-				limit: 0,
-			}))
-		);
-		assert_eq!(
-			decode_read_request(READ_METHOD, PRIVATE_TIMELINE_ROUTE, &["9", "0"]),
-			Ok(ReadRequest::Timeline(TimelineRequest {
-				selection: TimelineSelection::Personal,
-				token: Some(SessionId::new(9)),
-				limit: 0,
-			}))
-		);
-	}
-
-	#[test]
-	fn leading_zeros_and_type_maxima_are_valid() {
-		let max_token = u64::MAX.to_string();
-		let max_id = u64::MAX.to_string();
-		let max_limit = usize::MAX.to_string();
-		let long_zero = "0".repeat(1000);
-
-		assert_eq!(
-			decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &["0007"]),
-			Ok(ReadRequest::Tweet(anonymous_read(7)))
-		);
-		assert_eq!(
-			decode_read_request(
-				READ_METHOD,
-				GET_TWEET_ROUTE,
-				&[max_token.as_str(), max_id.as_str()]
-			),
-			Ok(ReadRequest::Tweet(ReadTweet {
-				token: Some(SessionId::new(u64::MAX)),
-				tweet_id: TweetId::new(u64::MAX),
-			}))
-		);
-		assert_eq!(
-			decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &[long_zero.as_str()]),
-			Ok(ReadRequest::Timeline(TimelineRequest {
-				selection: TimelineSelection::Public,
-				token: None,
-				limit: 0,
-			}))
-		);
-		assert_eq!(
-			decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &["00"]),
-			Ok(ReadRequest::Timeline(TimelineRequest {
-				selection: TimelineSelection::Public,
-				token: None,
-				limit: 0,
-			}))
-		);
-		assert_eq!(
-			decode_read_request(
-				READ_METHOD,
-				PRIVATE_TIMELINE_ROUTE,
-				&[max_token.as_str(), max_limit.as_str()]
-			),
-			Ok(ReadRequest::Timeline(TimelineRequest {
-				selection: TimelineSelection::Personal,
-				token: Some(SessionId::new(u64::MAX)),
-				limit: usize::MAX,
-			}))
-		);
-	}
-
-	#[test]
-	fn invalid_selection_shapes_are_malformed() {
-		let cases = [
-			(GET_TWEET_ROUTE, 1),
-			(GET_TWEET_ROUTE, 2),
-			("/api/unknown", 1),
-			(GLOBAL_TIMELINE_ROUTE, 0),
-			(GLOBAL_TIMELINE_ROUTE, 3),
-			(PRIVATE_TIMELINE_ROUTE, 0),
-			(PRIVATE_TIMELINE_ROUTE, 1),
-			(PRIVATE_TIMELINE_ROUTE, 3),
-		];
-
-		for (route, line_count) in cases {
-			let error = TimelineSelection::from_read_shape(route, line_count).unwrap_err();
-			assert_eq!(error, MalformedRequest::InvalidSelection);
-			assert_eq!(
-				ValidationError::Malformed(error).wire_error(),
-				WireError::Malformed
-			);
-		}
-
-		assert_eq!(
-			TimelineSelection::from_read_shape(GLOBAL_TIMELINE_ROUTE, 1),
-			Ok(TimelineSelection::Public)
-		);
-		assert_eq!(
-			TimelineSelection::from_read_shape(GLOBAL_TIMELINE_ROUTE, 2),
-			Ok(TimelineSelection::AuthenticatedGlobal)
-		);
-		assert_eq!(
-			TimelineSelection::from_read_shape(PRIVATE_TIMELINE_ROUTE, 2),
-			Ok(TimelineSelection::Personal)
-		);
-	}
-
-	#[test]
-	fn unsupported_method_or_route_is_malformed_never_expired_or_denied() {
-		let bad_routes = [
-			("GET", GET_TWEET_ROUTE),
-			("POST", "/api/get-tweet/"),
-			("POST", "/api/Get-Tweet"),
-			("POST", "/api/unknown"),
-			("get", GLOBAL_TIMELINE_ROUTE),
-			("PUT", GLOBAL_TIMELINE_ROUTE),
-			("POST", "/api/private-timeline/extra"),
-			("DELETE", PRIVATE_TIMELINE_ROUTE),
-		];
-
-		for (method, path) in bad_routes {
-			let error = decode_read_request(method, path, &["1"]).unwrap_err();
-			assert_eq!(
-				error,
-				ValidationError::Malformed(MalformedRequest::UnsupportedMethodOrRoute)
-			);
-			assert_eq!(error.wire_error(), WireError::Malformed);
-			assert_ne!(error.wire_error(), WireError::SessionExpired);
-			assert_ne!(error.wire_error(), WireError::AccessDenied);
-		}
-	}
-
-	#[test]
-	fn wrong_line_counts_are_malformed() {
-		let cases: [(&str, &[&str], usize, usize); 10] = [
-			(GET_TWEET_ROUTE, &[], 1, 0),
-			(GET_TWEET_ROUTE, &["1", "2", "3"], 2, 3),
-			(GLOBAL_TIMELINE_ROUTE, &[], 1, 0),
-			(GLOBAL_TIMELINE_ROUTE, &["1", "2", "3"], 2, 3),
-			(PRIVATE_TIMELINE_ROUTE, &[], 2, 0),
-			(PRIVATE_TIMELINE_ROUTE, &["1"], 2, 1),
-			(PRIVATE_TIMELINE_ROUTE, &["1", "2", "3"], 2, 3),
-			(GET_TWEET_ROUTE, &["1", "2", "3", "4"], 2, 4),
-			(GLOBAL_TIMELINE_ROUTE, &["1", "2", "3", "4"], 2, 4),
-			(PRIVATE_TIMELINE_ROUTE, &["1", "2", "3", "4"], 2, 4),
-		];
-
-		for (path, lines, expected, actual) in cases {
-			let error = decode_read_request(READ_METHOD, path, lines).unwrap_err();
-			assert_eq!(
-				error,
-				ValidationError::Malformed(MalformedRequest::WrongLineCount { expected, actual })
-			);
-			assert_eq!(error.wire_error(), WireError::Malformed);
-		}
-	}
-
-	#[test]
-	fn invalid_numeric_fields_are_malformed() {
-		let mut invalid = vec![
-			String::new(),
-			" ".to_owned(),
-			"\t".to_owned(),
-			"\n".to_owned(),
-			" 1".to_owned(),
-			"1 ".to_owned(),
-			"+1".to_owned(),
-			"-1".to_owned(),
-			"1.0".to_owned(),
-			"abc".to_owned(),
-			"１".to_owned(),
-			"0x1".to_owned(),
-			"1\n2".to_owned(),
-			format!("{}0", u64::MAX),
-			format!("{}0", usize::MAX),
-		];
-		invalid.sort();
-		invalid.dedup();
-
-		for value in invalid {
-			let value = value.as_str();
-
-			assert_eq!(
-				decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &[value]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidTweetId))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &[value, "7"]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidToken))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &["7", value]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidTweetId))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &[value]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidLimit))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &[value, "0"]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidToken))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, GLOBAL_TIMELINE_ROUTE, &["7", value]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidLimit))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, PRIVATE_TIMELINE_ROUTE, &[value, "0"]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidToken))
-			);
-			assert_eq!(
-				decode_read_request(READ_METHOD, PRIVATE_TIMELINE_ROUTE, &["7", value]),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidLimit))
-			);
-		}
-	}
-
-	#[test]
-	fn empty_token_line_is_malformed_not_anonymous() {
-		let cases = [
-			(GET_TWEET_ROUTE, vec!["", "7"]),
-			(GLOBAL_TIMELINE_ROUTE, vec!["", "0"]),
-			(PRIVATE_TIMELINE_ROUTE, vec!["", "0"]),
-		];
-
-		for (path, lines) in cases {
-			assert_eq!(
-				decode_read_request(READ_METHOD, path, &lines),
-				Err(ValidationError::Malformed(MalformedRequest::InvalidToken))
-			);
-		}
-
-		assert_eq!(
-			decode_read_request(READ_METHOD, GET_TWEET_ROUTE, &["7"]),
-			Ok(ReadRequest::Tweet(anonymous_read(7)))
-		);
-	}
-
-	#[test]
-	fn contradictory_timeline_selection_and_token_are_malformed() {
-		let world = test_world(vec![post(1, "bob", Visibility::Everyone, PostStatus::Live)]);
-		let sid = SessionId::new(1);
-		let bad_requests = [
-			TimelineRequest {
-				selection: TimelineSelection::Public,
-				token: Some(sid),
-				limit: 0,
-			},
-			TimelineRequest {
-				selection: TimelineSelection::AuthenticatedGlobal,
-				token: None,
-				limit: 10,
-			},
-			TimelineRequest {
-				selection: TimelineSelection::Personal,
-				token: None,
-				limit: 10,
-			},
-		];
-
-		for request in bad_requests {
-			let error = validate_timeline(&world, &request).unwrap_err();
-			assert_eq!(
-				error,
-				ValidationError::Malformed(MalformedRequest::ContradictorySession)
-			);
-			assert_eq!(error.wire_error(), WireError::Malformed);
-		}
-
-		assert_eq!(world.session_calls.get(), 0);
-		assert_eq!(world.account_calls.get(), 0);
-		assert_eq!(world.post_calls.get(), 0);
-		assert_eq!(world.follow_calls.get(), 0);
-	}
-
-	#[test]
 	fn anonymous_public_read_succeeds_without_session_lookup() {
 		let world = test_world(vec![post(7, "bob", Visibility::Everyone, PostStatus::Live)]);
 
@@ -1124,8 +625,8 @@ mod tests {
 		for mut world in worlds {
 			world.follow_result = true;
 			let result = validate_read_tweet(&world, &anonymous_read(7));
-			assert_eq!(result, Err(ValidationError::Expired));
-			assert!(!matches!(result, Err(ValidationError::Denied(_))));
+			assert_eq!(result, Err(SemanticError::Expired));
+			assert!(!matches!(result, Err(SemanticError::Denied(_))));
 			assert_eq!(world.session_calls.get(), 0);
 			assert_eq!(world.account_calls.get(), 0);
 			assert_eq!(world.follow_calls.get(), 0);
@@ -1193,7 +694,7 @@ mod tests {
 		for world in worlds {
 			assert_eq!(
 				validate_read_tweet(&world, &authenticated_read(1, 7)),
-				Err(ValidationError::Denied(DenialReason::TargetUnreadable))
+				Err(SemanticError::Denied(DenialReason::TargetUnreadable))
 			);
 		}
 	}
@@ -1209,8 +710,8 @@ mod tests {
 			world.follow_result = false;
 			for id in [7, 8, 99] {
 				let result = validate_read_tweet(&world, &authenticated_read(1, id));
-				assert_eq!(result, Err(ValidationError::Expired));
-				assert!(!matches!(result, Err(ValidationError::Denied(_))));
+				assert_eq!(result, Err(SemanticError::Expired));
+				assert!(!matches!(result, Err(SemanticError::Denied(_))));
 			}
 		}
 	}
@@ -1288,8 +789,8 @@ mod tests {
 								})
 							);
 						} else {
-							assert_eq!(result, Err(ValidationError::Expired));
-							assert!(!matches!(result, Err(ValidationError::Denied(_))));
+							assert_eq!(result, Err(SemanticError::Expired));
+							assert!(!matches!(result, Err(SemanticError::Denied(_))));
 						}
 
 						assert_eq!(world.session_calls.get(), 1);
@@ -1299,14 +800,6 @@ mod tests {
 				}
 			}
 		}
-	}
-
-	#[test]
-	fn timeline_expired_error_maps_to_validation_expired() {
-		assert_eq!(
-			ValidationError::from(TimelineError::Expired),
-			ValidationError::Expired
-		);
 	}
 
 	#[test]
@@ -1375,8 +868,8 @@ mod tests {
 						})
 					),
 					Err(error) => {
-						assert_eq!(global_validation, Err(ValidationError::Expired));
-						assert_eq!(ValidationError::from(error), ValidationError::Expired);
+						assert_eq!(global_validation, Err(SemanticError::Expired));
+						assert_eq!(SemanticError::from(error), SemanticError::Expired);
 					}
 				}
 
@@ -1393,108 +886,10 @@ mod tests {
 						})
 					),
 					Err(error) => {
-						assert_eq!(personal_validation, Err(ValidationError::Expired));
-						assert_eq!(ValidationError::from(error), ValidationError::Expired);
+						assert_eq!(personal_validation, Err(SemanticError::Expired));
+						assert_eq!(SemanticError::from(error), SemanticError::Expired);
 					}
 				}
-			}
-		}
-	}
-
-	#[test]
-	fn read_errors_map_to_shared_wire_classes() {
-		assert_eq!(
-			ValidationError::Expired.wire_error(),
-			WireError::SessionExpired
-		);
-		for reason in [
-			DenialReason::ParentUnreadable,
-			DenialReason::PostMissing,
-			DenialReason::NotAuthor,
-			DenialReason::TargetUnreadable,
-		] {
-			assert_eq!(
-				ValidationError::Denied(reason).wire_error(),
-				WireError::AccessDenied
-			);
-		}
-
-		for malformed in [
-			MalformedRequest::UnsupportedMethodOrRoute,
-			MalformedRequest::WrongLineCount {
-				expected: 1,
-				actual: 0,
-			},
-			MalformedRequest::InvalidToken,
-			MalformedRequest::InvalidTweetId,
-			MalformedRequest::InvalidLimit,
-			MalformedRequest::InvalidSelection,
-			MalformedRequest::ContradictorySession,
-		] {
-			let error = ValidationError::Malformed(malformed);
-			assert_eq!(error.wire_error(), WireError::Malformed);
-			assert_ne!(error.wire_error(), WireError::SessionExpired);
-			assert_ne!(error.wire_error(), WireError::AccessDenied);
-		}
-	}
-
-	#[derive(Debug, Clone)]
-	enum TestFailure {
-		Malformed(MalformedRequest),
-		Expired,
-		Denied(DenialReason),
-	}
-
-	impl Arbitrary for TestFailure {
-		fn arbitrary(g: &mut Gen) -> Self {
-			match *g
-				.choose(&[0u8, 1, 2, 3])
-				.expect("failure class table is non-empty")
-			{
-				0 => TestFailure::Malformed(
-					match *g
-						.choose(&[0u8, 1, 2, 3, 4, 5, 6])
-						.expect("malformed table is non-empty")
-					{
-						0 => MalformedRequest::UnsupportedMethodOrRoute,
-						1 => MalformedRequest::WrongLineCount {
-							expected: usize::arbitrary(g),
-							actual: usize::arbitrary(g),
-						},
-						2 => MalformedRequest::InvalidToken,
-						3 => MalformedRequest::InvalidTweetId,
-						4 => MalformedRequest::InvalidLimit,
-						5 => MalformedRequest::InvalidSelection,
-						_ => MalformedRequest::ContradictorySession,
-					},
-				),
-				1 => TestFailure::Expired,
-				2 => TestFailure::Denied(DenialReason::TargetUnreadable),
-				_ => TestFailure::Denied(
-					match *g
-						.choose(&[0u8, 1, 2, 3])
-						.expect("denial table is non-empty")
-					{
-						0 => DenialReason::ParentUnreadable,
-						1 => DenialReason::PostMissing,
-						2 => DenialReason::NotAuthor,
-						_ => DenialReason::TargetUnreadable,
-					},
-				),
-			}
-		}
-
-		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
-			empty_shrinker()
-		}
-	}
-
-	impl TestFailure {
-		fn into_validation_error(self) -> ValidationError {
-			match self {
-				TestFailure::Malformed(request) => ValidationError::Malformed(request),
-				TestFailure::Expired => ValidationError::Expired,
-				TestFailure::Denied(reason) => ValidationError::Denied(reason),
 			}
 		}
 	}
@@ -1511,9 +906,9 @@ mod tests {
 
 		match validate_read_tweet(&world, &request) {
 			Ok(accepted) => public && accepted.tweet_id == tweet_id && accepted.viewer.is_none(),
-			Err(ValidationError::Expired) => !public,
-			Err(ValidationError::Denied(_)) => false,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => !public,
+			Err(SemanticError::Denied(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -1536,11 +931,11 @@ mod tests {
 						accepted.tweet_id == tweet_id && accepted.viewer == Some(username)
 					})
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(reason)) => {
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(reason)) => {
 				valid.is_some() && !readable && reason == DenialReason::TargetUnreadable
 			}
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -1560,7 +955,7 @@ mod tests {
 			},
 		);
 
-		matches!(result, Err(ValidationError::Expired))
+		matches!(result, Err(SemanticError::Expired))
 	}
 
 	// Mirrors ImplProofs.timeline-validation-matches-spec.
@@ -1590,9 +985,9 @@ mod tests {
 							limit,
 						}
 			}
-			Err(ValidationError::Expired) => !valid,
-			Err(ValidationError::Denied(_)) => false,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => !valid,
+			Err(SemanticError::Denied(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		};
 		let personal_ok = match personal {
 			Ok(accepted) => {
@@ -1604,36 +999,11 @@ mod tests {
 							limit,
 						}
 			}
-			Err(ValidationError::Expired) => !valid,
-			Err(ValidationError::Denied(_)) => false,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => !valid,
+			Err(SemanticError::Denied(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		};
 
 		public_ok && global_ok && personal_ok
-	}
-
-	// Mirrors ImplProofs.read-validation-wire-mapping.
-	#[quickcheck]
-	fn prop_read_validation_error_mapping(failure: TestFailure) -> bool {
-		let error = failure.into_validation_error();
-		let wire = error.wire_error();
-
-		match error {
-			ValidationError::Malformed(_) => {
-				wire == WireError::Malformed
-					&& wire != WireError::SessionExpired
-					&& wire != WireError::AccessDenied
-			}
-			ValidationError::Expired => {
-				wire == WireError::SessionExpired
-					&& wire != WireError::Malformed
-					&& wire != WireError::AccessDenied
-			}
-			ValidationError::Denied(_) => {
-				wire == WireError::AccessDenied
-					&& wire != WireError::Malformed
-					&& wire != WireError::SessionExpired
-			}
-		}
 	}
 }

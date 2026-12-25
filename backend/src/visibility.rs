@@ -78,17 +78,37 @@ pub fn follows_post_author<W: TimelineReadWorld>(world: &W, user: &str, pid: Twe
 	}
 }
 
+/// Retains IDs readable by `user`, who must already be a validated active
+/// account owner.
+///
+/// Callers that hold a session ID and have not validated it must use
+/// [`filter_readable`] or first call [`can_have_valid_session`]. This helper
+/// avoids a session and account lookup per candidate.
+pub fn filter_readable_as<W: TimelineReadWorld>(
+	world: &W,
+	user: &str,
+	ids: &[TweetId],
+) -> Vec<TweetId> {
+	ids.iter()
+		.copied()
+		.filter(|&id| can_read_post_as(world, user, id))
+		.collect()
+}
+
 /// Retains readable IDs from the caller-supplied newest-first slice, preserving
 /// input order.
+///
+/// Validates the session once and then evaluates every candidate against the
+/// validated account owner.
 pub fn filter_readable<W: TimelineReadWorld>(
 	world: &W,
 	sid: SessionId,
 	ids: &[TweetId],
 ) -> Vec<TweetId> {
-	ids.iter()
-		.copied()
-		.filter(|&id| can_read_post(world, sid, id))
-		.collect()
+	let Some(session) = can_have_valid_session(world, sid) else {
+		return Vec::new();
+	};
+	filter_readable_as(world, &session.username, ids)
 }
 
 /// Retains public IDs from the caller-supplied newest-first slice, preserving

@@ -4,8 +4,8 @@
 //! requests. It is derived from `spec/Interface.agda` and `spec/Twitter.agda`
 //! and fixes the request shapes, structural rules, semantic precedence, and
 //! error outcomes that the HTTP parser and dispatch layers must preserve.
-//! Request parsing, Rocket handlers, persistence, and the final consolidated
-//! error-body policy are separate layers defined by follow-on tasks.
+//! Request parsing, Rocket handlers, and persistence are separate layers; the
+//! shared wire contract is defined centrally in `crate::request_validation`.
 //!
 //! # Spec-derived request mapping
 //!
@@ -21,10 +21,11 @@
 //! # Endpoint-specific structural rules
 //!
 //! These rules belong to the structural layer that runs before any world or
-//! session inspection. Their exact malformed-request wire response is owned
-//! by the common malformed-request and consolidation tasks; it must never use
-//! HTTP `401` (`session_expired`) or `403` (`access_denied`), because the
-//! frontend treats `401` specially as session expiry.
+//! session inspection. The shared contract in `crate::request_validation`
+//! defines their wire response: every malformed cause maps to the one
+//! `400 {"error": "malformed_request"}` response and never to HTTP `401`
+//! (`session_expired`) or `403` (`access_denied`), because the frontend treats
+//! `401` specially as session expiry.
 //!
 //! - The exact method and route must match:
 //!   - `POST /api/post-tweet`
@@ -53,10 +54,10 @@
 //!
 //! 1. Validate the session with [`crate::session::can_have_valid_session`] (`ValidSession`,
 //!    `Twitter.agda:145-154`). `Unused` (including unknown IDs), `Revoked`,
-//!    and `Active` sessions without an account all yield [`ValidationError::Expired`],
+//!    and `Active` sessions without an account all yield [`SemanticError::Expired`],
 //!    matching `failed-access` (`Twitter.agda:462-466`).
 //! 2. Apply the endpoint-specific authorization/state check, yielding
-//!    [`ValidationError::Denied`] or acceptance.
+//!    [`SemanticError::Denied`] or acceptance.
 //!
 //! `expired` always dominates `denied`: an invalid session on a reply to an
 //! unreadable or missing parent, or on a delete of a missing or foreign post,
@@ -72,7 +73,7 @@
 //!
 //! ## Reply
 //!
-//! After session validation, the parent must satisfy [`crate::visibility::can_read_post`]
+//! After session validation, the parent must satisfy [`crate::visibility::can_read_post_as`]
 //! (`CanReadPost`, `Twitter.agda:166-185`, `Twitter.agda:399-426`). Deny when
 //! the parent does not exist, is deleted, or is `followers-only` and the
 //! validated user does not follow the author. There is no implicit self-follow
@@ -96,9 +97,10 @@
 //!
 //! # Domain errors and wire outcome mapping
 //!
-//! [`ValidationError`] exposes no denial reason on the wire. Distinct internal
-//! [`DenialReason`] values exist only for diagnostics and collapse through
-//! [`ValidationError::wire_error`] to the same [`WireError::AccessDenied`].
+//! The semantic validators return [`SemanticError`] only. Structural
+//! failures are owned by `crate::request_validation` and never reach them.
+//! Distinct internal [`DenialReason`] values exist only for diagnostics and
+//! collapse in the shared contract to the one `access_denied` response.
 //!
 //! | Validation outcome | Spec `Result` | `Response` (`Interface.agda:203-309`) | HTTP |
 //! |---|---|---|---|
@@ -106,11 +108,12 @@
 //! | `Denied` | `denied` | `permission-error` | 403 `{"error": "access_denied"}` |
 //! | Post/reply accepted | `created-post pid` | `tweet-id` | 200 `{"tweet_id":"<pid>"}` |
 //! | Delete accepted | `success` | `ok` | 200 empty body |
-//! | `Malformed` | not in spec | pending common malformed contract | not 401/403 |
+//! | `Malformed` | not in spec | `crate::request_validation`: 400 `{"error": "malformed_request"}` | not 401/403 |
 
+use crate::request_validation::{DenialReason, SemanticError};
 use crate::session::{SessionId, SessionLookup, can_have_valid_session};
 use crate::tweet_summary::TweetId;
-use crate::visibility::{TimelineReadWorld, can_read_post};
+use crate::visibility::{TimelineReadWorld, can_read_post_as};
 
 /// A structurally valid post request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,58 +135,6 @@ pub struct PostReply {
 pub struct DeleteTweet {
 	pub token: SessionId,
 	pub tweet_id: TweetId,
-}
-
-/// Structural request failure detected before world or session inspection.
-///
-/// The common malformed-request task owns the exact HTTP status and body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MalformedRequest {
-	UnsupportedMethodOrRoute,
-	WrongLineCount { expected: usize, actual: usize },
-	InvalidToken,
-	InvalidTweetId,
-	InvalidLimit,
-	InvalidSelection,
-	ContradictorySession,
-}
-
-/// Internal denial cause. Never serialized; all values collapse to the same
-/// `Denied` wire error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DenialReason {
-	ParentUnreadable,
-	PostMissing,
-	NotAuthor,
-	TargetUnreadable,
-}
-
-/// Shared validation error for post, reply, and delete requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValidationError {
-	Malformed(MalformedRequest),
-	Expired,
-	Denied(DenialReason),
-}
-
-/// Coarse wire-visible error class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WireError {
-	Malformed,
-	SessionExpired,
-	AccessDenied,
-}
-
-impl ValidationError {
-	/// Collapses internal denial causes into the single wire-visible denial
-	/// error and maps expiry/malformed requests to their own classes.
-	pub fn wire_error(&self) -> WireError {
-		match self {
-			ValidationError::Malformed(_) => WireError::Malformed,
-			ValidationError::Expired => WireError::SessionExpired,
-			ValidationError::Denied(_) => WireError::AccessDenied,
-		}
-	}
 }
 
 /// Accepted post outcome handed to the mutation layer.
@@ -211,9 +162,9 @@ pub struct AcceptedDelete {
 pub fn validate_post<W: SessionLookup>(
 	world: &W,
 	request: &PostTweet,
-) -> Result<AcceptedPost, ValidationError> {
+) -> Result<AcceptedPost, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
 	Ok(AcceptedPost {
@@ -226,13 +177,13 @@ pub fn validate_post<W: SessionLookup>(
 pub fn validate_reply<W: TimelineReadWorld>(
 	world: &W,
 	request: &PostReply,
-) -> Result<AcceptedReply, ValidationError> {
+) -> Result<AcceptedReply, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
-	if !can_read_post(world, request.token, request.parent) {
-		return Err(ValidationError::Denied(DenialReason::ParentUnreadable));
+	if !can_read_post_as(world, &session.username, request.parent) {
+		return Err(SemanticError::Denied(DenialReason::ParentUnreadable));
 	}
 
 	Ok(AcceptedReply {
@@ -246,16 +197,16 @@ pub fn validate_reply<W: TimelineReadWorld>(
 pub fn validate_delete<W: TimelineReadWorld>(
 	world: &W,
 	request: &DeleteTweet,
-) -> Result<AcceptedDelete, ValidationError> {
+) -> Result<AcceptedDelete, SemanticError> {
 	let Some(session) = can_have_valid_session(world, request.token) else {
-		return Err(ValidationError::Expired);
+		return Err(SemanticError::Expired);
 	};
 
 	let Some(post) = world.post_at(request.tweet_id) else {
-		return Err(ValidationError::Denied(DenialReason::PostMissing));
+		return Err(SemanticError::Denied(DenialReason::PostMissing));
 	};
 	if post.author != session.username {
-		return Err(ValidationError::Denied(DenialReason::NotAuthor));
+		return Err(SemanticError::Denied(DenialReason::NotAuthor));
 	}
 
 	Ok(AcceptedDelete {
@@ -269,9 +220,10 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		AcceptedDelete, AcceptedPost, AcceptedReply, DeleteTweet, DenialReason, PostReply,
-		PostTweet, ValidationError, WireError, validate_delete, validate_post, validate_reply,
+		AcceptedDelete, AcceptedPost, AcceptedReply, DeleteTweet, PostReply, PostTweet,
+		validate_delete, validate_post, validate_reply,
 	};
+	use crate::request_validation::{DenialReason, SemanticError};
 	use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 	use crate::tweet_summary::TweetId;
 	use crate::visibility::{PostStatus, PostView, TimelineReadWorld, Visibility};
@@ -552,7 +504,7 @@ mod tests {
 		for world in invalid_session_worlds() {
 			assert_eq!(
 				validate_post(&world, &post_request(1, "hello")),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -652,7 +604,7 @@ mod tests {
 		for world in [missing, deleted_public, deleted_private, private_unfollowed] {
 			assert_eq!(
 				validate_reply(&world, &reply_request(1, "reply", 1)),
-				Err(ValidationError::Denied(DenialReason::ParentUnreadable))
+				Err(SemanticError::Denied(DenialReason::ParentUnreadable))
 			);
 		}
 	}
@@ -667,7 +619,7 @@ mod tests {
 		)]);
 		assert_eq!(
 			validate_reply(&private_self, &reply_request(1, "reply", 1)),
-			Err(ValidationError::Denied(DenialReason::ParentUnreadable))
+			Err(SemanticError::Denied(DenialReason::ParentUnreadable))
 		);
 
 		let public_self = test_world(vec![post(
@@ -692,7 +644,7 @@ mod tests {
 			world.posts = vec![post(1, "bob", Visibility::Everyone, PostStatus::Live)];
 			assert_eq!(
 				validate_reply(&world, &reply_request(1, "reply", 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -704,11 +656,11 @@ mod tests {
 			world.follow_result = false;
 			assert_eq!(
 				validate_reply(&world, &reply_request(1, "reply", 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_reply(&world, &reply_request(1, "reply", 99)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -731,13 +683,13 @@ mod tests {
 		let missing = test_world(Vec::new());
 		assert_eq!(
 			validate_delete(&missing, &delete_request(1, 1)),
-			Err(ValidationError::Denied(DenialReason::PostMissing))
+			Err(SemanticError::Denied(DenialReason::PostMissing))
 		);
 
 		let foreign = test_world(vec![post(1, "bob", Visibility::Everyone, PostStatus::Live)]);
 		assert_eq!(
 			validate_delete(&foreign, &delete_request(1, 1)),
-			Err(ValidationError::Denied(DenialReason::NotAuthor))
+			Err(SemanticError::Denied(DenialReason::NotAuthor))
 		);
 
 		let foreign_deleted = test_world(vec![post(
@@ -748,7 +700,7 @@ mod tests {
 		)]);
 		assert_eq!(
 			validate_delete(&foreign_deleted, &delete_request(1, 1)),
-			Err(ValidationError::Denied(DenialReason::NotAuthor))
+			Err(SemanticError::Denied(DenialReason::NotAuthor))
 		);
 	}
 
@@ -758,11 +710,11 @@ mod tests {
 			world.posts = vec![post(1, "alice", Visibility::Everyone, PostStatus::Live)];
 			assert_eq!(
 				validate_delete(&world, &delete_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 			assert_eq!(
 				validate_delete(&world, &delete_request(1, 99)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 		}
 	}
@@ -773,28 +725,14 @@ mod tests {
 			world.posts.clear();
 			assert_eq!(
 				validate_delete(&world, &delete_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
 
 			world.posts = vec![post(1, "bob", Visibility::Everyone, PostStatus::Live)];
 			assert_eq!(
 				validate_delete(&world, &delete_request(1, 1)),
-				Err(ValidationError::Expired)
+				Err(SemanticError::Expired)
 			);
-		}
-	}
-
-	#[test]
-	fn denial_reasons_are_indistinguishable_on_the_wire() {
-		let denied = [
-			ValidationError::Denied(DenialReason::ParentUnreadable),
-			ValidationError::Denied(DenialReason::PostMissing),
-			ValidationError::Denied(DenialReason::NotAuthor),
-			ValidationError::Denied(DenialReason::TargetUnreadable),
-		];
-
-		for error in &denied {
-			assert_eq!(error.wire_error(), WireError::AccessDenied);
 		}
 	}
 
@@ -811,7 +749,7 @@ mod tests {
 		match validate_post(&world, &request) {
 			Ok(accepted) => expected_valid(&world, sid)
 				.is_some_and(|user| accepted.username == user && accepted.text == text),
-			Err(ValidationError::Expired) => expected_valid(&world, sid).is_none(),
+			Err(SemanticError::Expired) => expected_valid(&world, sid).is_none(),
 			Err(_) => false,
 		}
 	}
@@ -839,9 +777,9 @@ mod tests {
 							&& accepted.parent == parent
 					})
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(_)) => valid.is_some() && !readable,
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(_)) => valid.is_some() && !readable,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -865,14 +803,14 @@ mod tests {
 							.is_some_and(|view| view.author == user)
 					})
 			}
-			Err(ValidationError::Expired) => valid.is_none(),
-			Err(ValidationError::Denied(_)) => {
+			Err(SemanticError::Expired) => valid.is_none(),
+			Err(SemanticError::Denied(_)) => {
 				valid.is_some_and(|user| match world.post_at(tweet_id) {
 					None => true,
 					Some(view) => view.author != user,
 				})
 			}
-			Err(ValidationError::Malformed(_)) => false,
+			Err(SemanticError::LoginFailed | SemanticError::SignupFailed) => false,
 		}
 	}
 
@@ -894,7 +832,7 @@ mod tests {
 					text: text.clone(),
 				}
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		) && matches!(
 			validate_reply(
 				&world,
@@ -904,7 +842,7 @@ mod tests {
 					parent,
 				}
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		) && matches!(
 			validate_delete(
 				&world,
@@ -913,7 +851,7 @@ mod tests {
 					tweet_id: parent
 				}
 			),
-			Err(ValidationError::Expired)
+			Err(SemanticError::Expired)
 		)
 	}
 }
