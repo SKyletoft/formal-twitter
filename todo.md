@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement session validation helper
 - [ ] Implement visibility and filter helpers for timeline reads
 - [ ] Wire session validation and visibility helpers into timeline read paths
 - [ ] Implement public, authenticated-global, and private timeline selection with optional hydration
@@ -33,3 +32,4 @@
 - [ ] Ensure cargo clippy passes without warnings and run cargo fmt
 - [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
 - [x] Define and implement backend tweet summary serialization
+- [x] Implement session validation helper
