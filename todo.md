@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement default timeline selection for logged-in users
 - [ ] Implement user-driven timeline selection with auth-based availability checks
 - [ ] Handle selection reset or fallback on login, logout, and session expiry
 - [ ] Add tests covering auth-dependent selection and defaults
@@ -40,6 +39,7 @@
 - [ ] Define timeline selection types/state for public, authenticated-global, and private timelines
 - [ ] Specify authentication states and available timeline choices with their defaults
 - [ ] Implement default timeline selection for logged-out users
+- [ ] Implement default timeline selection for logged-in users
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
