@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add matching Agda proofs for tweet ID parsing properties
 - [ ] Add matching Agda proofs for limit parsing properties
 - [ ] Verify tests, Agda typecheck, formatting, and clippy pass
 - [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
@@ -67,6 +66,7 @@
 - [ ] Add aligned Agda proofs in backend/ImplProofs.agda for each new decoder property
 - [ ] Add token parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add limit parsing tests for valid values, leading zeros, overflow, and bounds
+- [ ] Add matching Agda proofs for tweet ID parsing properties
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
