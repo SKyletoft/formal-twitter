@@ -1,5 +1,17 @@
 # Tasks
 
+- [ ] Locate existing unit, property, and integration tests that exercise POST /api/post-tweet decode, encode, or validation
+- [ ] Inventory covered valid method and route shapes (POST method, exact path) in those tests
+- [ ] Inventory covered valid body shapes (line count, CRLF/LF, token forms, text forms) in those tests
+- [ ] Inventory covered malformed method shapes (wrong, lowercase, empty) in those tests
+- [ ] Inventory covered malformed route shapes (trailing slash, case variant, query, duplicate slash, missing leading slash) in those tests
+- [ ] Inventory covered malformed body-framing, UTF-8, token, and text shapes in those tests
+- [ ] Compare covered shapes against every valid POST /api/post-tweet request shape in spec/Twitter.agda and spec/Interface.agda
+- [ ] Compare covered shapes against every malformed branch handled by the endpoint and decoder
+- [ ] Verify suspected gaps are not indirectly covered by property or integration tests
+- [ ] Produce a single list of uncovered valid shapes with test names and file:line references
+- [ ] Produce a single list of uncovered malformed shapes with test names and file:line references
+- [ ] Summarize both gap lists into one audit report without changing code
 - [ ] Locate handler and router code for POST /api/post-tweet
 - [ ] Locate existing unit tests touching /api/post-tweet
 - [ ] Inventory malformed-method (non-POST) test coverage for /api/post-tweet
