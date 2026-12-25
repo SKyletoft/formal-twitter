@@ -17,7 +17,7 @@ use rocket::http::{ContentType, Status};
 use formal_twitter::api::post_tweet_response;
 use formal_twitter::db::{MIGRATIONS, establish};
 use formal_twitter::posts::{Post, PostStatus, PublishOutcome, publish};
-use formal_twitter::schema::{accounts, likes, posts, sessions};
+use formal_twitter::schema::{accounts, follows, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
 use formal_twitter::web::bootstrap;
@@ -938,6 +938,69 @@ fn replies_of(conn: &mut SqliteConnection, pid: i64) -> Vec<i64> {
 		.expect("load replies")
 }
 
+/// The `true` entries of `World.follows`: the stored `(follower, followee)`
+/// rows, ordered. `World.follows u1 u2 ≡ false` for every absent pair, so the
+/// row set *is* the relation.
+fn all_follows(conn: &mut SqliteConnection) -> Vec<(String, String)> {
+	follows::table
+		.select((follows::follower, follows::followee))
+		.order((follows::follower.asc(), follows::followee.asc()))
+		.load::<(String, String)>(conn)
+		.expect("load follows")
+}
+
+/// One entry of `World.post-at`: the stored post row plus its derived
+/// `Post.likes` and `Post.replies`. `World.post-at` maps a pid to the whole
+/// `Post`, and the unchanged-clause of `Step.successful-post` quantifies over
+/// that whole record, so the derived components must be compared too.
+#[derive(PartialEq, Eq)]
+struct ViewedPost {
+	row: PostRow,
+	likes: Vec<String>,
+	replies: Vec<i64>,
+}
+
+/// A materialized view of the spec `World` record (`spec/Twitter.agda`),
+/// covering exactly the components the "everything else unchanged" clause of
+/// `Step.successful-post` (`spec/Twitter.agda:390-396`) quantifies over:
+/// `World.post-at` (with `Post.likes` / `Post.replies`), the derived
+/// `World.newest-first`, `World.account-at`, `World.session-at` and
+/// `World.follows`. Every component is read in a deterministic order, so two
+/// views of the same world are structurally equal.
+struct WorldView {
+	/// `World.post-at` for every used pid, ordered by pid ascending.
+	posts: Vec<ViewedPost>,
+	/// `World.newest-first`, newest first.
+	newest_first: Vec<i64>,
+	/// `World.account-at` for every registered username.
+	accounts: Vec<Account>,
+	/// `World.session-at` for every used sid.
+	sessions: Vec<Session>,
+	/// The `true` entries of `World.follows`, ordered.
+	follows: Vec<(String, String)>,
+}
+
+fn world_view(conn: &mut SqliteConnection) -> WorldView {
+	let posts = load_posts(conn)
+		.into_iter()
+		.map(|row| {
+			let pid = row.0;
+			ViewedPost {
+				likes: likes_of(conn, pid),
+				replies: replies_of(conn, pid),
+				row,
+			}
+		})
+		.collect();
+	WorldView {
+		posts,
+		newest_first: newest_first(conn),
+		accounts: all_accounts(conn),
+		sessions: all_session_rows(conn),
+		follows: all_follows(conn),
+	}
+}
+
 /// A generated publish world: accounts with random default visibility, one
 /// active session for one of them, and a random text. The session's account
 /// is the `Account.default-visibility` source of `Step.successful-post`.
@@ -1014,6 +1077,158 @@ fn published_tweet_has_spec_fields(case: PublishTweetCase) -> TestResult {
 			&& likes_of(&mut conn, pid).is_empty()
 			&& replies_of(&mut conn, pid).is_empty()
 			&& newest_first(&mut conn) == vec![pid],
+	)
+}
+
+/// A generated world for the "everything else unchanged" clause of
+/// `Step.successful-post`: a `WorldFragment` of posts (with replies and
+/// likes) and of `World.follows` entries, accounts with random default
+/// visibility, one active session for one of them, and a random text. The
+/// fragment's post ids are ≤ 12, so the `AUTOINCREMENT`-allocated pid of the
+/// publish is guaranteed fresh (`PostIsNew`).
+#[derive(Clone, Debug)]
+struct UnchangedPublishCase {
+	frag: WorldFragment,
+	accounts: Vec<(String, String, Visibility)>,
+	session_username: String,
+	follows: Vec<(String, String)>,
+	text: String,
+}
+
+/// The publisher's session id. The `sessions` table is separate from `posts`,
+/// so it never collides with a generated post id.
+const UNCHANGED_PUBLISH_SID: i64 = 1;
+
+impl Arbitrary for UnchangedPublishCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let frag = WorldFragment::arbitrary(g);
+		let accounts: Vec<(String, String, Visibility)> =
+			unique_pairs(1 + usize::arbitrary(g) % 4, g)
+				.into_iter()
+				.map(|(u, p)| {
+					let vis = if u32::arbitrary(g) % 2 == 0 {
+						Visibility::Everyone
+					} else {
+						Visibility::FollowersOnly
+					};
+					(u, p, vis)
+				})
+				.collect();
+		let session_username = accounts[usize::arbitrary(g) % accounts.len()].0.clone();
+		// `World.follows` is a `String → String → Bool`, whose `true` entries
+		// are the unique (follower, followee) pairs of the schema's composite
+		// primary key, drawn from the small-name alphabet so they overlap with
+		// the accounts and the post authors.
+		let mut follows = Vec::new();
+		let mut seen = BTreeSet::new();
+		for _ in 0..(usize::arbitrary(g) % 6) {
+			let pair = (small_name(g), small_name(g));
+			if seen.insert(pair.clone()) {
+				follows.push(pair);
+			}
+		}
+		Self {
+			frag,
+			accounts,
+			session_username,
+			follows,
+			text: small_name(g),
+		}
+	}
+}
+
+fn seed_unchanged_publish_case(conn: &mut SqliteConnection, case: &UnchangedPublishCase) {
+	for (u, p, v) in &case.accounts {
+		seed_account_with_visibility(conn, u, p, *v);
+	}
+	seed_active_session(conn, UNCHANGED_PUBLISH_SID, &case.session_username);
+	seed_fragment(conn, &case.frag);
+	for (follower, followee) in &case.follows {
+		diesel::insert_into(follows::table)
+			.values((
+				follows::follower.eq(follower),
+				follows::followee.eq(followee),
+			))
+			.execute(conn)
+			.expect("seed follows");
+	}
+}
+
+/// Mirrors `ImplProofs.publish-without-parent-preserves-rest-of-world` — the
+/// projection of the "everything else unchanged" clause of
+/// `Step.successful-post` (`spec/Twitter.agda:390-396`) — and
+/// `ImplProofs.publish-without-parent-adds-no-replies` (its reply-list
+/// consequence), together with the prepend and freshness of
+/// `ImplProofs.published-tweet-fields` / `published-tweet-has-fresh-pid`.
+///
+/// The world is observed through [`world_view`], the materialization of the
+/// spec's `World` record: publishing over a world that already contains posts,
+/// replies, likes, accounts, sessions and follows leaves the fresh pid at the
+/// head of `newest-first` (the spec's prepend) and touches nothing else —
+/// dropping the created entry, the `after` view is identical to the `before`
+/// view in `post-at` (including every derived `Post.likes` and `Post.replies`),
+/// `account-at`, `session-at` and `follows`. The created entry itself has no
+/// parent and empty derived `likes`/`replies` (`new-post`: `parent ≡ nothing`,
+/// `likes ≡ []`, `replies ≡ []`), so no existing reply list gains the new pid
+/// (contrast `Step.successful-reply`, which is the rule that prepends into a
+/// parent's `replies`).
+#[quickcheck]
+fn publish_without_parent_preserves_rest_of_world(case: UnchangedPublishCase) -> TestResult {
+	let mut conn = mem();
+	seed_unchanged_publish_case(&mut conn, &case);
+
+	// The spec `World` before the publish.
+	let before = world_view(&mut conn);
+
+	let outcome = publish(&mut conn, UNCHANGED_PUBLISH_SID, &case.text)
+		.expect("publishing with a valid session must not error");
+	let PublishOutcome::Created { pid } = outcome else {
+		return TestResult::failed();
+	};
+
+	// The spec `World` after the publish.
+	let mut after = world_view(&mut conn);
+
+	// `PostIsNew.was-absent` (`published-tweet-has-fresh-pid`): the pid was
+	// absent from `post-at` — and hence from `newest-first` — before.
+	let pid_was_absent = before.posts.iter().all(|viewed| viewed.row.0 != pid)
+		&& !before.newest_first.contains(&pid);
+	// The spec's prepend: `pid ∷ World.newest-first before ≡ newest-first after`.
+	let mut expected_newest_first = vec![pid];
+	expected_newest_first.extend(before.newest_first.iter().copied());
+	let prepended = after.newest_first == expected_newest_first;
+	// The created entry: stored at the fresh pid with `new-post`'s shape —
+	// the given text, `parent ≡ nothing`, derived `likes ≡ []`, `replies ≡ []`
+	// (`published-tweet-fields`; a parentless post links into no reply list,
+	// `publish-without-parent-adds-no-replies`).
+	let created_is_new_post = after
+		.posts
+		.iter()
+		.find(|viewed| viewed.row.0 == pid)
+		.is_some_and(|viewed| {
+			viewed.row.2 == case.text
+				&& viewed.row.5.is_none()
+				&& viewed.likes.is_empty()
+				&& viewed.replies.is_empty()
+		});
+	// The "everything else unchanged" clause: dropping the created entry,
+	// every other `post-at` (with its derived `Post.likes` / `Post.replies`),
+	// every `account-at`, every `session-at` and every `World.follows` entry
+	// are identical before and after.
+	after.posts.retain(|viewed| viewed.row.0 != pid);
+	let rest_unchanged = after.posts == before.posts
+		&& after.accounts == before.accounts
+		&& after.sessions == before.sessions
+		&& after.follows == before.follows;
+	// No derived reply list gained the new pid: a parentless post is the
+	// parent of nothing (`publish-without-parent-adds-no-replies`).
+	let no_replies_added = after
+		.posts
+		.iter()
+		.all(|viewed| !viewed.replies.contains(&pid));
+
+	TestResult::from_bool(
+		pid_was_absent && prepended && created_is_new_post && rest_unchanged && no_replies_added,
 	)
 }
 

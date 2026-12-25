@@ -6,8 +6,8 @@ open import Data.Product                          using (∃-syntax; proj₁; pr
 open import Data.String                           using (String)
 open import Data.Sum                              using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.Definitions           using (DecidableEquality)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym;
-                                                         trans; subst)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; cong; refl;
+                                                         sym; trans; subst)
 open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
 open import Relation.Nullary.Negation.Core        using (¬_)
 
@@ -520,6 +520,57 @@ expired-publish-preserves-world :
   Step before (publish sid txt nothing) after expired →
   after ≡ before
 expired-publish-preserves-world (failed-access _) = refl
+
+-- The "everything else unchanged" clause of `Step.successful-post`
+-- (spec/Twitter.agda:390-396), projected out: besides storing `new-post` at
+-- the fresh pid (`published-tweet-fields`) and prepending it to
+-- `newest-first`, a parentless publish touches nothing else — every other
+-- `post-at`, every `account-at`, every `session-at`, and every `follows`
+-- entry are equal before and after. Pure inversion of the constructor's last
+-- argument.
+--
+-- Property test: publish_without_parent_preserves_rest_of_world.
+publish-without-parent-preserves-rest-of-world :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  (∀ {other-pids u1 u2 s} →
+    pid ≢ other-pids →
+    World.post-at before other-pids ≡ World.post-at after other-pids
+    ∧ World.account-at before u1    ≡ World.account-at after u1
+    ∧ World.session-at before s     ≡ World.session-at after s
+    ∧ World.follows before u1 u2    ≡ World.follows after u1 u2)
+publish-without-parent-preserves-rest-of-world (successful-post _ _ _ unchanged) = unchanged
+
+-- Helper used by `publish-without-parent-adds-no-replies` below: the derived
+-- `Post.replies` of a `World.post-at` lookup (the `replies` component of the
+-- stored post; `nothing` when the id has no post).
+replies-at : Maybe Post → Maybe (List PostId)
+replies-at (just p) = just (Post.replies p)
+replies-at nothing  = nothing
+
+-- Reply-side consequence of the unchanged clause: a parentless publish never
+-- links into an existing reply list. `Post.replies` is a stored field of
+-- `Post`, so the unchanged `post-at` of every other id (via congruence on
+-- `replies-at`) means no other post's reply list — and, since the created
+-- post has `Post.parent ≡ nothing` (`published-tweet-fields`), no derived
+-- reply list — changes. Contrast `Step.successful-reply`, which is exactly
+-- the rule that prepends to a parent's `replies`. The `sid` / `username`
+-- witnesses are carried into the proof only to instantiate the `u1`, `u2`, `s`
+-- of the unchanged clause, which the conclusion does not mention.
+--
+-- Property test: publish_without_parent_preserves_rest_of_world (the
+-- per-post `Post.replies` of the before/after `WorldView`s, over a generated
+-- world that already contains replies, plus the check that no derived reply
+-- list gains the fresh pid).
+publish-without-parent-adds-no-replies :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  ∀ {pid' : PostId} →
+  pid ≢ pid' →
+  replies-at (World.post-at before pid') ≡ replies-at (World.post-at after pid')
+publish-without-parent-adds-no-replies {sid = sid}
+  (successful-post {username = username} _ _ _ unchanged) neq =
+  cong replies-at (proj₁ (unchanged {u1 = username} {u2 = username} {s = sid} neq))
 
 --------------------------------------------------------------------------------
 --  Wire layer of `POST /api/post-tweet` (spec/Interface.agda)
