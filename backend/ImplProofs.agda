@@ -8,7 +8,7 @@ open import Data.List                               using (List; []; _∷_; leng
 open import Data.Product                            using (Σ; _,_; proj₁; proj₂)
                                                     renaming (_×_ to _×ₛ_)
 open import Relation.Binary.Definitions             using (DecidableEquality)
-open import Relation.Binary.PropositionalEquality   using (_≡_; refl; sym; trans; subst)
+open import Relation.Binary.PropositionalEquality   using (_≡_; refl; sym; trans; subst; cong)
 open import Relation.Nullary.Decidable.Core         using (Dec; yes; no)
 open import Relation.Nullary.Negation.Core          using (¬_)
 
@@ -165,6 +165,10 @@ entries-retain-ids-and-order decode-entries decode-entries-serialize es =
 maybe-true : {A : Set} → Maybe A → Bool
 maybe-true nothing = false
 maybe-true (just _) = true
+
+dec-true : {A : Set} → Dec A → Bool
+dec-true (yes _) = true
+dec-true (no _) = false
 
 CanHaveResult : World → SessionId → Set
 CanHaveResult w sid =
@@ -421,3 +425,146 @@ can-have-agrees-with-is-valid :
 can-have-agrees-with-is-valid w sid acc user =
   can-have-exact-equals-is-valid-status
     (World.account-at w) (World.session-at w sid) acc user
+
+false-not-true : false ≡ true → ⊥
+false-not-true ()
+
+matches-can-have :
+  {w : World} {sid : SessionId} →
+  Maybe (CanHaveResult w sid) → Account → String → Bool
+matches-can-have nothing _ _ = false
+matches-can-have (just (a , u , _)) acc user =
+  both (active u ≟active user) (just a ≟just acc)
+
+matches-mirror-active :
+  (w : World) (sid : SessionId) (u : String)
+  (p : World.session-at w sid ≡ active u) (acc : Account) (user : String)
+  (account : Maybe Account) (q : World.account-at w u ≡ account) →
+  matches-can-have
+    (can-have-valid-session-account w sid u account p q) acc user
+  ≡ can-have-exact-active u account acc user
+matches-mirror-active w sid u p acc user nothing q = refl
+matches-mirror-active w sid u p acc user (just a) q = refl
+
+matches-mirror-status :
+  (w : World) (sid : SessionId) (s : SessionStatus)
+  (p : World.session-at w sid ≡ s) (acc : Account) (user : String) →
+  matches-can-have (can-have-valid-session-status w sid s p) acc user
+  ≡ can-have-exact-status (World.account-at w) s acc user
+matches-mirror-status w sid unused p acc user = refl
+matches-mirror-status w sid revoked p acc user = refl
+matches-mirror-status w sid (active u) p acc user =
+  matches-mirror-active w sid u p acc user (World.account-at w u) refl
+
+can-have-exact-matches-agrees-with-mirror-result :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  can-have-exact-matches w sid acc user
+  ≡ matches-can-have (can-have-valid-session-mirror w sid) acc user
+can-have-exact-matches-agrees-with-mirror-result w sid acc user =
+  sym (matches-mirror-status w sid (World.session-at w sid) refl acc user)
+
+active-and-accounted-status-valid :
+  (account-at : String → Maybe Account) (s : SessionStatus)
+  (acc : Account) (user : String) →
+  s ≡ active user → account-at user ≡ just acc →
+  active-and-accounted-status account-at s ≡ true
+active-and-accounted-status-valid account-at .(active user) acc user refl q
+  rewrite q = refl
+
+active-and-accounted-of-valid :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  ValidSession w sid acc user →
+  active-and-accounted w sid ≡ true
+active-and-accounted-of-valid w sid acc user (valid-session p q) =
+  active-and-accounted-status-valid
+    (World.account-at w) (World.session-at w sid) acc user p q
+
+mirror-succeeds-of-valid :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  ValidSession w sid acc user →
+  maybe-true (can-have-valid-session-mirror w sid) ≡ true
+mirror-succeeds-of-valid w sid acc user vs =
+  trans (validation-succeeds-iff-active-and-accounted w sid)
+    (active-and-accounted-of-valid w sid acc user vs)
+
+-- Bridges the executable mirror to the spec's can-have-valid-session:
+-- validation succeeds exactly when the spec decision is `yes`.
+can-have-valid-session-spec-agrees :
+  (w : World) (sid : SessionId) →
+  maybe-true (can-have-valid-session-mirror w sid)
+  ≡ dec-true (can-have-valid-session w sid)
+can-have-valid-session-spec-agrees w sid
+  with can-have-valid-session w sid in d
+     | can-have-valid-session-mirror w sid in m
+... | yes r | just r' = refl
+... | yes (acc , user , vs) | nothing =
+  ⊥-elim (false-not-true
+    (trans (sym (cong maybe-true m)) (mirror-succeeds-of-valid w sid acc user vs)))
+... | no ¬r | just r' = ⊥-elim (¬r r')
+... | no ¬r | nothing = refl
+
+both-true :
+  {A B : Set} (d1 : Dec A) (d2 : Dec B) →
+  both d1 d2 ≡ true → A ×ₛ B
+both-true (yes a) (yes b) _ = a , b
+both-true (yes _) (no _) ()
+both-true (no _) _ ()
+
+both-true-of :
+  {A B : Set} (d1 : Dec A) (d2 : Dec B) → A → B →
+  both d1 d2 ≡ true
+both-true-of (yes _) (yes _) _ _ = refl
+both-true-of (yes _) (no ¬b) _ b = ⊥-elim (¬b b)
+both-true-of (no ¬a) _ a _ = ⊥-elim (¬a a)
+
+is-valid-status-complete :
+  (s : SessionStatus) (acc : Account) (user : String)
+  (account : Maybe Account) →
+  s ≡ active user → account ≡ just acc →
+  is-valid-status s acc user account ≡ true
+is-valid-status-complete unused _ _ _ () _
+is-valid-status-complete revoked _ _ _ () _
+is-valid-status-complete (active u) _ _ nothing _ ()
+is-valid-status-complete (active u) acc user (just a) refl refl =
+  both-true-of (active u ≟active user) (just a ≟just acc) refl refl
+
+is-valid-status-sound :
+  (s : SessionStatus) (acc : Account) (user : String)
+  (account : Maybe Account) →
+  is-valid-status s acc user account ≡ true →
+  s ≡ active user ×ₛ account ≡ just acc
+is-valid-status-sound unused _ _ _ ()
+is-valid-status-sound revoked _ _ _ ()
+is-valid-status-sound (active u) acc user nothing ()
+is-valid-status-sound (active u) acc user (just a) eq =
+  both-true (active u ≟active user) (just a ≟just acc) eq
+
+is-valid-session-mirror-complete :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  ValidSession w sid acc user →
+  is-valid-session-mirror w sid acc user ≡ true
+is-valid-session-mirror-complete w sid acc user (valid-session p q) =
+  is-valid-status-complete
+    (World.session-at w sid) acc user (World.account-at w user) p q
+
+is-valid-session-mirror-sound :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  is-valid-session-mirror w sid acc user ≡ true →
+  ValidSession w sid acc user
+is-valid-session-mirror-sound w sid acc user eq =
+  let p , q = is-valid-status-sound
+        (World.session-at w sid) acc user (World.account-at w user) eq
+  in valid-session p q
+
+-- Bridges the executable mirror to the spec's is-valid-session:
+-- the boolean result agrees with the spec decision for the same account/user.
+is-valid-session-spec-agrees :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  is-valid-session-mirror w sid acc user
+  ≡ dec-true (is-valid-session w sid acc user)
+is-valid-session-spec-agrees w sid acc user
+  with is-valid-session w sid acc user
+... | yes vs = is-valid-session-mirror-complete w sid acc user vs
+... | no ¬vs with is-valid-session-mirror w sid acc user in b
+...   | true = ⊥-elim (¬vs (is-valid-session-mirror-sound w sid acc user b))
+...   | false = refl

@@ -2,13 +2,12 @@
 pub struct SessionId(u64);
 
 impl SessionId {
-	pub fn new(_id: u64) -> Self {
-		unimplemented!("SessionId::new")
+	pub fn new(id: u64) -> Self {
+		Self(id)
 	}
 
 	pub fn value(&self) -> u64 {
-		let _ = self.0;
-		unimplemented!("SessionId::value")
+		self.0
 	}
 }
 
@@ -28,28 +27,41 @@ pub struct ValidSession<A> {
 pub trait SessionLookup {
 	type Account;
 
+	/// Returns the status of `sid`.
+	///
+	/// Unknown session IDs must return [`SessionStatus::Unused`], matching
+	/// the total `World.session-at` function in `spec/Twitter.agda`.
 	fn session_status(&self, sid: SessionId) -> SessionStatus;
 
 	fn account_at(&self, username: &str) -> Option<Self::Account>;
 }
 
 pub fn can_have_valid_session<S: SessionLookup>(
-	_world: &S,
-	_sid: SessionId,
+	world: &S,
+	sid: SessionId,
 ) -> Option<ValidSession<S::Account>> {
-	unimplemented!("can_have_valid_session")
+	match world.session_status(sid) {
+		SessionStatus::Active(username) => world
+			.account_at(&username)
+			.map(|account| ValidSession { username, account }),
+		SessionStatus::Unused | SessionStatus::Revoked => None,
+	}
 }
 
 pub fn is_valid_session<S: SessionLookup>(
-	_world: &S,
-	_sid: SessionId,
-	_username: &str,
-	_account: &S::Account,
+	world: &S,
+	sid: SessionId,
+	username: &str,
+	account: &S::Account,
 ) -> bool
 where
 	S::Account: PartialEq,
 {
-	unimplemented!("is_valid_session")
+	matches!(world.session_status(sid), SessionStatus::Active(user) if user == username)
+		&& matches!(
+			world.account_at(username),
+			Some(found) if &found == account
+		)
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ Shared summary/entry payload for hydrated timelines and batch tweet lookup
   decimal-string `tweet_id` convention. Spec files are unchanged; this shared
   type replaces the pending contract todo for hydrated timeline/batch lookup.
 
-## Session validation helper — contract and stub task
+## Session validation helper — contract and implementation
 
 Accepted contract mirrored from `spec/Twitter.agda:58-61, 145-154, 248-281`;
 spec files are unchanged:
@@ -46,11 +46,23 @@ spec files are unchanged:
   conflated with invalid sessions; invalid sessions correspond to `expired`
   and the future HTTP 401 `outdated-login-token` mapping.
 
-Delegated task (tests and proofs stage; production behavior deliberately left
-unimplemented):
+Delegated task (implementation stage; production behavior now complete):
 
-- Added `backend/src/session.rs` type/signature stubs with `unimplemented!()`
-  and exported it from `src/lib.rs`.
+- Implemented `SessionId::{new,value}`, `can_have_valid_session`, and
+  `is_valid_session` in `backend/src/session.rs` directly over `SessionLookup`.
+- `can_have_valid_session` matches `Unused`/`Revoked` to `None` and looks up
+  the account only for `Active(username)`, returning `Some(ValidSession)` only
+  when `account_at` finds the account.
+- `is_valid_session` checks that the session is `Active(username)` and that
+  `account_at(username)` equals the supplied account, without cloning the
+  account (it compares by reference).
+- Kept the helper pure: no Diesel, Rocket, serialization, schema, HTTP, or
+  endpoint changes; callers retain `Option<SessionId>` for anonymous requests.
+- Documented the `SessionLookup::session_status` contract directly on the trait
+  method: unknown IDs must return `SessionStatus::Unused`, matching the total
+  `World.session-at` function.
+- Added `backend/src/session.rs` type/signature stubs and exported it from
+  `src/lib.rs` (previous stage, now implemented).
 - Added unit tests covering unknown/unused, revoked, active-without-account,
   active owner without account, active-with-account owner return, exact
   username/account matching, and missing session IDs.
@@ -68,13 +80,33 @@ unimplemented):
   of success from active+account, returned owner fields, rejection of
   unused/revoked/missing-account sessions, and agreement with `is-valid`;
   no postulates were added.
+- Added machine-checked bridges to the actual spec decision procedures:
+  - `can-have-valid-session-spec-agrees`: mirror `maybe-true` equals
+    `dec-true` of spec `Twitter.can-have-valid-session`.
+  - `is-valid-session-spec-agrees`: `is-valid-session-mirror` equals
+    `dec-true` of spec `Twitter.is-valid-session` for the same account/user.
+  - `can-have-exact-matches-agrees-with-mirror-result`: ties
+    `can-have-exact-matches` directly to the actual
+    `can-have-valid-session-mirror` result rather than only to
+    `is-valid-session-mirror`, closing the previous review gap.
 - Verified in the Nix dev shell:
   - `cargo fmt --check`: pass
   - `cargo clippy --all-targets -- -D warnings`: pass
   - `agda ImplProofs.agda`: pass
-  - `cargo test`: 9 existing tweet-summary tests pass; all 11 new session
-    tests fail with `not implemented` panics from the deliberate production
-    stubs, ready for the implementation stage.
+  - `cargo test`: all 20 tests pass (9 tweet-summary plus 7 session unit and
+    4 QuickCheck properties).
+- Re-verified after adding the doc comment and spec-bridge proofs in the Nix
+  dev shell: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test` (20 passed), and `agda ImplProofs.agda` all pass; `nix run .`
+  still runs the packaged binary.
+- Accepted decision: implemented the helper without changing the public API,
+  tests, spec, or persistence/HTTP layers; added the trait-contract doc
+  comment and spec-bridge proofs; the change remains uncommitted per the
+  current task instruction.
+- Accepted decision: the spec-bridge theorems are proof-only over
+  `spec/Twitter.agda` decision procedures and therefore have no executable
+  Rust counterpart; the four QuickCheck properties remain aligned one-to-one
+  with their named Agda mirror theorems.
 - Accepted decision: the Agda agreement proof uses explicit `Dec` elimination
   and a shared `both` helper over `SessionStatus` values so proofs do not rely
   on ill-typed with-abstractions over proof-carrying session results; all
@@ -116,9 +148,9 @@ unimplemented):
 
 ## Next
 
-- Implement the stubbed session validation helpers and `SessionId::{new,value}`
-  in `src/session.rs` so the 11 session unit/QuickCheck tests pass while
-  keeping the Agda proofs aligned.
+- Integrate `session::can_have_valid_session`/`is_valid_session` with the
+  future real `World`/persistence `SessionLookup` implementation and timeline
+  read authorization paths.
 - Integrate the summary DTOs with the read layer and hydrated timeline /
   batch tweet lookup endpoints; keep unavailable reasons non-disclosing and
   build entries from authorized projections only.
