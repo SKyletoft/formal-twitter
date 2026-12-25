@@ -1,5 +1,13 @@
 # Tasks
 
+- [ ] Extract route path literals and line numbers for `to-request` cases `post-tweet` and `post-reply` (spec/Interface.agda lines 52-73)
+- [ ] Extract route path literals and line numbers for `to-request` cases `delete-tweet`, `like`, and `unlike` (spec/Interface.agda lines 74-103)
+- [ ] Extract route path literals and line numbers for `to-request` cases `follow` and `unfollow` (spec/Interface.agda lines 104-123)
+- [ ] Extract route path literals and line numbers for `to-request` cases `get-tweet` authenticated and unauthenticated (spec/Interface.agda lines 124-142)
+- [ ] Extract route path literals and line numbers for `to-request` cases `global-timeline` authenticated and unauthenticated (spec/Interface.agda lines 143-161)
+- [ ] Extract route path literals and line numbers for `to-request` cases `private-timeline`, `logout`, and `login` (spec/Interface.agda lines 162-190)
+- [ ] Extract route path literal and line number for `to-request` case `signup` (spec/Interface.agda line 191)
+- [ ] Consolidate all extracted route path literals into a single line-numbered inventory table
 - [ ] Open `backend/src/request_validation.rs` and locate the `pub enum Request` declaration
 - [ ] Find the `Post(PostTweet)` variant within the `Request` enum
 - [ ] Record the line number of the `Request::Post` variant declaration
