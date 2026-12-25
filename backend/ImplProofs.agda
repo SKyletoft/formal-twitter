@@ -248,6 +248,13 @@ sp-only-valid-replies sp =
 -- `posts_migration_upgrade_preserves_spec_world`, which checks exactly these
 -- hypotheses (post-at and newest-first unchanged by the migration) and
 -- conclusions (only-valid-posts, no-duplicate-posts, only-valid-replies).
+--
+-- The same lemma is the matching proof for the Rocket bootstrap's reentrancy
+-- and persist-before-serving property tests (`bootstrap_restart_preserves_stored_world`,
+-- `bootstrap_persists_published_post` in `tests/properties.rs`): a reentrant
+-- startup runs no pending migrations, so it too leaves `sp-post-at` and
+-- `sp-newest-first` unchanged and therefore preserves the three invariants.
+-- The bootstrap introduces no new spec invariant, so no new lemma is required.
 migration-preserves-post-invariants :
   ∀ {before after : StoredPosts}
     {pat : ∀ {pid} →
@@ -423,7 +430,9 @@ failed-access-preserves-world (failed-access _) = refl
 -- applied to those components). This is exactly what the created row must
 -- contain.
 --
--- Property test: published_tweet_has_spec_fields.
+-- Property tests: published_tweet_has_spec_fields, and
+-- bootstrap_persists_published_post (the same fields, checked across a
+-- reentrant restart of the managed persistent database).
 published-tweet-fields :
   ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
   Step before (publish sid txt nothing) after (created-post pid) →
@@ -458,7 +467,9 @@ published-tweet-fields {before} {after} {sid} {txt} {pid}
 -- `World.only-valid-posts`) — never appears in `newest-first before`. The
 -- `AUTOINCREMENT` allocator is what makes this hold for the implementation.
 --
--- Property test: successive_publishes_allocate_fresh_pids.
+-- Property tests: successive_publishes_allocate_fresh_pids,
+-- fresh_pid_allocation_survives_restart (the latter also across a reentrant
+-- restart, where the allocator state is persisted).
 published-tweet-has-fresh-pid :
   ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
   Step before (publish sid txt nothing) after (created-post pid) →
@@ -478,7 +489,9 @@ published-tweet-has-fresh-pid {before} {after} {sid} {txt} {pid}
 -- `allocations-distinct`; the property test checks it for every pair of a
 -- generated publish sequence (and its iterated generalizations).
 --
--- Property test: successive_publishes_allocate_fresh_pids.
+-- Property tests: successive_publishes_allocate_fresh_pids,
+-- fresh_pid_allocation_survives_restart (the latter also across a reentrant
+-- restart, where the allocator state is persisted).
 successive-publishes-allocate-distinct-pids :
   ∀ {before after₁ after₂ : World} {sid : SessionId} {txt : String}
     {pid₁ pid₂ : PostId} →
