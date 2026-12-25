@@ -1,6 +1,20 @@
 # Tasks
 
-- [ ] Enumerate every valid POST /api/post-tweet request shape from `post-tweet` in `spec/Interface.agda` and `publish` in `spec/Twitter.agda`
+- [ ] Enumerate all valid `Action` request shapes and fields from `spec/Interface.agda` and `spec/Twitter.agda`, grouped by endpoint
+- [ ] Extract covered valid POST /api/post-tweet shapes from unit and property tests in `backend/src/request_validation.rs` and `post_validation.rs`, recording test names and line numbers
+- [ ] Extract covered valid POST /api/post-reply, delete-tweet, like-tweet, and unlike-tweet shapes from tests with names and line numbers
+- [ ] Extract covered valid POST /api/follow-user, unfollow-user, and get-tweet shapes from tests with names and line numbers
+- [ ] Extract covered valid POST /api/global-timeline, private-timeline, login, signup, and logout shapes from tests with names and line numbers
+- [ ] Extract covered valid token shapes (zero, canonical decimal, leading zeros, `u64::MAX`) and locate each covering test with file:line
+- [ ] Extract covered valid text/content shapes (empty, whitespace, ASCII punctuation, multibyte UTF-8, quotes/backslashes) with test names and file:line
+- [ ] Extract covered valid body-framing shapes (LF, CRLF, mixed, Content-Length, line counts) with test names and file:line
+- [ ] Extract covered valid optional-auth shapes for get-tweet and global-timeline with and without token, with test names and file:line
+- [ ] Extract covered valid tweet-id, limit, username, and password shapes from unit and property tests with names and file:line
+- [ ] Cross-check extracted test names and line numbers against `backend/src` and `backend/tests` to verify each file:line reference resolves
+- [ ] Diff spec-derived valid shapes against covered shapes per endpoint and list each uncovered shape with spec reference
+- [ ] Verify each candidate uncovered shape is absent from property tests and network integration tests before finalizing
+- [ ] Deduplicate uncovered valid shapes across endpoint groups and attach nearest related test name and file:line evidence
+- [ ] Produce the final single consolidated list of uncovered valid shapes with test names and file:line references
 - [ ] Inventory the currently covered post-tweet shapes in `backend/ImplProofs.agda` and `backend/src/request_validation.rs`
 - [ ] Add matching tests/proofs for token rendering shapes (zero, canonical decimals, leading zeros, overflow)
 - [ ] Add matching tests/proofs for text content shapes (empty, ASCII, Unicode, escaped, single-line)
