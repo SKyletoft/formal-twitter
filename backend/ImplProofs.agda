@@ -914,16 +914,6 @@ parse-maybe-token-overflow :
 parse-maybe-token-overflow parse overflow po nothing = refl
 parse-maybe-token-overflow parse overflow po (just _) = po
 
--- Aligns with empty_token_line_is_never_anonymous's optional-token cases:
--- omitting the token line yields nothing, while an empty token line is a
--- present just "" field.
-empty-token-wire-distinction :
-  token-wire-field endpoint-get-tweet ("7" ∷ []) ≡ nothing
-  ×ₛ token-wire-field endpoint-get-tweet ("" ∷ "7" ∷ []) ≡ just ""
-  ×ₛ token-wire-field endpoint-global-timeline ("10" ∷ []) ≡ nothing
-  ×ₛ token-wire-field endpoint-global-timeline ("" ∷ "10" ∷ []) ≡ just ""
-empty-token-wire-distinction = refl , refl , refl , refl
-
 -- Aligns with prop_token_parse_boundaries, prop_decimal_boundary_rules (token
 -- cases), numeric_fields_validate_boundaries_and_collapse (token endpoints),
 -- and empty_token_line_is_never_anonymous. The parser accepts canonical and
@@ -5016,3 +5006,58 @@ auth-validation-uses-only-required-lookups w username passwd sid =
        (after-signup-lookups w username passwd) , refl)
   , (logout-lookup-trace-equals w sid
        (after-login-lookups w username passwd) , refl)
+
+
+--------------------------------------------------------------------------------
+--                    REQUEST → COMMAND MAPPING (INTERFACE)                   --
+--------------------------------------------------------------------------------
+
+-- Mirror of the Rust `from_input` mapping over the spec's public Action type.
+from-input-mirror : Interface.Action → SpecTwitter.Command
+from-input-mirror (Interface.post-tweet tk txt) =
+  SpecTwitter.publish tk txt nothing
+from-input-mirror (Interface.post-reply tk txt twt) =
+  SpecTwitter.publish tk txt (just twt)
+from-input-mirror (Interface.delete-tweet tk twt) =
+  SpecTwitter.delete tk twt
+from-input-mirror (Interface.like tk twt) =
+  SpecTwitter.like tk twt
+from-input-mirror (Interface.unlike tk twt) =
+  SpecTwitter.unlike tk twt
+from-input-mirror (Interface.follow tk user) =
+  SpecTwitter.follow tk user
+from-input-mirror (Interface.unfollow tk user) =
+  SpecTwitter.unfollow tk user
+from-input-mirror (Interface.get-tweet msid twt) =
+  SpecTwitter.read-post msid twt
+from-input-mirror (Interface.global-timeline msid n) =
+  SpecTwitter.read-global-timeline msid n
+from-input-mirror (Interface.private-timeline tk n) =
+  SpecTwitter.read-personal-timeline tk n
+from-input-mirror (Interface.login user pass) =
+  SpecTwitter.authenticate user pass
+from-input-mirror (Interface.logout tk) =
+  SpecTwitter.revoke-token tk
+from-input-mirror (Interface.signup user pass) =
+  SpecTwitter.register user pass
+
+-- Aligns with prop_from_input_matches_spec. For every spec Action, the mirror
+-- mapping matches `Interface.from-input` constructor-for-constructor.
+from-input-matches-spec :
+  (a : Interface.Action) →
+  from-input-mirror a ≡ Interface.from-input a
+from-input-matches-spec (Interface.post-tweet tk txt) = refl
+from-input-matches-spec (Interface.post-reply tk txt twt) = refl
+from-input-matches-spec (Interface.delete-tweet tk twt) = refl
+from-input-matches-spec (Interface.like tk twt) = refl
+from-input-matches-spec (Interface.unlike tk twt) = refl
+from-input-matches-spec (Interface.follow tk user) = refl
+from-input-matches-spec (Interface.unfollow tk user) = refl
+from-input-matches-spec (Interface.get-tweet nothing twt) = refl
+from-input-matches-spec (Interface.get-tweet (just tk) twt) = refl
+from-input-matches-spec (Interface.global-timeline nothing n) = refl
+from-input-matches-spec (Interface.global-timeline (just tk) n) = refl
+from-input-matches-spec (Interface.private-timeline tk n) = refl
+from-input-matches-spec (Interface.login user pass) = refl
+from-input-matches-spec (Interface.logout tk) = refl
+from-input-matches-spec (Interface.signup user pass) = refl

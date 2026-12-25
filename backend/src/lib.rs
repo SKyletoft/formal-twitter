@@ -1,6 +1,7 @@
 pub mod auth_validation;
 pub mod http_error;
 pub mod interaction_validation;
+pub mod interface;
 pub mod post_validation;
 pub mod read_validation;
 pub mod request_validation;
