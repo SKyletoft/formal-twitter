@@ -1,6 +1,14 @@
 # Tasks
 
-- [ ] Inventory malformed route shape: trailing slash
+- [ ] Identify the tweet encoding/decoding round-trip laws in `spec/Twitter.agda` and `spec/Interface.agda` (request `to-request` vs `decode_request`, tweet/response rendering vs JSON parsing)
+- [ ] Inventory existing round-trip tests and properties for tweet requests and tweet responses in `backend/src/`
+- [ ] Add unit tests that `decode_request(encode_request(tweet_request))` equals the original tweet request
+- [ ] Add unit tests that `encode_request(decode_request(valid_tweet_wire))` yields the canonical wire form
+- [ ] Add unit tests that tweet summary JSON output decodes back to the same `TweetSummary` (id, username, text, likes, replies)
+- [ ] Add QuickCheck property test covering valid tweet request encode/decode equivalence
+- [ ] Add QuickCheck property test covering tweet summary render/parse equivalence
+- [ ] Add matching proofs for the new round-trip tests and properties in `backend/ImplProofs.agda`, removing any unrelated or redundant proofs
+- [ ] Run Agda typecheck without postulates, all tests, `cargo fmt`, and clippy in the Nix devShell
 - [ ] Inventory malformed route shape: case variant
 - [ ] Inventory malformed route shape: query string
 - [ ] Inventory malformed route shape: duplicate slash
