@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Implement Diesel-backed loading and saving of the complete `World` model from/to SQLite, including reconstruction of accounts, sessions, posts, replies, likes, follows, and `newest-first`, with transactional writes that preserve `World` invariants.
+- [ ] Add Diesel SQLite schema declarations and migrations for the formal-twitter backend covering accounts, sessions, posts, replies, likes, follows, used post IDs, and used session IDs, with columns and constraints that represent every `World` field and invariant.
+- [ ] Implement SQLite loading and saving for accounts and sessions, including default visibility, session statuses, used session IDs, and duplicate-username handling.
+- [ ] Implement SQLite loading and saving for posts and replies, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
+- [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
+- [ ] Implement reconstruction of a complete `World` from SQLite, including newest-first post ordering and validation against all `World` invariants.
+- [ ] Implement transactional full-`World` persistence to SQLite so writes are atomic and preserve invariants across accounts, sessions, posts, replies, likes, follows, used IDs, and newest-first ordering.
 - [ ] Implement idempotent database initialization and reentrant startup from an existing SQLite database, ensuring migrations run safely on an existing persistent database and that domain state reloads correctly after restart without recreating or losing data.
 - [ ] Add unit and integration tests covering `World` invariant validation, SQLite migration/idempotency, persistence round-trips, and reentrant startup from an existing database.
 - [ ] Implement reply publishing in the formal Twitter Rust backend so replies inherit their parent tweet's visibility and are returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
