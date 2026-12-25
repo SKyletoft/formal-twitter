@@ -100,13 +100,6 @@ mod tests {
 		replies.iter().map(|id| id.value().to_string()).collect()
 	}
 
-	fn entry_id(entry: &TweetEntry) -> TweetId {
-		match entry {
-			TweetEntry::Available(summary) => summary.id,
-			TweetEntry::Unavailable(id) => *id,
-		}
-	}
-
 	impl Arbitrary for TweetId {
 		fn arbitrary(g: &mut Gen) -> Self {
 			const BOUNDARIES: [u64; 6] = [
@@ -138,20 +131,6 @@ mod tests {
 				u64::arbitrary(g),
 				Vec::arbitrary(g),
 			)
-		}
-
-		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
-			empty_shrinker()
-		}
-	}
-
-	impl Arbitrary for TweetEntry {
-		fn arbitrary(g: &mut Gen) -> Self {
-			if bool::arbitrary(g) {
-				TweetEntry::Available(TweetSummary::arbitrary(g))
-			} else {
-				TweetEntry::Unavailable(TweetId::arbitrary(g))
-			}
 		}
 
 		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
@@ -272,31 +251,5 @@ mod tests {
 		let value: Value = serde_json::from_str(&encoded).expect("entry should decode as JSON");
 
 		value == json!({"id": id.value().to_string(), "unavailable": true})
-	}
-
-	// Mirrors ImplProofs.entries-retain-ids-and-order.
-	#[quickcheck]
-	fn prop_entries_retain_ids_and_order(entries: Vec<TweetEntry>) -> bool {
-		let encoded = serde_json::to_string(&entries).expect("entries should serialize");
-		let value: Value = serde_json::from_str(&encoded).expect("entries should decode as JSON");
-		let Some(array) = value.as_array() else {
-			return false;
-		};
-		if array.len() != entries.len() {
-			return false;
-		}
-
-		entries.iter().zip(array).all(|(entry, value)| {
-			let Some(object) = value.as_object() else {
-				return false;
-			};
-			let expected_id = entry_id(entry).value().to_string();
-			let id_matches = object.get("id") == Some(&Value::String(expected_id));
-			let availability_matches = match entry {
-				TweetEntry::Available(_) => object.get("unavailable").is_none(),
-				TweetEntry::Unavailable(_) => object.get("unavailable") == Some(&Value::Bool(true)),
-			};
-			id_matches && availability_matches
-		})
 	}
 }

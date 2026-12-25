@@ -6,7 +6,7 @@ open import Agda.Builtin.String                     using (String)
 open import Data.Empty                              using (⊥; ⊥-elim)
 open import Data.Nat.Base                           using (zero; suc; _≤_; z≤n; s≤s)
 open import Level                                  using (Level)
-open import Data.List                               using (List; []; _∷_; length; map;
+open import Data.List                               using (List; []; _∷_; length;
                                                           filter; filterᵇ; take)
 open import Data.Product                            using (Σ; _,_; proj₁; proj₂)
                                                     renaming (_×_ to _×ₛ_)
@@ -74,22 +74,6 @@ serialize-entry (available s) = serialize-summary s
 serialize-entry (unavailable tid) =
   "{\"id\":\"" ++ serialize-id tid ++ "\",\"unavailable\":true}"
 
-show-entries : List Entry → String
-show-entries [] = ""
-show-entries (e ∷ []) = serialize-entry e
-show-entries (e ∷ xs@(_ ∷ _)) = serialize-entry e ++ "," ++ show-entries xs
-
-serialize-entries : List Entry → String
-serialize-entries es = "[" ++ show-entries es ++ "]"
-
-entry-id : Entry → TweetId
-entry-id (available s) = Summary.id s
-entry-id (unavailable tid) = tid
-
-entry-available : Entry → Bool
-entry-available (available _) = true
-entry-available (unavailable _) = false
-
 -- Interface.agda postulates escape, show and _++_ without defining their
 -- concrete wire behaviour, so wire decoding cannot be inverted concretely.
 -- Each theorem below therefore takes the decoder and the relevant inverse law
@@ -146,20 +130,6 @@ unavailable-entry-only-id-and-marker :
       ≡ "{\"id\":\"" ++ serialize-id tid ++ "\",\"unavailable\":true}"
 unavailable-entry-only-id-and-marker decode-entry decode-entry-serialize tid =
   decode-entry-serialize (unavailable tid) , refl
-
--- Aligns with prop_entries_retain_ids_and_order.
-entries-retain-ids-and-order :
-  (decode-entries : String → Maybe (List Entry))
-  (decode-entries-serialize :
-    (es : List Entry) → decode-entries (serialize-entries es) ≡ just es)
-  (es : List Entry) →
-  Σ (List Entry) (λ ds →
-    decode-entries (serialize-entries es) ≡ just ds
-    ×ₛ map entry-id ds ≡ map entry-id es
-    ×ₛ map entry-available ds ≡ map entry-available es
-    ×ₛ length ds ≡ length es)
-entries-retain-ids-and-order decode-entries decode-entries-serialize es =
-  es , decode-entries-serialize es , refl , refl , refl
 
 --------------------------------------------------------------------------------
 --                           SESSION VALIDATION                               --
@@ -992,19 +962,386 @@ take-length≤n zero xs = z≤n
 take-length≤n (suc n) [] = z≤n
 take-length≤n (suc n) (x ∷ xs) = s≤s (take-length≤n n xs)
 
-take-length≤length :
-  (n : Nat) {A : Set} (xs : List A) →
-  length (take n xs) ≤ length xs
-take-length≤length zero xs = z≤n
-take-length≤length (suc n) [] = z≤n
-take-length≤length (suc n) (x ∷ xs) =
-  s≤s (take-length≤length n xs)
 
--- Aligns with prop_take_first_returns_prefix_within_bounds.
-take-first-returns-prefix-and-bounded :
-  (limit : Nat) (ids : List PostId) →
-  take-first-mirror limit ids ≡ take limit ids
-  ×ₛ length (take-first-mirror limit ids) ≤ limit
-  ×ₛ length (take-first-mirror limit ids) ≤ length ids
-take-first-returns-prefix-and-bounded limit ids =
-  refl , take-length≤n limit ids , take-length≤length limit ids
+--------------------------------------------------------------------------------
+--                            TIMELINE SELECTION                              --
+--------------------------------------------------------------------------------
+
+authenticated-result :
+  (w : World) (sid : SessionId) →
+  Maybe (CanHaveResult w sid) → Nat → List PostId → Result
+authenticated-result w sid nothing _ _ = expired
+authenticated-result w sid (just _) limit ids =
+  returned-timeline (take-first-mirror limit ids)
+
+public-selection-mirror : World → Nat → Result
+public-selection-mirror w limit =
+  returned-timeline
+    (take-first-mirror limit
+      (filter-public-mirror w (World.newest-first w)))
+
+authenticated-selection-mirror : World → SessionId → Nat → Result
+authenticated-selection-mirror w sid limit =
+  authenticated-result w sid
+    (can-have-valid-session-mirror w sid)
+    limit
+    (filter-readable-mirror w sid (World.newest-first w))
+
+personal-result :
+  (w : World) (sid : SessionId) →
+  Maybe (CanHaveResult w sid) → Nat → List PostId → Result
+personal-result w sid nothing _ _ = expired
+personal-result w sid (just (_ , user , _)) limit ids =
+  returned-timeline
+    (take-first-mirror limit
+      (filter-followed-authors-mirror w user ids))
+
+personal-selection-mirror : World → SessionId → Nat → Result
+personal-selection-mirror w sid limit =
+  personal-result w sid
+    (can-have-valid-session-mirror w sid)
+    limit
+    (filter-readable-mirror w sid (World.newest-first w))
+
+authenticated-spec-result :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  Dec (CanHaveResult w sid) →
+  Result
+authenticated-spec-result w sid limit (no _) = expired
+authenticated-spec-result w sid limit (yes _) =
+  returned-timeline
+    (take limit
+      (filter (can-read-post w sid) (World.newest-first w)))
+
+personal-spec-result :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  Dec (CanHaveResult w sid) →
+  Result
+personal-spec-result w sid limit (no _) = expired
+personal-spec-result w sid limit (yes (_ , user , _)) =
+  returned-timeline
+    (take limit
+      (filterᵇ (follows-post-author w user)
+        (filter (can-read-post w sid) (World.newest-first w))))
+
+-- Aligns with prop_public_selection_matches_spec.
+public-selection-spec :
+  (w : World) (limit : Nat) →
+  public-selection-mirror w limit
+  ≡ returned-timeline
+      (take limit (filter (is-post-public w) (World.newest-first w)))
+public-selection-spec w limit =
+  cong (λ xs → returned-timeline (take limit xs))
+    (filter-public-mirror-spec w (World.newest-first w))
+
+mirror-nothing-from-no :
+  (w : World) (sid : SessionId) →
+  ¬ CanHaveResult w sid →
+  can-have-valid-session-mirror w sid ≡ nothing
+mirror-nothing-from-no w sid ¬r
+  with can-have-valid-session-mirror w sid in m
+... | nothing = refl
+... | just r = ⊥-elim (¬r r)
+
+mirror-just-from-valid :
+  (w : World) (sid : SessionId) (acc : Account) (user : String) →
+  ValidSession w sid acc user →
+  Σ (CanHaveResult w sid)
+    (λ r → can-have-valid-session-mirror w sid ≡ just r)
+mirror-just-from-valid w sid acc user vs
+  with can-have-valid-session-mirror w sid in m
+... | just r = r , refl
+... | nothing =
+  ⊥-elim (false-not-true
+    (trans (sym (cong maybe-true m))
+      (mirror-succeeds-of-valid w sid acc user vs)))
+
+authenticated-selection-nothing :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  authenticated-selection-mirror w sid limit ≡ expired
+authenticated-selection-nothing w sid limit eqm =
+  subst
+    (λ m → authenticated-result w sid m limit
+             (filter-readable-mirror w sid (World.newest-first w))
+           ≡ expired)
+    (sym eqm)
+    refl
+
+authenticated-selection-just :
+  (w : World) (sid : SessionId) (limit : Nat)
+  (r : CanHaveResult w sid) →
+  can-have-valid-session-mirror w sid ≡ just r →
+  authenticated-selection-mirror w sid limit
+  ≡ returned-timeline
+      (take-first-mirror limit
+        (filter-readable-mirror w sid (World.newest-first w)))
+authenticated-selection-just w sid limit r eqm =
+  subst
+    (λ m → authenticated-result w sid m limit
+             (filter-readable-mirror w sid (World.newest-first w))
+           ≡ returned-timeline
+               (take-first-mirror limit
+                 (filter-readable-mirror w sid (World.newest-first w))))
+    (sym eqm)
+    refl
+
+-- Aligns with prop_authenticated_selection_matches_spec.
+authenticated-selection-spec :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  authenticated-selection-mirror w sid limit
+  ≡ authenticated-spec-result w sid limit (can-have-valid-session w sid)
+authenticated-selection-spec w sid limit
+  with can-have-valid-session w sid
+... | no ¬r =
+  trans
+    (authenticated-selection-nothing w sid limit
+      (mirror-nothing-from-no w sid ¬r))
+    refl
+... | yes (acc , user , vs) =
+  let r' , eqm = mirror-just-from-valid w sid acc user vs
+  in trans
+      (authenticated-selection-just w sid limit r' eqm)
+      (cong (λ xs → returned-timeline (take limit xs))
+        (filter-readable-mirror-spec w sid (World.newest-first w)))
+
+personal-selection-nothing :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  personal-selection-mirror w sid limit ≡ expired
+personal-selection-nothing w sid limit eqm =
+  subst
+    (λ m → personal-result w sid m limit
+             (filter-readable-mirror w sid (World.newest-first w))
+           ≡ expired)
+    (sym eqm)
+    refl
+
+personal-selection-just :
+  (w : World) (sid : SessionId) (limit : Nat)
+  (r : CanHaveResult w sid) →
+  can-have-valid-session-mirror w sid ≡ just r →
+  personal-selection-mirror w sid limit
+  ≡ returned-timeline
+      (take-first-mirror limit
+        (filter-followed-authors-mirror w (proj₁ (proj₂ r))
+          (filter-readable-mirror w sid (World.newest-first w))))
+personal-selection-just w sid limit r eqm =
+  subst
+    (λ m → personal-result w sid m limit
+             (filter-readable-mirror w sid (World.newest-first w))
+           ≡ returned-timeline
+               (take-first-mirror limit
+                 (filter-followed-authors-mirror w (proj₁ (proj₂ r))
+                   (filter-readable-mirror w sid (World.newest-first w)))))
+    (sym eqm)
+    refl
+
+-- Aligns with prop_personal_selection_matches_spec.
+personal-selection-spec :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  personal-selection-mirror w sid limit
+  ≡ personal-spec-result w sid limit (can-have-valid-session w sid)
+personal-selection-spec w sid limit
+  with can-have-valid-session w sid
+... | no ¬r =
+  trans
+    (personal-selection-nothing w sid limit
+      (mirror-nothing-from-no w sid ¬r))
+    refl
+... | yes (acc , user , vs) =
+  let r' , eqm = mirror-just-from-valid w sid acc user vs
+      user' = proj₁ (proj₂ r')
+      same-user : user ≡ user'
+      same-user = active-injective
+        (trans (sym (ValidSession.session-unchanged vs))
+          (proj₁ (successful-result-returns-active-username w sid r' eqm)))
+      ids = World.newest-first w
+      raw-readable = filter-readable-mirror w sid ids
+      raw-readable-spec = filter (can-read-post w sid) ids
+      followed-user' = filter-followed-authors-mirror w user' raw-readable
+      followed-user = filter-followed-authors-mirror w user raw-readable
+      followed-user-spec =
+        filter-followed-authors-mirror w user raw-readable-spec
+      goal-spec =
+        filterᵇ (follows-post-author w user) raw-readable-spec
+      step1 : followed-user' ≡ followed-user
+      step1 = sym
+        (cong (λ u → filter-followed-authors-mirror w u raw-readable)
+          same-user)
+      step2 : followed-user ≡ followed-user-spec
+      step2 = cong (filter-followed-authors-mirror w user)
+        (filter-readable-mirror-spec w sid ids)
+      step3 : followed-user-spec ≡ goal-spec
+      step3 = filter-followed-authors-mirror-spec w user raw-readable-spec
+  in trans
+      (personal-selection-just w sid limit r' eqm)
+      (cong (λ xs → returned-timeline (take limit xs))
+        (trans step1 (trans step2 step3)))
+
+returned-timeline-injective :
+  ∀ {xs ys : List PostId} →
+  returned-timeline xs ≡ returned-timeline ys → xs ≡ ys
+returned-timeline-injective refl = refl
+
+data Subseq {A : Set} : List A → List A → Set where
+  subseq-nil : ∀ {xs} → Subseq [] xs
+  subseq-keep : ∀ {x xs ys} → Subseq xs ys → Subseq (x ∷ xs) (x ∷ ys)
+  subseq-skip : ∀ {x xs ys} → Subseq xs ys → Subseq xs (x ∷ ys)
+
+subseq-trans :
+  {A : Set} {xs ys zs : List A} →
+  Subseq xs ys → Subseq ys zs → Subseq xs zs
+subseq-trans subseq-nil _ = subseq-nil
+subseq-trans p (subseq-skip q) = subseq-skip (subseq-trans p q)
+subseq-trans (subseq-keep p) (subseq-keep q) =
+  subseq-keep (subseq-trans p q)
+subseq-trans (subseq-skip p) (subseq-keep q) =
+  subseq-skip (subseq-trans p q)
+
+filter-subseq :
+  {A : Set} (p : A → Bool) (xs : List A) →
+  Subseq (filterᵇ p xs) xs
+filter-subseq p [] = subseq-nil
+filter-subseq p (x ∷ xs) with p x
+... | true = subseq-keep (filter-subseq p xs)
+... | false = subseq-skip (filter-subseq p xs)
+
+take-subseq :
+  {A : Set} (n : Nat) (xs : List A) → Subseq (take n xs) xs
+take-subseq zero xs = subseq-nil
+take-subseq (suc n) [] = subseq-nil
+take-subseq (suc n) (x ∷ xs) = subseq-keep (take-subseq n xs)
+
+take-filter-subseq :
+  {A : Set} (p : A → Bool) (n : Nat) (xs : List A) →
+  Subseq (take n (filterᵇ p xs)) xs
+take-filter-subseq p n xs =
+  subseq-trans
+    (take-subseq n (filterᵇ p xs))
+    (filter-subseq p xs)
+
+take-filter-filter-subseq :
+  {A : Set} (p q : A → Bool) (n : Nat) (xs : List A) →
+  Subseq (take n (filterᵇ q (filterᵇ p xs))) xs
+take-filter-filter-subseq p q n xs =
+  subseq-trans
+    (take-filter-subseq q n (filterᵇ p xs))
+    (filter-subseq p xs)
+
+≤-suc : ∀ {m n : Nat} → m ≤ n → m ≤ suc n
+≤-suc z≤n = z≤n
+≤-suc (s≤s p) = s≤s (≤-suc p)
+
+length-take-filter≤length :
+  {A : Set} (p : A → Bool) (n : Nat) (xs : List A) →
+  length (take n (filterᵇ p xs)) ≤ length xs
+length-take-filter≤length p zero xs = z≤n
+length-take-filter≤length p (suc n) [] = z≤n
+length-take-filter≤length p (suc n) (x ∷ xs) with p x
+... | true = s≤s (length-take-filter≤length p n xs)
+... | false = ≤-suc (length-take-filter≤length p (suc n) xs)
+
+length-take-filter-filter≤length :
+  {A : Set} (p q : A → Bool) (n : Nat) (xs : List A) →
+  length (take n (filterᵇ q (filterᵇ p xs))) ≤ length xs
+length-take-filter-filter≤length p q zero xs = z≤n
+length-take-filter-filter≤length p q (suc n) [] = z≤n
+length-take-filter-filter≤length p q (suc n) (x ∷ xs) with p x
+... | false =
+  ≤-suc (length-take-filter-filter≤length p q (suc n) xs)
+... | true with q x
+...   | false =
+  ≤-suc (length-take-filter-filter≤length p q (suc n) xs)
+...   | true =
+  s≤s (length-take-filter-filter≤length p q n xs)
+
+BoundedSubseq : List PostId → List PostId → Nat → Set
+BoundedSubseq selected newest limit =
+  Subseq selected newest
+  ×ₛ length selected ≤ limit
+  ×ₛ length selected ≤ length newest
+
+public-selection-bounded :
+  (w : World) (limit : Nat) (ids : List PostId) →
+  public-selection-mirror w limit ≡ returned-timeline ids →
+  BoundedSubseq ids (World.newest-first w) limit
+public-selection-bounded w limit ids eq =
+  let p = is-post-public-mirror w
+      xs = World.newest-first w
+      selected = take limit (filterᵇ p xs)
+      eq' : returned-timeline selected ≡ returned-timeline ids
+      eq' = eq
+      selected≡ids = returned-timeline-injective eq'
+  in subst
+       (λ z → BoundedSubseq z xs limit)
+       selected≡ids
+       (take-filter-subseq p limit xs
+        , take-length≤n limit (filterᵇ p xs)
+        , length-take-filter≤length p limit xs)
+
+authenticated-result-bounded :
+  (w : World) (sid : SessionId)
+  (m : Maybe (CanHaveResult w sid)) (limit : Nat) (ids : List PostId) →
+  authenticated-result w sid m limit
+    (filter-readable-mirror w sid (World.newest-first w))
+  ≡ returned-timeline ids →
+  BoundedSubseq ids (World.newest-first w) limit
+authenticated-result-bounded w sid nothing limit ids ()
+authenticated-result-bounded w sid (just _) limit ids eq =
+  let p = can-read-post-mirror w sid
+      xs = World.newest-first w
+      selected = take limit (filterᵇ p xs)
+      eq' : returned-timeline selected ≡ returned-timeline ids
+      eq' = eq
+      selected≡ids = returned-timeline-injective eq'
+  in subst
+       (λ z → BoundedSubseq z xs limit)
+       selected≡ids
+       (take-filter-subseq p limit xs
+        , take-length≤n limit (filterᵇ p xs)
+        , length-take-filter≤length p limit xs)
+
+personal-result-bounded :
+  (w : World) (sid : SessionId)
+  (m : Maybe (CanHaveResult w sid)) (limit : Nat) (ids : List PostId) →
+  personal-result w sid m limit
+    (filter-readable-mirror w sid (World.newest-first w))
+  ≡ returned-timeline ids →
+  BoundedSubseq ids (World.newest-first w) limit
+personal-result-bounded w sid nothing limit ids ()
+personal-result-bounded w sid (just (_ , user , _)) limit ids eq =
+  let p = can-read-post-mirror w sid
+      q = follows-post-author-mirror w user
+      xs = World.newest-first w
+      selected = take limit (filterᵇ q (filterᵇ p xs))
+      eq' : returned-timeline selected ≡ returned-timeline ids
+      eq' = eq
+      selected≡ids = returned-timeline-injective eq'
+  in subst
+       (λ z → BoundedSubseq z xs limit)
+       selected≡ids
+       (take-filter-filter-subseq p q limit xs
+        , take-length≤n limit (filterᵇ q (filterᵇ p xs))
+        , length-take-filter-filter≤length p q limit xs)
+
+-- Aligns with prop_selection_ids_are_bounded_order_preserving_subsequence.
+selection-bounded-subsequence :
+  (w : World) (sid : SessionId) (limit : Nat) →
+  ((ids : List PostId) →
+    public-selection-mirror w limit ≡ returned-timeline ids →
+    BoundedSubseq ids (World.newest-first w) limit)
+  ×ₛ ((ids : List PostId) →
+    authenticated-selection-mirror w sid limit ≡ returned-timeline ids →
+    BoundedSubseq ids (World.newest-first w) limit)
+  ×ₛ ((ids : List PostId) →
+    personal-selection-mirror w sid limit ≡ returned-timeline ids →
+    BoundedSubseq ids (World.newest-first w) limit)
+selection-bounded-subsequence w sid limit =
+  public-selection-bounded w limit
+  , (λ ids eq →
+      authenticated-result-bounded w sid
+        (can-have-valid-session-mirror w sid) limit ids eq)
+  , (λ ids eq →
+      personal-result-bounded w sid
+        (can-have-valid-session-mirror w sid) limit ids eq)

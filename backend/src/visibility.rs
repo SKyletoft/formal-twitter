@@ -560,15 +560,4 @@ mod tests {
 			&& filter_public(&world, ids) == expected_public_ids
 			&& filter_followed_authors(&world, &world.query_user, ids) == expected_followed_ids
 	}
-
-	// Mirrors ImplProofs.take-first-returns-prefix-and-bounded.
-	#[quickcheck]
-	fn prop_take_first_returns_prefix_within_bounds(raw_ids: Vec<u64>, limit: u8) -> bool {
-		let ids: Vec<TweetId> = raw_ids.into_iter().map(TweetId::new).collect();
-		let limit = usize::from(limit);
-		let actual = take_first(&ids, limit);
-		let expected: Vec<TweetId> = ids.iter().copied().take(limit).collect();
-
-		actual == expected && actual.len() <= limit && actual.len() <= ids.len()
-	}
 }

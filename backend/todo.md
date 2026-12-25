@@ -1,5 +1,78 @@
 # todo.md — formal-twitter backend
 
+## Timeline read-path selection — staged contract, tests, proofs, and stubs
+
+Accepted contract mirrored from `spec/Twitter.agda:555-583`; spec files remain
+unchanged:
+
+- New `backend/src/timeline.rs` module defines the request-local
+  `TimelineSnapshot` (newest-first IDs, session status + account-existence
+  marker, post authorization records, and follow edges) and the
+  `TimelineSource` loader boundary. The snapshot implements the existing
+  `SessionLookup` and `TimelineReadWorld` traits so visibility helpers run
+  unchanged without repository queries inside per-ID predicates.
+- `TimelineSource` must read from one consistent snapshot and expose batched
+  `load_session_status`, `load_account_exists`, `load_newest_first`,
+  `load_post_records`, and `load_followed_authors` calls. The future Diesel
+  implementation must satisfy the same boundary inside one transaction and
+  must not be passed directly to per-ID helper predicates.
+- Selection pipelines (filtering precedes `take`; validated username is used
+  for personal follow filtering; `None` optional session maps to public):
+  - public: `filter_public` -> `take_first`.
+  - authenticated global: `can_have_valid_session` first, then
+    `filter_readable` -> `take_first`.
+  - personal: `can_have_valid_session` first, then `filter_readable` ->
+    `filter_followed_authors(validated_username)` -> `take_first`.
+- `TimelineError::Expired` is returned for unused, revoked, unknown, or
+  active-without-account sessions. An empty readable timeline is
+  `Ok(Vec::new())`. Validation happens before candidate/post/follow reads,
+  including when `limit == 0` or the timeline is empty. Public reads skip
+  session and follow loads. Self-follow is not implicit.
+- Production behavior is intentionally left `unimplemented!()` in this
+  staging increment; tests below are expected to fail until the
+  implementation stage.
+
+Delegated tasks (no subagent tool is exposed in this session, so these
+assignments were performed directly):
+
+- Add `TimelineSnapshot`, `PostRecord`, `TimelineSource`, selector/entry-point
+  signatures, and loader boundary stubs in `backend/src/timeline.rs`; export
+  the module from `backend/src/lib.rs`.
+- Add focused unit tests with an in-memory snapshot and recording loader plus
+  QuickCheck properties for public/authenticated/personal selection and
+  bounded order-preserving subsequence behavior.
+- Add the matching `TIMELINE SELECTION` section to `backend/ImplProofs.agda`
+  with spec-shaped mirrors and no new postulates.
+- Deferred to follow-on hydration/HTTP tasks: endpoint tests, hydrated
+  summaries, unavailable-entry behavior, and network integration.
+
+Staged verification in the Nix devShell:
+
+- `cargo fmt -- --check`: pass.
+- `cargo clippy --all-targets -- -D warnings`: pass.
+- `agda ImplProofs.agda`: pass (all timeline-selection proofs type-check with
+  no new postulates).
+- `cargo test --no-run`: compiles; timeline tests fail at runtime with
+  `not implemented` as intended for the implementation stage.
+
+Proof-check resolution (review feedback):
+
+- Removed the non-spec wire-codec theorem `entries-retain-ids-and-order`, its
+  QuickCheck property `prop_entries_retain_ids_and_order`, and its codec-only
+  helpers (`serialize-entries`, `show-entries`, `entry-id`, `entry-available`,
+  plus the test-only `entry_id`/`Arbitrary<TweetEntry>`); wire serialization
+  remains covered by the spec-shaped summary/unavailable proofs and unit tests.
+- Removed the generic `take-first-returns-prefix-and-bounded` theorem and
+  `prop_take_first_returns_prefix_within_bounds`; the spec-facing timeline
+  proofs already prove `take` is applied after filtering and that selected IDs
+  are bounded order-preserving subsequences.
+- Removed the now-unused generic `take-length≤length` helper (nothing
+  spec-facing referenced it after the above removal) and the unused `map`
+  import; `take-length≤n` remains because the timeline-selection bound proofs
+  use it.
+- Re-verified in the Nix devShell: `agda ImplProofs.agda`,
+  `cargo fmt -- --check`, and `cargo clippy --all-targets -- -D warnings` pass.
+
 ## Accepted wire contract — tweet summary serialization
 
 Shared summary/entry payload for hydrated timelines and batch tweet lookup
@@ -127,7 +200,8 @@ Delegated task (implementation stage; production behavior now complete):
     `summary-replies-order-and-length-preserved`
   - `prop_unavailable_entry_only_id_and_marker` ↔
     `unavailable-entry-only-id-and-marker`
-  - `prop_entries_retain_ids_and_order` ↔ `entries-retain-ids-and-order`
+  - (`prop_entries_retain_ids_and_order`/`entries-retain-ids-and-order` were
+    later removed because the codec claim did not reference the spec.)
 - Agda proofs type-check with `agda ImplProofs.agda`; wire decoding is an
   explicit theorem parameter (no new postulates) because `Interface.agda`
   postulates `escape`, `show`, and `_++_` without defining a concrete inverse.
@@ -212,8 +286,10 @@ Staged work (previous stage) and implementation (this stage):
     `filters-retain-matching` (bridges readable/public/followed filters to
     spec `filter (can-read-post ...)`, `filter (is-post-public ...)`, and
     `filterᵇ (follows-post-author ...)`)
-  - `prop_take_first_returns_prefix_within_bounds` ↔
-    `take-first-returns-prefix-and-bounded`
+  - (`prop_take_first_returns_prefix_within_bounds`/
+    `take-first-returns-prefix-and-bounded` were later removed because the
+    generic list truncation claim did not reference the spec; timeline
+    selection proofs cover the spec-facing `take` behavior.)
 - Added spec decision bridges `can-read-post-mirror-spec-agrees`,
   `is-post-public-mirror-spec-agrees`, and
   `follows-post-author-mirror-spec-agrees` using `dec-true`; generalized
