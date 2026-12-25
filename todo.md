@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Parse request method, route, and body framing into typed requests
 - [ ] Validate signup, login, and logout request fields and errors
 - [ ] Validate post, reply, and delete request fields and errors
 - [ ] Validate like, unlike, follow, and unfollow request fields and errors
@@ -58,6 +57,7 @@
 - [ ] Implement backend auth-based timeline availability and default selection
 - [ ] Define common request parsing and malformed-request error rules
 - [ ] Define validation rules and errors for signup, login, and logout requests
+- [ ] Parse request method, route, and body framing into typed requests
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
