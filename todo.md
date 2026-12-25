@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement `publish` in `posts.rs` per `spec/Twitter.agda`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post id or `Expired` outcome, with unit tests
 - [ ] Bootstrap Rocket in `main.rs`: managed persistent SQLite state via `db::establish`, reentrant startup, request guard/rosette for DB access
 - [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
 - [ ] Integration test over HTTP covering publish success and expired-session 401
@@ -37,3 +36,4 @@
 - [x] Add posts/tweets table definition to schema.rs
 - [x] Create new Diesel migration for posts/tweets with up.sql and down.sql
 - [x] Session validation: resolve session token to active account (expired/denied handling per spec)
+- [x] Implement `publish` in `posts.rs` per `spec/Twitter.agda`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post id or `Expired` outcome, with unit tests
