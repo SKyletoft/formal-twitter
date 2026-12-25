@@ -1,2 +1,23 @@
 # Tasks
 
+- [ ] Eliminate frontend N+1 timeline hydration by returning tweet data in timeline responses or batching tweet lookups instead of one get-tweet request per ID
+- [ ] Cache rendered tweet data in the frontend to avoid refetching every tweet on timeline re-renders and reply expansion
+- [ ] Replace the whole-response quote substitution and multi-pass regex fallback in parseResponse with a single proper JSON parse
+- [ ] Add automated performance benchmarks and repeated request timing for timeline endpoints and frontend hydration under the Nix devShell
+- [ ] Implement Rust backend data model and World invariants matching Twitter.agda
+- [ ] Implement Diesel/SQLite persistence with reentrant startup from an existing database
+- [ ] Implement signup registration and duplicate-username rejection
+- [ ] Implement login, session issuance, logout, and session timeout semantics
+- [ ] Implement post and reply publishing, reply visibility inheritance, and newest-first ordering
+- [ ] Implement post deletion with author checks and deleted-post tombstones
+- [ ] Implement post reading with public/followers-only visibility and live/deleted status checks
+- [ ] Implement like and unlike with permission checks and duplicate-free like lists
+- [ ] Implement follow and unfollow relationship updates
+- [ ] Implement personal, authenticated-global, and public-global timelines with filtering and truncation
+- [ ] Implement request/response encoding and all Action/Command/Result mappings from Interface.agda
+- [ ] Wire all API endpoints into the Rocket server and serve the static frontend
+- [ ] Update the frontend to use the POST endpoints and response behavior defined in Interface.agda
+- [ ] Add QuickCheck tests for internal functions with aligned proofs in backend/ImplProofs.agda
+- [ ] Add network integration tests covering the API endpoints
+- [ ] Configure nix run for the backend and frontend and verify flake packaging
+- [ ] Ensure cargo clippy passes without warnings and run cargo fmt
