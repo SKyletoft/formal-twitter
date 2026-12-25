@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Implement user-driven timeline selection with auth-based availability checks
+- [ ] Define timeline selection types and availability rules for public, authenticated-global, and private timelines
+- [ ] Implement backend auth-based timeline availability and default selection
+- [ ] Expose timeline selection through the API and reject unavailable selections
+- [ ] Add user-driven timeline selector to the frontend based on authentication state
+- [ ] Add unit, property, integration tests and matching Agda proofs for timeline selection
 - [ ] Handle selection reset or fallback on login, logout, and session expiry
 - [ ] Add tests covering auth-dependent selection and defaults
 - [ ] Wire public timeline fetching
