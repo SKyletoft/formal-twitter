@@ -1,6 +1,15 @@
 # Tasks
 
-- [ ] Verify whether the directory backend/tests/ exists
+- [ ] Locate all backend unit, QuickCheck property, and network integration test files/cases that exercise body framing through decode_body, decode_request, or HTTP requests
+- [ ] Inventory covered malformed body-framing shapes for LF, CRLF, and mixed line endings with test names and file:line references
+- [ ] Inventory covered malformed framing shapes for missing final line terminator and trailing lone CR with test names and file:line references
+- [ ] Inventory covered malformed framing shapes for empty body, empty token line, and extra separator/extra line cases with test names and file:line references
+- [ ] Inventory covered malformed UTF-8 body cases with test names and file:line references
+- [ ] Inventory covered malformed line-count mismatch shapes for every endpoint (Post, Reply, Delete, Like, Unlike, Follow, Unfollow, Login, Logout, GetTweet, timelines) with test names and file:line references
+- [ ] Inventory covered malformed Content-Length or header-framing shapes (or confirm none exist) with test names and file:line references
+- [ ] Extract QuickCheck property tests covering malformed body-framing shapes with property names and file:line references
+- [ ] Extract network integration tests covering malformed body-framing shapes (or confirm no integration test directory exists) with test names and file:line references
+- [ ] Consolidate and deduplicate the covered malformed body-framing shape inventory into a single summary with test names and file:line references
 - [ ] List all entries inside backend/tests/
 - [ ] Identify which entries are files and which are subdirectories
 - [ ] Filter entries for Rust integration test files (*.rs)
