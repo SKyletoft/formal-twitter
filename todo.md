@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Session validation: resolve session token to active account (expired/denied handling per spec)
 - [ ] Publish without parent: create post with account default visibility, update newest-first, persist
 - [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
@@ -28,3 +27,4 @@
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
 - [x] Create new Diesel migration for posts/tweets with up.sql and down.sql
+- [x] Session validation: resolve session token to active account (expired/denied handling per spec)
