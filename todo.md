@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] Inventory request fields for publish/post-tweet and post-reply (session token, text, optional parent tweet id)
+- [ ] Identify all Rust test modules in `backend/src` and `backend/tests` that touch request decoding
+- [ ] Find unit tests in `backend/src/request_validation.rs` calling `decode_request` with `POST_TWEET_ROUTE` or `/api/post-tweet`
+- [ ] Find unit tests in `backend/src/request_validation.rs` calling `decode_body` with post-tweet body inputs
+- [ ] Find QuickCheck property tests in `backend/src/request_validation.rs` covering post-tweet decode round trips
+- [ ] Find unit tests in `backend/src/post_validation.rs` that use decoded `PostTweet` fields
+- [ ] Find any integration or Rocket tests exercising `POST /api/post-tweet` over HTTP
+- [ ] Record each matching test with file path, test name, and line number
+- [ ] Cross-check the list against all `POST_TWEET_ROUTE` and `/api/post-tweet` occurrences in `backend/src` for completeness
 - [ ] Inventory request fields for delete-tweet, like, and unlike (session token, tweet id)
 - [ ] Inventory request fields for follow-user and unfollow-user (session token, target username)
 - [ ] Inventory request fields for get-tweet (optional session token, tweet id)
