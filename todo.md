@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] List every Rust test module under `backend/src` and confirm whether any integration tests exist under `backend/tests`
+- [ ] Read the parent task notes and nearest todo entries to determine exactly which tests "those tests" refers to
+- [ ] List all Rust test modules under `backend/src` and `backend/tests` that contain malformed-method coverage
+- [ ] Identify unit tests in `backend/src/request_validation.rs` covering wrong method, lowercase method, and empty method shapes
+- [ ] Identify QuickCheck property tests covering malformed method shapes, if any
+- [ ] Identify integration tests under `backend/tests` covering malformed method shapes, if any
+- [ ] Record exact module paths and test names for each malformed method shape (wrong, lowercase, empty)
+- [ ] Verify each identified test name exists in the current source and resolve its `file:line` location
+- [ ] Produce one deduplicated list of exact test modules and test names for the malformed method shape tests
 - [ ] Extract all test and QuickCheck property names from `request_validation.rs` and `post_validation.rs` into a temporary list
 - [ ] Extract all test and QuickCheck property names from `read_validation.rs`, `interaction_validation.rs`, and `auth_validation.rs` into the temporary list
 - [ ] Extract all test and QuickCheck property names from `http_error.rs`, `timeline.rs`, `visibility.rs`, `tweet_summary.rs`, and `session.rs` into the temporary list
