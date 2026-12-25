@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Implement tweet publishing in the formal Twitter Rust backend so new posts are persisted and returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
+- [ ] Implement Rust domain types and `World` invariants matching `spec/Twitter.agda`: `Visibility`, `PostStatus`, `Account`, `Post`, `SessionStatus`, `World`, used post/session id sets, valid-session/valid-post/valid-reply rules, and uniqueness of replies, likes, and `newest-first`.
+- [ ] Add Diesel SQLite schema and migrations for accounts, sessions, posts, likes, replies, follows, and `newest-first` ordering, including primary keys, foreign keys, and uniqueness constraints needed to persist the `World` model.
+- [ ] Implement Diesel-backed loading and saving of the complete `World` model from/to SQLite, including reconstruction of accounts, sessions, posts, replies, likes, follows, and `newest-first`, with transactional writes that preserve `World` invariants.
+- [ ] Implement idempotent database initialization and reentrant startup from an existing SQLite database, ensuring migrations run safely on an existing persistent database and that domain state reloads correctly after restart without recreating or losing data.
+- [ ] Add unit and integration tests covering `World` invariant validation, SQLite migration/idempotency, persistence round-trips, and reentrant startup from an existing database.
 - [ ] Implement reply publishing in the formal Twitter Rust backend so replies inherit their parent tweet's visibility and are returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement tweet deletion in the formal Twitter Rust backend so only the author can delete a tweet and deleted posts are represented as tombstones, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement tweet reading in the formal Twitter Rust backend so public and followers-only visibility plus live/deleted status checks are enforced, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
