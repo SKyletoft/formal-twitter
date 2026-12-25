@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] List all integration test files that make HTTP requests
+- [ ] Inventory covered malformed body-framing shapes in existing unit, property, and integration tests
+- [ ] Inventory covered malformed UTF-8 shapes in existing unit, property, and integration tests
+- [ ] Inventory covered malformed token shapes in existing unit, property, and integration tests
+- [ ] Inventory covered malformed text shapes in existing unit, property, and integration tests
+- [ ] Consolidate the four inventories into one deduplicated list with test names and locations
 - [ ] Extract every route path string asserted or called in those tests into a temporary list
 - [ ] Filter the list to only POST-method request shapes
 - [ ] Identify which POST routes use exact paths versus parameterized/wildcard paths
