@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Locate backend/src/request_validation.rs
+- [ ] Locate the `Action` data type definition in `spec/Interface.agda` and record its line range
+- [ ] Extract the `post-tweet` constructor's argument order and types from the `Action` definition (`LoginToken → String → Action`)
+- [ ] Extract the field semantics of `LoginToken` from `spec/Interface.agda` (and `spec/Twitter.agda` if referenced)
+- [ ] Extract the field semantics of the tweet `String` argument from `post-tweet` by reading `to-request` and `from-input` for `post-tweet`
+- [ ] Write a short markdown note in the worktree capturing the `post-tweet` signature and field types with file/line references
 - [ ] Open backend/src/request_validation.rs
 - [ ] Read the first 50 lines of backend/src/request_validation.rs
 - [ ] Find where `POST_TWEET_ROUTE` is matched in `decode_request`
