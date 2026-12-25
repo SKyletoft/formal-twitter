@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
 - [ ] Bootstrap the Rocket server in `main.rs` and wire `POST /api/post-tweet` to `publish`, matching `Interface.agda`'s `created-post` response and 401 `session_expired`
 - [ ] QuickCheck property tests for publish-without-parent and default-visibility inheritance, with matching proofs in `ImplProofs.agda`
 - [ ] Newest-first ordering for timeline/list retrieval
@@ -29,6 +28,7 @@
 - [ ] flake.nix with devShell and `nix run` entrypoint
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
 - [ ] Signup/login/logout with session tokens and password hashing, plus tests
+- [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
