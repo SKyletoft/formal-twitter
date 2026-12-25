@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add posts/tweets table definition to schema.rs
 - [ ] Create new Diesel migration for posts/tweets with up.sql and down.sql
 - [ ] Implement `publish` endpoint (session validation, reply rules, persistence)
 - [ ] Unit tests and QuickCheck property tests for `publish`
@@ -25,3 +24,4 @@
 - [ ] Signup/login/logout with session tokens and password hashing, plus tests
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
+- [x] Add posts/tweets table definition to schema.rs
