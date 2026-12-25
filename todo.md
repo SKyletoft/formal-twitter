@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Define and implement backend tweet summary serialization
 - [ ] Implement hydrated timeline endpoint
 - [ ] Implement batch tweet lookup endpoint
 - [ ] Add tests for serialization and endpoint behavior
@@ -28,3 +27,4 @@
 - [ ] Configure nix run for the backend and frontend and verify flake packaging
 - [ ] Ensure cargo clippy passes without warnings and run cargo fmt
 - [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
+- [x] Define and implement backend tweet summary serialization
