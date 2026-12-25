@@ -1,6 +1,19 @@
 # Tasks
 
-- [ ] Locate malformed route requirements for trailing-slash paths in `spec/Interface.agda` and `spec/Twitter.agda`
+- [ ] Open backend/src/request_validation.rs and locate the `pub fn decode_request` signature line
+- [ ] Record the exact start line of `decode_request` (the line containing `pub fn decode_request`)
+- [ ] Record the exact end line of `decode_request` (its closing brace)
+- [ ] Verify the recorded `decode_request` start/end lines bound only that function (no overlap with `decode_body` or `encode_request`)
+- [ ] Locate the `pub fn validate_request_shape` signature line
+- [ ] Record the exact start line of `validate_request_shape`
+- [ ] Record the exact end line of `validate_request_shape` (its closing brace)
+- [ ] Verify the recorded `validate_request_shape` range does not overlap `validate_single_line` or `run_validation`
+- [ ] Locate the `pub fn run_validation` signature line
+- [ ] Record the exact start line of `run_validation`
+- [ ] Record the exact end line of `run_validation` (its closing brace)
+- [ ] Verify the recorded `run_validation` range ends before the test module at line 673
+- [ ] Compile the three verified ranges into the final list: decode_request, validate_request_shape, run_validation as `file:start-end`
+- [ ] Report the three line ranges in the required format
 - [ ] Locate route matching and trailing-slash rejection logic in `backend/src/request_validation.rs`
 - [ ] Inventory unit tests covering trailing-slash route shapes in `backend/src/`
 - [ ] Inventory QuickCheck property tests and helpers covering trailing-slash route shapes
