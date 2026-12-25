@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Add Diesel SQLite schema declarations and migrations for the formal-twitter backend covering accounts, sessions, posts, replies, likes, follows, used post IDs, and used session IDs, with columns and constraints that represent every `World` field and invariant.
+- [ ] Add Diesel SQLite schema declarations and a migration for backend accounts, with columns and constraints matching every World account field and invariant.
+- [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
+- [ ] Add Diesel SQLite schema declarations and migrations for backend posts, replies, and used post IDs, including foreign keys and constraints matching World post and reply fields and invariants.
+- [ ] Add Diesel SQLite schema declarations and a migration for backend likes, including composite uniqueness, foreign keys, and constraints matching World like fields and invariants.
+- [ ] Add Diesel SQLite schema declarations and a migration for backend follows, including composite uniqueness, foreign keys, and constraints matching World follow fields and invariants.
 - [ ] Implement SQLite loading and saving for accounts and sessions, including default visibility, session statuses, used session IDs, and duplicate-username handling.
 - [ ] Implement SQLite loading and saving for posts and replies, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
 - [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
