@@ -3131,8 +3131,8 @@ personal-timeline-validation-check w sid limit =
 -- validator consumes a world snapshot and returns only a Decision; the
 -- snapshot it hands forward is the same world it read, for accepted,
 -- expired, and denied outcomes alike. Mutation happens only in a separate
--- spec Step at dispatch. Structural login/signup/logout have no semantic
--- validator and perform no world lookup.
+-- spec Step at dispatch. The auth validators are covered by
+-- auth-validation-leaves-world-unchanged below.
 validation-leaves-world-unchanged :
   (w : World) (sid : SessionId) (pid : PostId) (txt : String)
   (followee : String) (limit : Nat) →
@@ -3152,3 +3152,472 @@ validation-leaves-world-unchanged :
        (personal-timeline-validation-check w sid limit)
 validation-leaves-world-unchanged w sid pid txt followee limit =
   refl , refl , refl , refl , refl , refl , refl , refl , refl , refl , refl , refl
+
+--------------------------------------------------------------------------------
+--                    SIGNUP / LOGIN / LOGOUT VALIDATION                     --
+--------------------------------------------------------------------------------
+
+data AuthDecision (A : Set) : Set where
+  auth-accepted      : A → AuthDecision A
+  auth-signup-failed : AuthDecision A
+  auth-login-failed  : AuthDecision A
+  auth-expired       : AuthDecision A
+
+-- Executable mirror of validate_signup: accept exactly when the account is
+-- absent, preserving the exact username and password.
+signup-decision : World → String → String → AuthDecision (String ×ₛ String)
+signup-decision w username passwd with World.account-at w username
+... | nothing = auth-accepted (username , passwd)
+... | just _  = auth-signup-failed
+
+-- Executable mirror of validate_login: accept exactly when the account exists
+-- and its stored password equals the submitted password.
+login-decision : World → String → String → AuthDecision (String ×ₛ String)
+login-decision w username passwd with World.account-at w username
+... | nothing = auth-login-failed
+... | just acc with Account.password acc ≟ₛ passwd
+...   | yes _ = auth-accepted (username , passwd)
+...   | no  _ = auth-login-failed
+
+-- Executable mirror of validate_logout: accept exactly when the session is
+-- active. An inactive session admits no ValidSession, so the spec's
+-- failed-access rule derives Step w (revoke-token sid) w expired.
+logout-decision : World → SessionId → AuthDecision SessionId
+logout-decision w sid with World.session-at w sid
+... | active _ = auth-accepted sid
+... | unused   = auth-expired
+... | revoked  = auth-expired
+
+signup-decision-nothing :
+  (w : World) (username passwd : String) →
+  World.account-at w username ≡ nothing →
+  signup-decision w username passwd ≡ auth-accepted (username , passwd)
+signup-decision-nothing w username passwd p rewrite p = refl
+
+signup-decision-present :
+  (w : World) (username passwd : String) →
+  World.account-at w username ≢ nothing →
+  signup-decision w username passwd ≡ auth-signup-failed
+signup-decision-present w username passwd ne
+  with World.account-at w username | ne
+... | nothing | ne' = ⊥-elim (ne' refl)
+... | just _  | _   = refl
+
+signup-success-step :
+  (w after : World) (username passwd : String) →
+  Step w (register username passwd) after success →
+  World.account-at w username ≡ nothing
+  ×ₛ World.account-at after username ≡ just (account passwd everyone)
+  ×ₛ signup-decision w username passwd ≡ auth-accepted (username , passwd)
+signup-success-step w after username passwd (create-account absent after-account _) =
+  absent , after-account , signup-decision-nothing w username passwd absent
+
+signup-failed-step :
+  (w after : World) (username passwd : String) →
+  Step w (register username passwd) after signup-failed →
+  signup-decision w username passwd ≡ auth-signup-failed
+signup-failed-step w after username passwd (failed-create-account ne) =
+  signup-decision-present w username passwd ne
+
+-- Aligns with prop_signup_decision_matches_spec.
+signup-decision-matches-spec :
+  (w : World) (username passwd : String) →
+  (World.account-at w username ≡ nothing →
+    signup-decision w username passwd ≡ auth-accepted (username , passwd))
+  ×ₛ
+  (World.account-at w username ≢ nothing →
+    signup-decision w username passwd ≡ auth-signup-failed
+    ×ₛ Step w (register username passwd) w signup-failed)
+  ×ₛ
+  (∀ {after} →
+    Step w (register username passwd) after success →
+    World.account-at w username ≡ nothing
+    ×ₛ World.account-at after username ≡ just (account passwd everyone)
+    ×ₛ signup-decision w username passwd ≡ auth-accepted (username , passwd))
+  ×ₛ
+  (∀ {after} →
+    Step w (register username passwd) after signup-failed →
+    signup-decision w username passwd ≡ auth-signup-failed)
+signup-decision-matches-spec w username passwd =
+  (λ absent → signup-decision-nothing w username passwd absent)
+  , (λ ne → signup-decision-present w username passwd ne
+            , failed-create-account ne)
+  , (λ {after} step → signup-success-step w after username passwd step)
+  , (λ {after} step → signup-failed-step w after username passwd step)
+
+login-decision-failed-absent :
+  (w : World) (username passwd : String) →
+  World.account-at w username ≡ nothing →
+  login-decision w username passwd ≡ auth-login-failed
+login-decision-failed-absent w username passwd p rewrite p = refl
+
+login-decision-accepted-just :
+  (w : World) (username passwd : String) (acc : Account) →
+  World.account-at w username ≡ just acc →
+  Account.password acc ≡ passwd →
+  login-decision w username passwd ≡ auth-accepted (username , passwd)
+login-decision-accepted-just w username passwd acc p q
+  rewrite p
+  with Account.password acc ≟ₛ passwd
+... | yes _ = refl
+... | no ne = ⊥-elim (ne q)
+
+login-decision-failed-wrong :
+  (w : World) (username passwd : String) (acc : Account) →
+  World.account-at w username ≡ just acc →
+  Account.password acc ≢ passwd →
+  login-decision w username passwd ≡ auth-login-failed
+login-decision-failed-wrong w username passwd acc p ne
+  rewrite p
+  with Account.password acc ≟ₛ passwd
+... | yes eq = ⊥-elim (ne eq)
+... | no _   = refl
+
+login-success-step :
+  (w after : World) (username passwd : String) (sid : SessionId) →
+  Step w (authenticate username passwd) after (issued-session sid) →
+  Σ Account (λ acc →
+    World.account-at w username ≡ just acc
+    ×ₛ Account.password acc ≡ passwd
+    ×ₛ login-decision w username passwd ≡ auth-accepted (username , passwd))
+login-success-step w after username passwd sid
+    (login {user = acc} _ _ account-eq passwd-eq _ _) =
+  acc , account-eq , passwd-eq ,
+  login-decision-accepted-just w username passwd acc account-eq passwd-eq
+
+login-failed-step :
+  (w after : World) (username passwd : String) →
+  Step w (authenticate username passwd) after login-failed →
+  login-decision w username passwd ≡ auth-login-failed
+login-failed-step w after username passwd (failed-login-1 absent) =
+  login-decision-failed-absent w username passwd absent
+login-failed-step w after username passwd
+    (failed-login-2 {user = acc} account-eq ne) =
+  login-decision-failed-wrong w username passwd acc account-eq ne
+
+-- Aligns with prop_login_decision_matches_spec.
+login-decision-matches-spec :
+  (w : World) (username passwd : String) →
+  (World.account-at w username ≡ nothing →
+    login-decision w username passwd ≡ auth-login-failed
+    ×ₛ Step w (authenticate username passwd) w login-failed)
+  ×ₛ
+  (∀ {acc} →
+    World.account-at w username ≡ just acc →
+    Account.password acc ≢ passwd →
+    login-decision w username passwd ≡ auth-login-failed
+    ×ₛ Step w (authenticate username passwd) w login-failed)
+  ×ₛ
+  ((Σ Account (λ acc →
+      World.account-at w username ≡ just acc
+      ×ₛ Account.password acc ≡ passwd)) →
+    login-decision w username passwd ≡ auth-accepted (username , passwd))
+  ×ₛ
+  (∀ {after sid} →
+    Step w (authenticate username passwd) after (issued-session sid) →
+    Σ Account (λ acc →
+      World.account-at w username ≡ just acc
+      ×ₛ Account.password acc ≡ passwd
+      ×ₛ login-decision w username passwd ≡ auth-accepted (username , passwd)))
+  ×ₛ
+  (∀ {after} →
+    Step w (authenticate username passwd) after login-failed →
+    login-decision w username passwd ≡ auth-login-failed)
+login-decision-matches-spec w username passwd =
+  (λ absent →
+    login-decision-failed-absent w username passwd absent
+    , failed-login-1 absent)
+  , (λ {acc} account-eq ne →
+      login-decision-failed-wrong w username passwd acc account-eq ne
+      , failed-login-2 account-eq ne)
+  , (λ (acc , account-eq , passwd-eq) →
+      login-decision-accepted-just w username passwd acc account-eq passwd-eq)
+  , (λ {after} {sid} step →
+      login-success-step w after username passwd sid step)
+  , (λ {after} step →
+      login-failed-step w after username passwd step)
+
+logout-decision-active :
+  (w : World) (sid : SessionId) (user : String) →
+  World.session-at w sid ≡ active user →
+  logout-decision w sid ≡ auth-accepted sid
+logout-decision-active w sid user p rewrite p = refl
+
+logout-decision-inactive :
+  (w : World) (sid : SessionId) →
+  ¬ (Σ String (λ user → World.session-at w sid ≡ active user)) →
+  logout-decision w sid ≡ auth-expired
+logout-decision-inactive w sid ne
+  with World.session-at w sid
+... | active user = ⊥-elim (ne (user , refl))
+... | unused      = refl
+... | revoked     = refl
+
+logout-inactive-no-valid :
+  (w : World) (sid : SessionId) →
+  ¬ (Σ String (λ user → World.session-at w sid ≡ active user)) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user)))
+logout-inactive-no-valid w sid ne (acc , user , vs) =
+  ne (user , ValidSession.session-unchanged vs)
+
+logout-inactive-expired-step :
+  (w : World) (sid : SessionId) →
+  ¬ (Σ String (λ user → World.session-at w sid ≡ active user)) →
+  Step w (revoke-token sid) w expired
+logout-inactive-expired-step w sid ne =
+  no-valid→failed-access w sid (revoke-token sid) refl
+    (logout-inactive-no-valid w sid ne)
+
+logout-no-active-of-no-valid :
+  (w : World) (sid : SessionId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  ¬ (Σ String (λ user → World.session-at w sid ≡ active user))
+logout-no-active-of-no-valid w sid ¬valid (user , active-eq) =
+  let acc , account-eq = World.only-valid-sessions w active-eq
+  in ¬valid (acc , user , valid-session active-eq account-eq)
+
+logout-expired-step-decision :
+  (w : World) (sid : SessionId) (after : World) →
+  Step w (revoke-token sid) after expired →
+  logout-decision w sid ≡ auth-expired
+logout-expired-step-decision w sid after (failed-access ¬valid) =
+  logout-decision-inactive w sid
+    (logout-no-active-of-no-valid w sid (¬valid refl))
+
+logout-success-step :
+  (w after : World) (sid : SessionId) →
+  Step w (revoke-token sid) after success →
+  Σ String (λ user →
+    World.session-at w sid ≡ active user
+    ×ₛ World.session-at after sid ≡ revoked
+    ×ₛ logout-decision w sid ≡ auth-accepted sid)
+logout-success-step w after sid (logout {user = user} active-eq revoked-eq _) =
+  user , active-eq , revoked-eq ,
+  logout-decision-active w sid user active-eq
+
+logout-inactive-no-success :
+  (w : World) (sid : SessionId) →
+  ¬ (Σ String (λ user → World.session-at w sid ≡ active user)) →
+  (after : World) →
+  Step w (revoke-token sid) after success →
+  ⊥
+logout-inactive-no-success w sid ne after step =
+  let result = logout-success-step w after sid step
+  in ne (proj₁ result , proj₁ (proj₂ result))
+
+-- Aligns with prop_logout_decision_matches_spec. An active session matches
+-- the `logout` transition; an inactive session admits no ValidSession, so
+-- `failed-access` derives `Step w (revoke-token sid) w expired`, matching
+-- `logout-decision w sid ≡ auth-expired`.
+logout-decision-matches-spec :
+  (w : World) (sid : SessionId) →
+  ((Σ String (λ user → World.session-at w sid ≡ active user)) →
+    logout-decision w sid ≡ auth-accepted sid)
+  ×ₛ
+  (¬ (Σ String (λ user → World.session-at w sid ≡ active user)) →
+    logout-decision w sid ≡ auth-expired
+    ×ₛ ¬ (Σ Account (λ acc →
+          Σ String (λ user → ValidSession w sid acc user)))
+    ×ₛ Step w (revoke-token sid) w expired
+    ×ₛ (∀ {after} →
+      Step w (revoke-token sid) after success → ⊥))
+  ×ₛ
+  (∀ {after} →
+    Step w (revoke-token sid) after success →
+    Σ String (λ user →
+      World.session-at w sid ≡ active user
+      ×ₛ World.session-at after sid ≡ revoked
+      ×ₛ logout-decision w sid ≡ auth-accepted sid))
+  ×ₛ
+  (∀ {after} →
+    Step w (revoke-token sid) after expired →
+    logout-decision w sid ≡ auth-expired)
+logout-decision-matches-spec w sid =
+  (λ (user , active-eq) → logout-decision-active w sid user active-eq)
+  , (λ ne →
+      logout-decision-inactive w sid ne
+      , logout-inactive-no-valid w sid ne
+      , logout-inactive-expired-step w sid ne
+      , (λ {after} step → logout-inactive-no-success w sid ne after step))
+  , (λ {after} step → logout-success-step w after sid step)
+  , (λ {after} step → logout-expired-step-decision w sid after step)
+
+auth-signup-validation-check :
+  World → String → String → ValidationCheck (AuthDecision (String ×ₛ String))
+auth-signup-validation-check w username passwd =
+  validation-check w w (signup-decision w username passwd)
+
+auth-login-validation-check :
+  World → String → String → ValidationCheck (AuthDecision (String ×ₛ String))
+auth-login-validation-check w username passwd =
+  validation-check w w (login-decision w username passwd)
+
+auth-logout-validation-check :
+  World → SessionId → ValidationCheck (AuthDecision SessionId)
+auth-logout-validation-check w sid =
+  validation-check w w (logout-decision w sid)
+
+-- Aligns with prop_auth_validation_leaves_world_unchanged.
+auth-validation-leaves-world-unchanged :
+  (w : World) (username passwd : String) (sid : SessionId) →
+  validation-preserves-world (auth-signup-validation-check w username passwd)
+  ×ₛ validation-preserves-world (auth-login-validation-check w username passwd)
+  ×ₛ validation-preserves-world (auth-logout-validation-check w sid)
+auth-validation-leaves-world-unchanged w username passwd sid =
+  refl , refl , refl
+
+--------------------------------------------------------------------------------
+--                   AUTH VALIDATION LOOKUP COUNTS                          --
+--------------------------------------------------------------------------------
+
+-- Lookup counter mirror for the three auth validators. account-lookups matches
+-- SignupLookup::account_exists, credential-lookups matches
+-- LoginLookup::password_for, and session-lookups matches
+-- LogoutLookup::session_status.
+record LookupCounts : Set where
+  constructor lookup-counts
+  field
+    account-lookups    : Nat
+    credential-lookups : Nat
+    session-lookups    : Nat
+
+no-lookups : LookupCounts
+no-lookups = lookup-counts 0 0 0
+
+bump-account : LookupCounts → LookupCounts
+bump-account (lookup-counts a c s) = lookup-counts (suc a) c s
+
+bump-credential : LookupCounts → LookupCounts
+bump-credential (lookup-counts a c s) = lookup-counts a (suc c) s
+
+bump-session : LookupCounts → LookupCounts
+bump-session (lookup-counts a c s) = lookup-counts a c (suc s)
+
+signup-decision-from-account :
+  (username passwd : String) → Maybe Account →
+  AuthDecision (String ×ₛ String)
+signup-decision-from-account username passwd nothing =
+  auth-accepted (username , passwd)
+signup-decision-from-account username passwd (just _) = auth-signup-failed
+
+login-decision-from-account :
+  (username passwd : String) → Maybe Account →
+  AuthDecision (String ×ₛ String)
+login-decision-from-account username passwd nothing = auth-login-failed
+login-decision-from-account username passwd (just acc)
+  with Account.password acc ≟ₛ passwd
+... | yes _ = auth-accepted (username , passwd)
+... | no  _ = auth-login-failed
+
+logout-decision-from-status :
+  SessionId → SessionStatus → AuthDecision SessionId
+logout-decision-from-status sid (active _) = auth-accepted sid
+logout-decision-from-status sid unused     = auth-expired
+logout-decision-from-status sid revoked    = auth-expired
+
+signup-lookup-trace :
+  World → String → String → LookupCounts →
+  AuthDecision (String ×ₛ String) ×ₛ LookupCounts
+signup-lookup-trace w username passwd counts =
+  signup-decision-from-account username passwd (World.account-at w username)
+  , bump-account counts
+
+login-lookup-trace :
+  World → String → String → LookupCounts →
+  AuthDecision (String ×ₛ String) ×ₛ LookupCounts
+login-lookup-trace w username passwd counts =
+  login-decision-from-account username passwd (World.account-at w username)
+  , bump-credential counts
+
+logout-lookup-trace :
+  World → SessionId → LookupCounts →
+  AuthDecision SessionId ×ₛ LookupCounts
+logout-lookup-trace w sid counts =
+  logout-decision-from-status sid (World.session-at w sid)
+  , bump-session counts
+
+signup-lookup-trace-equals :
+  (w : World) (username passwd : String) (counts : LookupCounts) →
+  proj₁ (signup-lookup-trace w username passwd counts)
+    ≡ signup-decision w username passwd
+signup-lookup-trace-equals w username passwd counts
+  with World.account-at w username
+... | nothing = refl
+... | just _  = refl
+
+login-decision-from-account-equals :
+  (w : World) (username passwd : String) →
+  login-decision w username passwd
+    ≡ login-decision-from-account username passwd
+        (World.account-at w username)
+login-decision-from-account-equals w username passwd
+  with World.account-at w username
+... | nothing = refl
+... | just acc
+  with Account.password acc ≟ₛ passwd
+...   | yes _ = refl
+...   | no  _ = refl
+
+logout-decision-from-status-equals :
+  (w : World) (sid : SessionId) →
+  logout-decision w sid
+    ≡ logout-decision-from-status sid (World.session-at w sid)
+logout-decision-from-status-equals w sid
+  with World.session-at w sid
+... | active _ = refl
+... | unused   = refl
+... | revoked  = refl
+
+login-lookup-trace-equals :
+  (w : World) (username passwd : String) (counts : LookupCounts) →
+  proj₁ (login-lookup-trace w username passwd counts)
+    ≡ login-decision w username passwd
+login-lookup-trace-equals w username passwd counts =
+  sym (login-decision-from-account-equals w username passwd)
+
+logout-lookup-trace-equals :
+  (w : World) (sid : SessionId) (counts : LookupCounts) →
+  proj₁ (logout-lookup-trace w sid counts) ≡ logout-decision w sid
+logout-lookup-trace-equals w sid counts =
+  sym (logout-decision-from-status-equals w sid)
+
+after-signup-lookups :
+  World → String → String → LookupCounts
+after-signup-lookups w username passwd =
+  proj₂ (signup-lookup-trace w username passwd no-lookups)
+
+after-login-lookups :
+  World → String → String → LookupCounts
+after-login-lookups w username passwd =
+  proj₂ (login-lookup-trace w username passwd
+    (after-signup-lookups w username passwd))
+
+-- Aligns with auth_validation_uses_only_required_lookups_and_never_mutates.
+-- Each validator reads only its required world snapshot field and returns the
+-- same decision as the spec-aligned executable mirror: signup reads one
+-- account lookup, login reads one credential lookup, and logout reads one
+-- session lookup. The cumulative counter progression (1,0,0), (1,1,0), (1,1,1)
+-- matches the shared recording world in the Rust test.
+auth-validation-uses-only-required-lookups :
+  (w : World) (username passwd : String) (sid : SessionId) →
+  (proj₁ (signup-lookup-trace w username passwd no-lookups)
+     ≡ signup-decision w username passwd
+   ×ₛ after-signup-lookups w username passwd ≡ lookup-counts 1 0 0)
+  ×ₛ
+  (proj₁ (login-lookup-trace w username passwd
+            (after-signup-lookups w username passwd))
+     ≡ login-decision w username passwd
+   ×ₛ after-login-lookups w username passwd ≡ lookup-counts 1 1 0)
+  ×ₛ
+  (proj₁ (logout-lookup-trace w sid
+            (after-login-lookups w username passwd))
+     ≡ logout-decision w sid
+   ×ₛ proj₂ (logout-lookup-trace w sid
+            (after-login-lookups w username passwd))
+     ≡ lookup-counts 1 1 1)
+auth-validation-uses-only-required-lookups w username passwd sid =
+  (signup-lookup-trace-equals w username passwd no-lookups , refl)
+  , (login-lookup-trace-equals w username passwd
+       (after-signup-lookups w username passwd) , refl)
+  , (logout-lookup-trace-equals w sid
+       (after-login-lookups w username passwd) , refl)

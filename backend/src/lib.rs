@@ -1,3 +1,4 @@
+pub mod auth_validation;
 pub mod interaction_validation;
 pub mod post_validation;
 pub mod read_validation;
