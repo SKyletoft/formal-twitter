@@ -1,6 +1,16 @@
 # Tasks
 
-- [ ] Identify the exact test modules and test names referred to by "those tests"
+- [ ] Locate the endpoint handler entry points (run_validation, decode_request, validate_request_shape) in backend/src/request_validation.rs and list their line ranges
+- [ ] Enumerate malformed branches in decode_body (UTF-8, CRLF framing, empty body) with file:line references
+- [ ] Enumerate malformed branches in decode_request for unsupported HTTP methods and unknown routes with file:line references
+- [ ] Enumerate malformed branches in decode_request line-count checks for Post, Reply, Delete, Like, and Unlike with file:line references
+- [ ] Enumerate malformed branches in decode_request line-count checks for Follow, Unfollow, Login, and GetTweet with file:line references
+- [ ] Enumerate malformed branches in decode_request line-count checks for timeline endpoints with file:line references
+- [ ] Enumerate malformed branches in numeric, tweet-id, token, and limit field parsing with file:line references
+- [ ] Enumerate malformed branches in validate_limit_bounds and validate_request_shape (including validate_single_line) with file:line references
+- [ ] Enumerate malformed branches caused by contradictory typed request fields in validate_request_shape with file:line references
+- [ ] Enumerate malformed branches in run_validation error propagation and MalformedRequest-to-response mapping with file:line references
+- [ ] Cross-check the collected branches against every MalformedRequest variant and report any branch missing a file:line reference
 - [ ] Extract valid request-body variants from post-tweet and post-reply tests
 - [ ] Extract valid request-body variants from delete-tweet, like-tweet, and unlike-tweet tests
 - [ ] Extract valid request-body variants from follow-user and unfollow-user tests
