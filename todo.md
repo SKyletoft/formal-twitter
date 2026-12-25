@@ -1,8 +1,7 @@
 # Tasks
 
-- [ ] HTTP integration test covering publish success (valid seeded session → `tweet_id` response, post persisted) and expired-session 401 (absent/revoked token → 401, nothing written)
-- [ ] QuickCheck property tests for publish-without-parent and default-visibility inheritance, with matching proofs in `ImplProofs.agda`
-- [ ] Newest-first ordering for timeline/list retrieval
+- [ ] QuickCheck property test for publish-without-parent with matching proof in `ImplProofs.agda`
+- [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
 - [ ] Persistence: ensure posts are written to SQLite before serving
 - [ ] Unit tests, property tests, and matching Agda proofs for visibility default, ordering, and persistence
 - [ ] Integration test covering publish, timeline order, and restart-persistence
