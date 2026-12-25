@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Wire `POST /api/post-tweet` route per `Interface.agda` (parse token+text body; `created-post` → `{"tweet_id": "<id>"}`; expired session → 401 `{"error": "session_expired"}`) — currently only `GET /` exists, so the test has no endpoint to hit
 - [ ] HTTP integration test covering publish success (valid seeded session → `tweet_id` response, post persisted) and expired-session 401 (absent/revoked token → 401, nothing written)
 - [ ] QuickCheck property tests for publish-without-parent and default-visibility inheritance, with matching proofs in `ImplProofs.agda`
 - [ ] Newest-first ordering for timeline/list retrieval
@@ -38,3 +37,4 @@
 - [x] Session validation: resolve session token to active account (expired/denied handling per spec)
 - [x] Implement `publish` in `posts.rs` per `spec/Twitter.agda`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post id or `Expired` outcome, with unit tests
 - [x] Bootstrap Rocket in `main.rs`: managed persistent SQLite state via `db::establish`, reentrant startup, request guard/rosette for DB access
+- [x] Wire `POST /api/post-tweet` route per `Interface.agda` (parse token+text body; `created-post` → `{"tweet_id": "<id>"}`; expired session → 401 `{"error": "session_expired"}`) — currently only `GET /` exists, so the test has no endpoint to hit
