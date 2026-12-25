@@ -1,4 +1,170 @@
-use std::collections::HashSet;
+//! Timeline selection request contract.
+//!
+//! This module is the canonical contract for choosing and reading a timeline.
+//! It is derived from `spec/Interface.agda` and `spec/Twitter.agda` and fixes
+//! the request fields, parameters, validation invariants, and selection
+//! semantics. Transport parsing, HTTP error-body policy, dispatch wiring,
+//! availability, and frontend state are separate layers defined by follow-on
+//! tasks; this contract is what those layers must preserve.
+//!
+//! The existing entry points implementing the contract are
+//! [`read_public_timeline`], [`read_authenticated_global_timeline`],
+//! [`read_personal_timeline`], [`read_global_timeline`],
+//! [`select_public`], [`select_authenticated_global`],
+//! [`select_personal`], [`select_global`], [`load_public_snapshot`], and
+//! [`load_authenticated_snapshot`].
+//!
+//! # Canonical selections and wire mapping
+//!
+//! `spec/Interface.agda:43-44` defines the two timeline action constructors
+//! `global-timeline (Maybe LoginToken) Nat` and `private-timeline LoginToken
+//! Nat`; `spec/Interface.agda:345-347` maps them to
+//! `read-global-timeline (just sid) n`, `read-global-timeline nothing n`, and
+//! `read-personal-timeline sid n`. Those three spec commands are the three
+//! canonical selections:
+//!
+//! | Selection | Spec command | Wire action and route | Request body lines | Session |
+//! |---|---|---|---|---|
+//! | `Public` | `read-global-timeline nothing n` | `global-timeline nothing n`, `POST /api/global-timeline` | `n` | absent |
+//! | `AuthenticatedGlobal` | `read-global-timeline (just sid) n` | `global-timeline (just token) n`, `POST /api/global-timeline` | `token`, `n` | required |
+//! | `Personal` | `read-personal-timeline sid n` | `private-timeline token n`, `POST /api/private-timeline` | `token`, `n` | required |
+//!
+//! `Personal` is the spec's `read-personal-timeline` and is exposed on the
+//! wire as `private-timeline`; "private" here names the followed-author home
+//! timeline, not a post visibility value.
+//!
+//! Request bodies are the text/plain decimal lines encoded by
+//! `spec/Interface.agda:143-171`: the token first (when present), then `n`.
+//! Selection is encoded by the action/route plus presence or absence of a
+//! session token; the spec has no separate JSON `selection` field. On the
+//! global route, no token means `Public` and a token means
+//! `AuthenticatedGlobal`; a supplied but invalid token must never degrade to
+//! public. `Personal` is reachable only through the private action, and a
+//! token on the global route never implies personal selection. The current
+//! frontend query-string convention is not part of this contract;
+//! `spec/Interface.agda`'s request encoding remains canonical, with transport
+//! adaptation left to the parser task.
+//!
+//! # Request fields and invariants
+//!
+//! The canonical request model has exactly these fields:
+//!
+//! - `selection`: required, one of `Public`, `AuthenticatedGlobal`, or
+//!   `Personal`.
+//! - `token`/session: optional only for `Public` and required for
+//!   `AuthenticatedGlobal` and `Personal`. It is the spec `LoginToken`
+//!   (`spec/Interface.agda:23-26`) / existing [`SessionId`], never a username
+//!   or opaque credential.
+//! - `len`/limit: required for every selection; this is the spec's `n`, a
+//!   non-negative `Nat`, passed as the exact `take n` argument after filtering.
+//!
+//! Valid combinations are `Public` with no session, `AuthenticatedGlobal`
+//! with one session, and `Personal` with one session. Contradictory
+//! combinations (for example `Public` with a token, or an authenticated
+//! selection without a token) are structurally invalid and must not be
+//! coerced into another selection. No username, offset, cursor, sort
+//! direction, filter, or hydration field is part of this contract; ordering
+//! is always the spec's newest-first order.
+//!
+//! Validation is a separate layer, but it must cover at least: missing or
+//! extra body lines/fields, malformed decimal token or length, overflow
+//! beyond the implemented integer type, unknown selection or unsupported
+//! route/action shape, and contradictory session presence. These structural
+//! errors are distinct from a well-formed request whose session happens to
+//! be expired, revoked, unknown, or active without an account: that is a
+//! valid request and produces the `expired` result below. Exact HTTP error
+//! bodies are defined by the validation/error-response task.
+//!
+//! # Selection semantics
+//!
+//! Every selection reads from one consistent snapshot, starts from
+//! `World.newest-first`, applies filters in the spec order, and then applies
+//! `take n`. Filtering happens before truncation, so `n` counts returned
+//! results after exclusions. Selected IDs preserve `World.newest-first`
+//! order; the spec's no-duplicate-posts invariant means no deduplication step
+//! is required.
+//!
+//! - **`Public`** (`spec/Twitter.agda:576-583`): no session validation and no
+//!   follow lookup. Apply `is-post-public` (live and `everyone` only) via
+//!   [`filter_public`], then `take n` via [`take_first`]. Implemented by
+//!   [`read_public_timeline`] / [`select_public`], and by
+//!   [`read_global_timeline`] / [`select_global`] when the optional session is
+//!   `None`.
+//! - **`AuthenticatedGlobal`** (`spec/Twitter.agda:566-574`): require a valid
+//!   session first via `can_have_valid_session`. Apply `can-read-post` for
+//!   that session via [`filter_readable`], then `take n`. It is not restricted
+//!   to followed authors. Implemented by
+//!   [`read_authenticated_global_timeline`] / [`select_authenticated_global`],
+//!   and by [`read_global_timeline`] / [`select_global`] when the optional
+//!   session is `Some(sid)`.
+//! - **`Personal`** (`spec/Twitter.agda:555-564`): require a valid session
+//!   first via `can_have_valid_session`. Apply `can-read-post` for that
+//!   session via [`filter_readable`], then `follows-post-author` using the
+//!   username from the validated session via [`filter_followed_authors`],
+//!   then `take n`. Self is not implicitly followed. Implemented by
+//!   [`read_personal_timeline`] / [`select_personal`]; it is reachable only
+//!   through the private action, not through [`read_global_timeline`] or
+//!   [`select_global`].
+//!
+//! Missing, deleted, or unreadable posts are omitted, not reported as
+//! denials; timeline selection has no `denied` path for ordinary filtering.
+//! Invalid, revoked, unknown, or active-without-account sessions produce
+//! `expired` (spec `failed-access`, `spec/Twitter.agda:462-466`), represented
+//! by [`TimelineError::Expired`] and mapped by the HTTP layer to the existing
+//! `outdated-login-token` response (`spec/Interface.agda:206,240-248`, HTTP
+//! 401). Session validation occurs before candidate reads, including when
+//! `n = 0` or the timeline is empty. An empty valid timeline is a successful
+//! empty selection (`Ok(Vec::new())`).
+//!
+//! Success maps to `returned-timeline` in the spec and then to the existing
+//! `timeline` response (`spec/Interface.agda:258-265`): ordered tweet IDs,
+//! `200 OK`, and `Cache-Control: no-store`. No tweet summaries or hydration
+//! are added by this contract.
+//!
+//! # Downstream acceptance criteria
+//!
+//! Later parsing, dispatch, test, and integration tasks must preserve this
+//! contract and can rely on the following checks:
+//!
+//! - **Dispatch matrix:** each valid selection maps to the matching existing
+//!   entry point and argument shape:
+//!
+//!   | Selection and session | Spec action | Existing entry point |
+//!   |---|---|---|
+//!   | `Public`, no token | `global-timeline nothing n` | [`read_global_timeline`]`(source, None, n)` / [`read_public_timeline`]`(source, n)` |
+//!   | `AuthenticatedGlobal`, `Some(token)` | `global-timeline (just token) n` | [`read_global_timeline`]`(source, Some(token), n)` / [`read_authenticated_global_timeline`]`(source, token, n)` |
+//!   | `Personal`, `Some(token)` | `private-timeline token n` | [`read_personal_timeline`]`(source, token, n)` |
+//!
+//!   Contradictory session presence is rejected without coercion, an invalid
+//!   token on the global route never falls back to `Public`, and `Personal`
+//!   is reachable only through the private action.
+//! - **Properties:** output IDs are an order-preserving subsequence of
+//!   `World.newest-first`; result length is bounded by both `n` and the
+//!   candidate count; filtering precedes truncation so `n` counts post-
+//!   exclusion results; invalid sessions return `Expired` for both
+//!   authenticated selections (including `n = 0` and empty timelines);
+//!   `Personal` filters with the validated session username's follows and
+//!   never treats self as followed; `AuthenticatedGlobal` is not restricted
+//!   to followed authors; `Public` depends only on `is-post-public`; empty
+//!   valid timelines return `Ok(Vec::new())`; structural validation succeeds
+//!   exactly when the selection/session pair encodes one of the three spec
+//!   actions.
+//! - **Tests and proofs:** unit and QuickCheck properties for these rules are
+//!   specified together with matching statements in
+//!   `backend/ImplProofs.agda`, checking the same condition for every spec
+//!   `forall` in the timeline rules.
+//! - **Network integration:** exercise public success, authenticated-global
+//!   success, personal success, invalid/revoked/unknown token rejection with
+//!   the spec's `outdated-login-token` response, and non-fallback for an
+//!   invalid token on the global route.
+//!
+//! # Out of scope
+//!
+//! Parser and dispatcher implementation, HTTP status/error-body policy,
+//! frontend selector/default state, availability rules, hydration, and
+//! persistence are not specified here.
+
+use std::collections::{HashMap, HashSet};
 
 use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 use crate::tweet_summary::TweetId;
@@ -52,6 +218,13 @@ pub trait TimelineSource {
 	fn load_followed_authors(&self, follower: &str, authors: &[String]) -> Vec<String>;
 }
 
+/// Timeline selection failure.
+///
+/// [`TimelineError::Expired`] is the contract result for a well-formed
+/// authenticated timeline request whose session is `Unused` (unknown or
+/// missing), `Revoked`, or `Active` without an existing account
+/// (`spec/Twitter.agda:462-466`). It is distinct from a structurally invalid
+/// request and from a valid empty timeline, which is `Ok(Vec::new())`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineError {
 	Expired,
@@ -100,6 +273,66 @@ impl TimelineReadWorld for TimelineSnapshot {
 	}
 }
 
+/// One-pass index over a [`TimelineSnapshot`] for selection filtering.
+///
+/// Selection builds this view once per request so `post_at` and `follows`
+/// become O(1) lookups instead of scanning `posts` and `follows` per
+/// candidate.
+struct IndexedSnapshot<'a> {
+	snapshot: &'a TimelineSnapshot,
+	posts: HashMap<u64, &'a PostRecord>,
+	follows: HashMap<&'a str, HashSet<&'a str>>,
+}
+
+impl<'a> IndexedSnapshot<'a> {
+	fn new(snapshot: &'a TimelineSnapshot) -> Self {
+		let mut posts = HashMap::with_capacity(snapshot.posts.len());
+		for post in &snapshot.posts {
+			posts.entry(post.id.value()).or_insert(post);
+		}
+		let mut follows: HashMap<&str, HashSet<&str>> = HashMap::new();
+		for (follower, followee) in &snapshot.follows {
+			follows
+				.entry(follower.as_str())
+				.or_default()
+				.insert(followee.as_str());
+		}
+		Self {
+			snapshot,
+			posts,
+			follows,
+		}
+	}
+}
+
+impl SessionLookup for IndexedSnapshot<'_> {
+	type Account = ();
+
+	fn session_status(&self, sid: SessionId) -> SessionStatus {
+		self.snapshot.session_status(sid)
+	}
+
+	fn account_at(&self, username: &str) -> Option<Self::Account> {
+		self.snapshot.account_at(username)
+	}
+}
+
+impl TimelineReadWorld for IndexedSnapshot<'_> {
+	fn post_at(&self, id: TweetId) -> Option<PostView<'_>> {
+		self.posts.get(&id.value()).map(|post| PostView {
+			author: &post.author,
+			visibility: post.visibility,
+			status: post.status,
+		})
+	}
+
+	fn follows(&self, follower: &str, followee: &str) -> bool {
+		self.follows
+			.get(follower)
+			.is_some_and(|followees| followees.contains(followee))
+	}
+}
+
 fn unique_ids(ids: &[TweetId]) -> Vec<TweetId> {
 	let mut seen = HashSet::new();
 	let mut unique = Vec::with_capacity(ids.len());
@@ -111,11 +344,26 @@ fn unique_ids(ids: &[TweetId]) -> Vec<TweetId> {
 	unique
 }
 
-fn unique_authors(posts: &[PostRecord]) -> Vec<String> {
+/// Which post authors need follow edges loaded for a selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowScope {
+	/// `AuthenticatedGlobal` checks follows only for live followers-only posts.
+	ReadablePrivateAuthors,
+	/// `Personal` also filters readable public posts by followed author.
+	LiveAuthors,
+}
+
+fn follow_author_targets(posts: &[PostRecord], scope: FollowScope) -> Vec<String> {
 	let mut seen = HashSet::new();
 	let mut authors = Vec::new();
 	for post in posts {
-		if seen.insert(post.author.as_str()) {
+		let needed = match scope {
+			FollowScope::ReadablePrivateAuthors => {
+				post.status == PostStatus::Live && post.visibility == Visibility::FollowersOnly
+			}
+			FollowScope::LiveAuthors => post.status == PostStatus::Live,
+		};
+		if needed && seen.insert(post.author.as_str()) {
 			authors.push(post.author.clone());
 		}
 	}
@@ -140,9 +388,21 @@ pub fn load_public_snapshot<S: TimelineSource>(source: &S) -> TimelineSnapshot {
 
 /// Loads and validates an authenticated snapshot, rejecting immediately when
 /// the session is invalid.
+///
+/// Follow edges are loaded in one batch for the authors of live posts, which
+/// is the full set needed by personal selection for the snapshot returned
+/// here. Global authenticated reads use the narrower private helpers below.
 pub fn load_authenticated_snapshot<S: TimelineSource>(
 	source: &S,
 	sid: SessionId,
+) -> TimelineResult<TimelineSnapshot> {
+	load_authenticated_snapshot_for(source, sid, FollowScope::LiveAuthors)
+}
+
+fn load_authenticated_snapshot_for<S: TimelineSource>(
+	source: &S,
+	sid: SessionId,
+	scope: FollowScope,
 ) -> TimelineResult<TimelineSnapshot> {
 	let status = source.load_session_status(sid);
 	let account_exists = match &status {
@@ -163,7 +423,7 @@ pub fn load_authenticated_snapshot<S: TimelineSource>(
 	let newest_first = source.load_newest_first();
 	let candidate_ids = unique_ids(&newest_first);
 	let posts = source.load_post_records(&candidate_ids);
-	let authors = unique_authors(&posts);
+	let authors = follow_author_targets(&posts, scope);
 	let follows = if authors.is_empty() {
 		Vec::new()
 	} else {
@@ -184,15 +444,26 @@ pub fn load_authenticated_snapshot<S: TimelineSource>(
 	})
 }
 
-/// Selects public IDs from `snapshot` as `filter_public` followed by
-/// `take_first`.
+/// Selects `Public` (`read-global-timeline nothing n`) IDs from `snapshot`.
+///
+/// Applies `spec/Twitter.agda:576-583`: [`filter_public`] (`is-post-public`)
+/// first, then [`take_first`] (`take n`). No session validation or follow
+/// lookup is performed.
 pub fn select_public(snapshot: &TimelineSnapshot, limit: usize) -> TimelineResult<Vec<TweetId>> {
-	let public = filter_public(snapshot, &snapshot.newest_first);
+	if limit == 0 || snapshot.newest_first.is_empty() {
+		return Ok(Vec::new());
+	}
+	let indexed = IndexedSnapshot::new(snapshot);
+	let public = filter_public(&indexed, &snapshot.newest_first);
 	Ok(take_first(&public, limit))
 }
 
-/// Validates `sid`, then selects readable IDs from `snapshot` as
-/// `filter_readable` followed by `take_first`.
+/// Selects `AuthenticatedGlobal` (`read-global-timeline (just sid) n`) IDs.
+///
+/// Validates `sid` first, returning [`TimelineError::Expired`] when invalid,
+/// then applies `spec/Twitter.agda:566-574`: [`filter_readable`]
+/// (`can-read-post`) followed by [`take_first`] (`take n`). The result is not
+/// restricted to followed authors.
 pub fn select_authenticated_global(
 	snapshot: &TimelineSnapshot,
 	sid: SessionId,
@@ -201,12 +472,21 @@ pub fn select_authenticated_global(
 	if can_have_valid_session(snapshot, sid).is_none() {
 		return Err(TimelineError::Expired);
 	}
-	let readable = filter_readable(snapshot, sid, &snapshot.newest_first);
+	if limit == 0 || snapshot.newest_first.is_empty() {
+		return Ok(Vec::new());
+	}
+	let indexed = IndexedSnapshot::new(snapshot);
+	let readable = filter_readable(&indexed, sid, &snapshot.newest_first);
 	Ok(take_first(&readable, limit))
 }
 
-/// Validates `sid`, then selects personal IDs as `filter_readable` followed by
-/// `filter_followed_authors` for the validated username, then `take_first`.
+/// Selects `Personal` (`read-personal-timeline sid n`) IDs from `snapshot`.
+///
+/// Validates `sid` first, returning [`TimelineError::Expired`] when invalid,
+/// then applies `spec/Twitter.agda:555-564`: [`filter_readable`]
+/// (`can-read-post`), [`filter_followed_authors`] using the validated
+/// session username (`follows-post-author`), then [`take_first`] (`take n`).
+/// Self is not implicitly followed.
 pub fn select_personal(
 	snapshot: &TimelineSnapshot,
 	sid: SessionId,
@@ -215,12 +495,20 @@ pub fn select_personal(
 	let Some(valid) = can_have_valid_session(snapshot, sid) else {
 		return Err(TimelineError::Expired);
 	};
-	let readable = filter_readable(snapshot, sid, &snapshot.newest_first);
-	let followed = filter_followed_authors(snapshot, &valid.username, &readable);
+	if limit == 0 || snapshot.newest_first.is_empty() {
+		return Ok(Vec::new());
+	}
+	let indexed = IndexedSnapshot::new(snapshot);
+	let readable = filter_readable(&indexed, sid, &snapshot.newest_first);
+	let followed = filter_followed_authors(&indexed, &valid.username, &readable);
 	Ok(take_first(&followed, limit))
 }
 
-/// Maps `None` to public selection and `Some(sid)` to authenticated selection.
+/// Selects `Public` for `None` and `AuthenticatedGlobal` for `Some(sid)`.
+///
+/// This is the global route's optional-session mapping
+/// (`spec/Interface.agda:345-346`). `Some(sid)` never falls back to public when
+/// the session is invalid, and the global route cannot select `Personal`.
 pub fn select_global(
 	snapshot: &TimelineSnapshot,
 	sid: Option<SessionId>,
@@ -232,7 +520,11 @@ pub fn select_global(
 	}
 }
 
-/// Reads and selects a public timeline.
+/// Reads and selects a `Public` timeline (`read-global-timeline nothing n`).
+///
+/// Uses the `spec/Twitter.agda:576-583` pipeline: one consistent snapshot,
+/// `is-post-public` filter, then `take n`. Session- and follow-related loads
+/// are skipped.
 pub fn read_public_timeline<S: TimelineSource>(
 	source: &S,
 	limit: usize,
@@ -241,17 +533,31 @@ pub fn read_public_timeline<S: TimelineSource>(
 	select_public(&snapshot, limit)
 }
 
-/// Reads and selects an authenticated global timeline.
+/// Reads and selects an `AuthenticatedGlobal` timeline
+/// (`read-global-timeline (just sid) n`).
+///
+/// Validates `sid` before any candidate/post/follow read, including for
+/// `limit == 0` or an empty timeline, then applies the
+/// `spec/Twitter.agda:566-574` pipeline: `can-read-post` filter, then `take n`.
+/// Follow edges are loaded only for authors of live followers-only posts,
+/// which are the only candidates that need a follow lookup for this selection.
 pub fn read_authenticated_global_timeline<S: TimelineSource>(
 	source: &S,
 	sid: SessionId,
 	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	let snapshot = load_authenticated_snapshot(source, sid)?;
+	let snapshot =
+		load_authenticated_snapshot_for(source, sid, FollowScope::ReadablePrivateAuthors)?;
 	select_authenticated_global(&snapshot, sid, limit)
 }
 
-/// Reads and selects a personal timeline.
+/// Reads and selects a `Personal` timeline (`read-personal-timeline sid n`).
+///
+/// Validates `sid` before any candidate/post/follow read, including for
+/// `limit == 0` or an empty timeline, then applies the
+/// `spec/Twitter.agda:555-564` pipeline: `can-read-post` filter,
+/// `follows-post-author` filter using the validated session username, then
+/// `take n`. Reached only by the private action.
 pub fn read_personal_timeline<S: TimelineSource>(
 	source: &S,
 	sid: SessionId,
@@ -261,7 +567,12 @@ pub fn read_personal_timeline<S: TimelineSource>(
 	select_personal(&snapshot, sid, limit)
 }
 
-/// Reads and selects a global timeline with an optional session.
+/// Reads and selects the global timeline with an optional session.
+///
+/// `None` dispatches to [`read_public_timeline`] (`Public`);
+/// `Some(sid)` dispatches to [`read_authenticated_global_timeline`]
+/// (`AuthenticatedGlobal`), never silently falling back to public when the
+/// session is invalid. `Personal` is not reachable through this entry point.
 pub fn read_global_timeline<S: TimelineSource>(
 	source: &S,
 	sid: Option<SessionId>,
