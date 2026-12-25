@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] Search unit tests under backend/src for POST /api/post-tweet request decode coverage
+- [ ] Enumerate every valid POST /api/post-tweet request shape from `post-tweet` in `spec/Interface.agda` and `publish` in `spec/Twitter.agda`
+- [ ] Inventory the currently covered post-tweet shapes in `backend/ImplProofs.agda` and `backend/src/request_validation.rs`
+- [ ] Add matching tests/proofs for token rendering shapes (zero, canonical decimals, leading zeros, overflow)
+- [ ] Add matching tests/proofs for text content shapes (empty, ASCII, Unicode, escaped, single-line)
+- [ ] Add matching tests/proofs for wire framing shapes (headers, CRLF, Content-Length, body line count)
+- [ ] Add matching tests/proofs for rejections (wrong method/route, extra lines, multi-line text, invalid UTF-8)
+- [ ] Verify each covered shape maps to a valid spec shape and remove unrelated or duplicate proofs
+- [ ] Run Agda typecheck without postulates, all tests, and clippy in the Nix devShell
 - [ ] Search unit tests under backend/src for POST /api/post-tweet response encode coverage
 - [ ] Search unit tests under backend/src for POST /api/post-tweet validation coverage
 - [ ] Search QuickCheck property tests for POST /api/post-tweet decode properties
