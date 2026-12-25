@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] Locate all integration test files under backend/tests/
+- [ ] Locate malformed route requirements for trailing-slash paths in `spec/Interface.agda` and `spec/Twitter.agda`
+- [ ] Locate route matching and trailing-slash rejection logic in `backend/src/request_validation.rs`
+- [ ] Inventory unit tests covering trailing-slash route shapes in `backend/src/`
+- [ ] Inventory QuickCheck property tests and helpers covering trailing-slash route shapes
+- [ ] Inventory network integration tests covering trailing-slash route shapes
+- [ ] Inventory matching proofs in `backend/ImplProofs.agda` for trailing-slash route rejection
+- [ ] Summarize trailing-slash route-shape coverage with file and line references and list gaps
 - [ ] Inspect each integration test file for HTTP request usage
 - [ ] Identify the HTTP client or request API used in the test suite
 - [ ] Record per-file results with file paths and matched request lines
