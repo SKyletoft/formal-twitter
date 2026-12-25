@@ -306,3 +306,98 @@ visibility-is-exhaustive followers-only = inj₂ refl
 poststatus-is-exhaustive : ∀ (s : PostStatus) → s ≡ live ⊎ s ≡ deleted
 poststatus-is-exhaustive live    = inj₁ refl
 poststatus-is-exhaustive deleted = inj₂ refl
+
+--------------------------------------------------------------------------------
+--  Session validation: the resolver of `World.session-at`
+--
+--  The sessions module implements `resolve_session`, the validation step the
+--  HTTP layer (a later task) runs for every command carrying a session
+--  token. It maps a sid to the `ValidSession` witness (`World.session-at
+--  sid ≡ active user` ∧ `World.account-at user ≡ just acc`) or to `Expired`,
+--  the outcome `spec/Interface.agda` reports as HTTP 401 `{"error":
+--  "session_expired"}` (`expired` → `outdated-login-token`).
+--
+--  The four lemmas below are exactly the case analysis of
+--  `can-have-valid-session` (spec/Twitter.agda), so the resolver's single
+--  failure outcome is exactly the negation of
+--  `∃[ acc ] ∃[ user ] ValidSession w sid acc user`: validation failures are
+--  always `expired` (`Step.failed-access`), never `denied` — every `denied`
+--  rule in the spec presupposes `ValidSession` (authorization, a later task).
+--------------------------------------------------------------------------------
+
+-- `can-have-valid-session`'s `unused` branch: a sid that was never used —
+-- an absent row in the `sessions` table (`World.only-used-sids`:
+-- `¬ used-session-ids sid → session-at sid ≡ unused`) — has no
+-- valid-session witness. The resolver maps an absent or unissued sid to
+-- `Expired`.
+--
+-- Property test: resolve_session_matches_can_have_valid_session.
+unused-session-has-no-witness :
+  ∀ {w : World} {sid : SessionId} →
+  World.session-at w sid ≡ unused →
+  ¬ (∃[ acc ] ∃[ user ] ValidSession w sid acc user)
+unused-session-has-no-witness {w} {sid} p (acc , user , vs)
+  with trans (sym p) (ValidSession.session-unchanged vs)
+... | ()
+
+-- `can-have-valid-session`'s `revoked` branch: a revoked session (after
+-- `Step.logout` or the `Step.session-timeout` sweep) has no witness, so the
+-- resolver maps it to `Expired`. There are no expiry timestamps in the spec
+-- (`session-timeout` revokes in one sweep), so "expired" means
+-- revoked/unknown, not time-based.
+--
+-- Property test: resolve_session_matches_can_have_valid_session.
+revoked-session-has-no-witness :
+  ∀ {w : World} {sid : SessionId} →
+  World.session-at w sid ≡ revoked →
+  ¬ (∃[ acc ] ∃[ user ] ValidSession w sid acc user)
+revoked-session-has-no-witness {w} {sid} p (acc , user , vs)
+  with trans (sym p) (ValidSession.session-unchanged vs)
+... | ()
+
+-- `can-have-valid-session`'s `yes` branch: an `active user` session whose
+-- username has an account is a valid session, with the stored user and
+-- account as the witness (`valid-session p q`). This is exactly the
+-- `ValidSession` witness `resolve_session` returns as `SessionOutcome::Active`.
+--
+-- Property test: resolve_session_matches_can_have_valid_session.
+active-session-with-account-is-valid :
+  ∀ {w : World} {sid : SessionId} {user : String} {acc : Account} →
+  World.session-at w sid ≡ active user →
+  World.account-at w user ≡ just acc →
+  ValidSession w sid acc user
+active-session-with-account-is-valid p q = valid-session p q
+
+-- `can-have-valid-session`'s fourth branch: an `active` session whose
+-- username has no account is illegal — `World.only-valid-sessions` demands
+-- an account for every active session, and `can-have-valid-session` derives
+-- `no` there from exactly that. The schema deliberately has no FK on
+-- `sessions.username` (the spec's guarantee is behavioral), so the database
+-- can represent the state; `resolve_session` maps it to `Expired` instead of
+-- failing, consistent with the spec: no valid session exists.
+--
+-- Property test: resolve_session_matches_can_have_valid_session (the
+-- degenerate account-absent branch).
+active-session-without-account-is-illegal :
+  ∀ {w : World} {sid : SessionId} {user : String} →
+  World.session-at w sid ≡ active user →
+  World.account-at w user ≡ nothing →
+  ⊥
+active-session-without-account-is-illegal {w} {user = user} p q
+  with World.only-valid-sessions w p
+... | acc , eq = nothing≢just (trans (sym q) eq)
+
+-- `Step.failed-access`: a command whose extracted sid has no valid session
+-- steps `before → before` with result `expired` — the world is unchanged.
+-- `failed-access` is the only `Step` constructor concluding with `expired`,
+-- so this is an inversion of the rule. The resolver is the validation the
+-- HTTP layer runs before any command, so it must be a pure read: resolving a
+-- session token writes nothing (its totality mirrors the totality of
+-- `can-have-valid-session`, a total decision procedure).
+--
+-- Property test: resolve_session_is_read_only_and_total.
+failed-access-preserves-world :
+  ∀ {before after : World} {cmd : Command} →
+  Step before cmd after expired →
+  after ≡ before
+failed-access-preserves-world (failed-access _) = refl
