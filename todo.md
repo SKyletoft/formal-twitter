@@ -1,5 +1,12 @@
 # Tasks
 
+- [ ] Enumerate all Rust source files under `backend/src`
+- [ ] Identify every `#[cfg(test)]` module declared in those Rust source files
+- [ ] Record each test module’s name and source file path
+- [ ] Check whether the `backend/tests` directory exists
+- [ ] List all Rust files directly under `backend/tests` if the directory exists
+- [ ] Confirm whether any files under `backend/tests` are integration tests
+- [ ] Summarize the discovered Rust test modules and integration-test status
 - [ ] Locate the `Action` data type definition in `spec/Interface.agda` and record its line range
 - [ ] Extract the `post-tweet` constructor's argument order and types from the `Action` definition (`LoginToken → String → Action`)
 - [ ] Extract the field semantics of `LoginToken` from `spec/Interface.agda` (and `spec/Twitter.agda` if referenced)
