@@ -1,6 +1,18 @@
 # Tasks
 
-- [ ] Inventory every route path literal in `spec/Interface.agda` (`to-request` cases) with line numbers
+- [ ] Locate all Rust test files under `backend/src` and `backend/tests` containing valid request-body tests
+- [ ] List unit tests in `backend/src/request_validation.rs` covering valid body shapes with test name and line range
+- [ ] List unit tests in `backend/src/post_validation.rs` covering valid post body shapes with test name and line range
+- [ ] List unit tests in `backend/src/read_validation.rs`, `interaction_validation.rs`, and `auth_validation.rs` covering valid body shapes with names and line ranges
+- [ ] List unit tests in `backend/src/timeline.rs`, `session.rs`, `visibility.rs`, `tweet_summary.rs`, and `http_error.rs` covering valid body shapes with names and line ranges
+- [ ] Identify QuickCheck property tests covering valid body shapes with property name and line range
+- [ ] Identify integration tests under `backend/tests` exercising valid bodies over the network, or confirm none exist
+- [ ] Identify shared helpers, fixtures, and generators used by valid body shape tests
+- [ ] Map each located test case to the valid body shape it covers (line count, line ending, field form)
+- [ ] Separate valid body cases for LF, CRLF, and mixed line endings
+- [ ] Separate valid body cases for single-line vs multi-line bodies
+- [ ] Separate valid token, text, tweet-id, username, and limit field shape cases
+- [ ] Consolidate the located test files, test names, and line ranges into one deduplicated valid-body coverage list
 - [ ] Check each `spec/Interface.agda` route path for a trailing `/` and record mismatches
 - [ ] Check `spec/Twitter.agda` for route/path declarations and confirm whether any exist
 - [ ] Compare `spec/Interface.agda` route paths against backend Rocket route declarations
