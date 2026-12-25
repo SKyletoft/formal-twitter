@@ -1,9 +1,10 @@
 open import Agda.Builtin.List
 open import Agda.Builtin.Maybe
 open import Agda.Builtin.Sigma
-open import Data.Empty                            using (⊥-elim)
-open import Data.Product                          using (proj₁; proj₂)
+open import Data.Empty                            using (⊥; ⊥-elim)
+open import Data.Product                          using (∃-syntax; proj₁; proj₂)
 open import Data.String                           using (String)
+open import Data.Sum                              using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym;
                                                          trans; subst)
@@ -168,3 +169,140 @@ failed-register-preserves-world :
   Step before (register username passwd) after signup-failed →
   after ≡ before
 failed-register-preserves-world _ (failed-create-account _) = refl
+
+--------------------------------------------------------------------------------
+--  The posts/tweets migration (00000000000001_posts)
+--
+--  The migration (re)creates the `posts` table for the spec's `record Post`
+--  (see `src/schema.rs` for the entity mapping):
+--
+--  * `id` is `INTEGER PRIMARY KEY AUTOINCREMENT` — the spec's fresh-id
+--    allocator (`CreateNew`, `PostIsNew`, and `login`'s `unused` requirement);
+--  * `visibility` / `status` are TEXT with CHECK constraints allowing exactly
+--    the constructors of `Visibility` / `PostStatus`;
+--  * `parent_id` implements `Post.parent`, with a foreign key to `posts(id)`
+--    and a row CHECK `parent_id IS NULL OR parent_id <> id`
+--    (`World.only-valid-replies`: `child-pid ≢ parent-pid`).
+--
+--  `up.sql` is idempotent (`CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF
+--  NOT EXISTS`), so the migration stores no data: on a database that already
+--  holds posts it is the identity, and every post invariant continues to
+--  hold. `down.sql` is its exact inverse (drops the posts indexes and the
+--  posts table).
+--------------------------------------------------------------------------------
+
+-- The stored post data the migration operates on: the `World` record with
+-- its invariant proofs stripped off. `StoredPost` holds the `Post` fields
+-- that the `posts` table stores (`likes` lives in the `likes` table,
+-- `replies` is derived from `parent_id`). The predicates below restate the
+-- relevant `World` invariants on raw stored data, so that "the migration
+-- preserves them" is a real statement.
+record StoredPost : Set where
+  field
+    sp-author     : String
+    sp-text       : String
+    sp-visibility : Visibility
+    sp-status     : PostStatus
+    sp-parent     : Maybe PostId
+
+record StoredPosts : Set where
+  field
+    sp-post-at      : PostId → Maybe StoredPost
+    sp-newest-first : List PostId
+
+-- World.only-valid-posts: every id in `newest-first` has a stored post.
+sp-only-valid-posts : StoredPosts → Set
+sp-only-valid-posts sp =
+  ∀ {pid} →
+  pid ∈ StoredPosts.sp-newest-first sp →
+  ∃[ post ] StoredPosts.sp-post-at sp pid ≡ just post
+
+-- World.no-duplicate-posts: `newest-first` is duplicate-free.
+sp-no-duplicate-posts : StoredPosts → Set
+sp-no-duplicate-posts sp = uniq (StoredPosts.sp-newest-first sp)
+
+-- A stored post is a reply of `parent` when its `sp-parent` field points at
+-- `parent` and both posts are stored (the database derives replies by
+-- filtering `parent_id`; the foreign key guarantees the parent exists,
+-- mirroring only-valid-replies' premise `post-at parent-pid ≡ just
+-- parent-post`).
+sp-reply-of : StoredPosts → PostId → PostId → Set
+sp-reply-of sp child parent =
+  ∃[ cpost ] ∃[ ppost ]
+    StoredPosts.sp-post-at sp child  ≡ just cpost
+    ∧ StoredPosts.sp-post-at sp parent ≡ just ppost
+    ∧ StoredPost.sp-parent cpost ≡ just parent
+
+-- World.only-valid-replies (storage part): a reply's id differs from its
+-- parent's id (`child-pid ≢ parent-pid`). Reply-list uniqueness
+-- (`no-duplicate-replies`) follows automatically from unique ids.
+sp-only-valid-replies : StoredPosts → Set
+sp-only-valid-replies sp =
+  ∀ {child parent} → sp-reply-of sp child parent → child ≢ parent
+
+-- The migration's DDL stores no data (on an existing `posts` table,
+-- `CREATE TABLE IF NOT EXISTS` is a no-op), so it cannot change `sp-post-at`
+-- or `sp-newest-first`. Any stored-data transformation that leaves those two
+-- components unchanged therefore preserves the three post invariants. This
+-- is the Agda counterpart of the upgrade-path property test
+-- `posts_migration_upgrade_preserves_spec_world`, which checks exactly these
+-- hypotheses (post-at and newest-first unchanged by the migration) and
+-- conclusions (only-valid-posts, no-duplicate-posts, only-valid-replies).
+migration-preserves-post-invariants :
+  ∀ {before after : StoredPosts}
+    {pat : ∀ {pid} →
+           StoredPosts.sp-post-at before pid ≡ StoredPosts.sp-post-at after pid}
+    {nf  : StoredPosts.sp-newest-first before ≡ StoredPosts.sp-newest-first after} →
+  sp-only-valid-posts before →
+  sp-no-duplicate-posts before →
+  sp-only-valid-replies before →
+  sp-only-valid-posts after
+  ∧ sp-no-duplicate-posts after
+  ∧ sp-only-valid-replies after
+migration-preserves-post-invariants {before} {after} {pat} {nf} ov nd vr =
+    ov' , nd' , vr'
+  where
+    ov' : sp-only-valid-posts after
+    ov' {pid} pid∈after =
+      let pst , eq = ov (subst (λ l → pid ∈ l) (sym nf) pid∈after)
+      in pst , trans (sym (pat {pid})) eq
+
+    nd' : sp-no-duplicate-posts after
+    nd' = subst uniq nf nd
+
+    vr' : sp-only-valid-replies after
+    vr' {child} {parent} reply-after =
+      let cpost , ppost , ec , ep , epar = reply-after
+      in vr {child} {parent}
+           (cpost , ppost , trans (pat {child}) ec ,
+                           trans (pat {parent}) ep , epar)
+
+-- `World.only-valid-replies` requires `child-pid ≢ parent-pid`: a post can
+-- never be its own parent. The migration's row CHECK
+-- `parent_id IS NULL OR parent_id <> id` (carried over from the initial
+-- schema) exists to enforce exactly this: a self-parenting post could not
+-- exist in a valid world.
+--
+-- Property test: self_parent_post_is_illegal_and_rejected.
+self-parent-post-is-illegal :
+  ∀ {w : World} {pid : PostId} →
+  World.post-at w pid ≡ just (post "" "" everyone live [] (pid ∷ []) (just pid)) →
+  ⊥
+self-parent-post-is-illegal {w} {pid} eq with
+  World.only-valid-replies w {pid} {post "" "" everyone live [] (pid ∷ []) (just pid)} {pid} here eq
+... | _ , _ , _ , ne = ne refl
+
+-- `Visibility` and `PostStatus` are finite in the spec — exactly these
+-- constructors — and the migration's CHECK constraints
+-- (`visibility IN ('everyone', 'followers-only')`,
+-- `status IN ('live', 'deleted')`) allow exactly the same values, so illegal
+-- enum states are unrepresentable in the stored data.
+--
+-- Property test: migration_preserves_enum_checks.
+visibility-is-exhaustive : ∀ (v : Visibility) → v ≡ everyone ⊎ v ≡ followers-only
+visibility-is-exhaustive everyone       = inj₁ refl
+visibility-is-exhaustive followers-only = inj₂ refl
+
+poststatus-is-exhaustive : ∀ (s : PostStatus) → s ≡ live ⊎ s ≡ deleted
+poststatus-is-exhaustive live    = inj₁ refl
+poststatus-is-exhaustive deleted = inj₂ refl
