@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] Implement request parsing and validation
+- [ ] Parse request method, route, and body framing into typed requests
+- [ ] Validate signup, login, and logout request fields and errors
+- [ ] Validate post, reply, and delete request fields and errors
+- [ ] Validate like, unlike, follow, and unfollow request fields and errors
+- [ ] Validate timeline selection, tweet IDs, and limits
+- [ ] Map malformed and semantic validation failures to explicit error responses
+- [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
 - [ ] Add unit and property tests with matching Agda proofs
 - [ ] Add network integration tests for timeline selection requests
 - [ ] Dispatch valid selections to the existing timeline read functions
