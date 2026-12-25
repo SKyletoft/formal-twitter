@@ -1,5 +1,15 @@
 # Tasks
 
+- [ ] Extract the line range of the `valid_cases()` helper in `backend/src/request_validation.rs`
+- [ ] Identify the `#[test]` covering valid canonical endpoint bodies and report its name and line range
+- [ ] Identify the `#[test]` covering valid body framing and UTF-8 encodings and report its name and line range
+- [ ] Identify the `#[test]` covering valid timeline limit values and report its name and line range
+- [ ] Identify the `#[test]` covering valid tweet ID forms and report its name and line range
+- [ ] Identify the `#[test]` covering valid session token forms and report its name and line range
+- [ ] Identify the `#[test]` covering valid single-line free-text and credential fields and report its name and line range
+- [ ] Identify the `#[quickcheck]` covering valid request round-trips and report its name and line range
+- [ ] Identify the `#[quickcheck]` entries covering valid tweet ID, token, and limit values and report their names and line ranges
+- [ ] Compile the identified test names and line ranges into one ordered list
 - [ ] Locate the current audit notes files and confirm the authoritative set
 - [ ] Extract every suspected gap entry from the audit notes into a raw list with source file and line
 - [ ] Normalize each raw entry into a concise gap description
