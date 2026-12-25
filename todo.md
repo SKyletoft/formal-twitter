@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Extract publish/post-tweet request fields from spec/Twitter.agda and spec/Interface.agda
+- [ ] Locate all integration test files under backend/tests/
+- [ ] Inspect each integration test file for HTTP request usage
+- [ ] Identify the HTTP client or request API used in the test suite
+- [ ] Record per-file results with file paths and matched request lines
+- [ ] Compile the final list of integration test files that make HTTP requests
 - [ ] Extract post-reply request fields from spec/Twitter.agda and spec/Interface.agda, including optional vs required parent tweet id
 - [ ] Inventory session token field representation and parsing in PostTweet/PostReply and request_validation.rs
 - [ ] Inventory text field representation, encoding, and validation constraints for post-tweet and post-reply
