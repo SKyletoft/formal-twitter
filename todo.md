@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Implement signup in the Rust backend to create an account and reject duplicate usernames.
+- [ ] Implement tweet publishing in the formal Twitter Rust backend so new posts are persisted and returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
+- [ ] Implement reply publishing in the formal Twitter Rust backend so replies inherit their parent tweet's visibility and are returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
+- [ ] Implement tweet deletion in the formal Twitter Rust backend so only the author can delete a tweet and deleted posts are represented as tombstones, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
+- [ ] Implement tweet reading in the formal Twitter Rust backend so public and followers-only visibility plus live/deleted status checks are enforced, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement login in the Rust backend to validate credentials and issue a session.
 - [ ] Implement logout in the Rust backend to terminate the active session.
 - [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
