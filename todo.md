@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Create tweet: schema/migrations, `publish` endpoint, unit tests and Agda proofs
+- [ ] Schema/migrations for posts/tweets (schema.rs + new Diesel migration)
+- [ ] Implement `publish` endpoint (session validation, reply rules, persistence)
+- [ ] Unit tests and QuickCheck property tests for `publish`
+- [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] Delete tweet: endpoint (mark deleted), unit tests and Agda proofs
 - [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
