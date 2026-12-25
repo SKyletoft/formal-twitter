@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Locate the post-tweet request variant, route, and encode/decode entry points in `backend/src/request_validation.rs`
+- [ ] Open backend/src/request_validation.rs and read the first 50 lines
+- [ ] Locate the line containing 'pub fn decode_request' in that file range
+- [ ] Report the line number and signature found
 - [ ] List every unit test that round-trips a post-tweet request, with test name and line range
 - [ ] List every QuickCheck property covering post-tweet encode/decode round-trip, with property name and line range
 - [ ] Identify shared helpers and fixtures (e.g. `ValidCase`, wire-form generators) used by post-tweet round-trip tests
