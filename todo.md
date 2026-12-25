@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement Rust domain types and `World` invariants matching `spec/Twitter.agda`: `Visibility`, `PostStatus`, `Account`, `Post`, `SessionStatus`, `World`, used post/session id sets, valid-session/valid-post/valid-reply rules, and uniqueness of replies, likes, and `newest-first`.
 - [ ] Add Diesel SQLite schema and migrations for accounts, sessions, posts, likes, replies, follows, and `newest-first` ordering, including primary keys, foreign keys, and uniqueness constraints needed to persist the `World` model.
 - [ ] Implement Diesel-backed loading and saving of the complete `World` model from/to SQLite, including reconstruction of accounts, sessions, posts, replies, likes, follows, and `newest-first`, with transactional writes that preserve `World` invariants.
 - [ ] Implement idempotent database initialization and reentrant startup from an existing SQLite database, ensuring migrations run safely on an existing persistent database and that domain state reloads correctly after restart without recreating or losing data.
@@ -50,3 +49,4 @@
 - [x] Search unit tests under backend/src for POST /api/post-tweet request decode coverage
 - [x] Enumerate all valid `Action` request shapes and fields from `spec/Interface.agda` and `spec/Twitter.agda`, grouped by endpoint
 - [x] Locate backend/src/request_validation.rs
+- [x] Implement Rust domain types and `World` invariants matching `spec/Twitter.agda`: `Visibility`, `PostStatus`, `Account`, `Post`, `SessionStatus`, `World`, used post/session id sets, valid-session/valid-post/valid-reply rules, and uniqueness of replies, likes, and `newest-first`.
