@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add decoder unit/property tests for empty bodies and exact line counts
 - [ ] Add decoder unit/property tests for method/path matching
 - [ ] Add aligned Agda proofs in backend/ImplProofs.agda for each new decoder property
 - [ ] Add numeric field parsing tests (tokens, tweet IDs, limits, leading zeros, overflow, bounds) with aligned Agda proofs
@@ -77,3 +76,4 @@
 - [x] Validate like, unlike, follow, and unfollow request fields and errors
 - [x] Validate limit bounds
 - [x] Map malformed and semantic validation failures to explicit error responses
+- [x] Add decoder unit/property tests for empty bodies and exact line counts
