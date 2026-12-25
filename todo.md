@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] Add valid and malformed request-shape tests for POST /api/post-tweet
+- [ ] Identify uncovered valid and malformed request shapes for POST /api/post-tweet in existing tests
+- [ ] Add valid request-shape unit tests for POST /api/post-tweet decoding and round-trip
+- [ ] Add malformed method, route, and line-count unit tests for POST /api/post-tweet
+- [ ] Add malformed body-framing and UTF-8 unit tests for POST /api/post-tweet
+- [ ] Add malformed token and text-field unit tests for POST /api/post-tweet
+- [ ] Add QuickCheck property tests for valid and malformed POST /api/post-tweet request shapes
+- [ ] Add matching proofs in backend/ImplProofs.agda for the new POST /api/post-tweet shape tests
+- [ ] Run cargo fmt, clippy, Rust tests, and Agda typecheck for POST /api/post-tweet changes
 - [ ] Add valid and malformed request-shape tests for POST /api/post-reply
 - [ ] Add valid and malformed request-shape tests for POST /api/delete-tweet
 - [ ] Add valid and malformed request-shape tests for POST /api/like-tweet
