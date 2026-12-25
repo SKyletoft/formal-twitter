@@ -158,3 +158,59 @@ Delegated task (implementation stage; production behavior now complete):
 - Define hydrated timeline / batch tweet lookup response contract in
   `spec/Interface.agda` when spec changes are allowed; otherwise keep the
   accepted contract above as the source for endpoint work.
+
+## Visibility and filter helpers — staged contract, tests, proofs, and stubs
+
+Contract recorded from `spec/Twitter.agda:33-39, 166-185, 283-367, 555-583`;
+spec files remain unchanged:
+
+- `Visibility = Everyone | FollowersOnly` and `PostStatus = Live | Deleted`.
+- `PostView<'a> { author, visibility, status }`; `TimelineReadWorld: SessionLookup`
+  adds borrowed `post_at(TweetId) -> Option<PostView<'_>>` and
+  `follows(follower, followee) -> bool`. This is the read-adapter boundary; no
+  Diesel per-post queries are added.
+- Predicates: `can_read_post(world, sid, pid)` requires a valid session, a live
+  existing post, and either `Everyone` or `FollowersOnly` with the viewer
+  following the author (no implicit self-follow); `is_post_public(world, pid)`
+  requires existing + live + `Everyone` independent of sessions/follows;
+  `follows_post_author(world, user, pid)` is false for missing posts and
+  otherwise `follows(user, author)`. Since these return `bool`, callers that
+  must distinguish `expired` from an empty timeline validate the session first;
+  this is documented on `can_read_post`.
+- Ordered helpers preserve caller order and do not sort, deduplicate, hydrate,
+  or separately filter deleted items: `filter_readable`, `filter_public`,
+  `filter_followed_authors`, and `take_first(ids, limit)` (prefix truncation).
+- Delegation plan: (1) model/predicates/tests, (2) filters/truncation
+  properties, (3) `ImplProofs.agda` mirrors and spec bridges. No subagent tool
+  is exposed in this session, so those assignments were performed directly.
+
+Staged work (production behavior intentionally left `unimplemented!` for the
+implementation stage):
+
+- Added `backend/src/visibility.rs` types, trait contract, helper signatures,
+  9 unit tests (missing/deleted/public/private-followed/private-unfollowed/
+  self-follow/invalid-unused-revoked-unknown sessions/filter order+duplicates/
+  empty filters/take boundaries), and 5 QuickCheck properties.
+- Exported `visibility` from `backend/src/lib.rs`.
+- Property/proof alignment in `backend/ImplProofs.agda` (no postulates):
+  - `prop_can_read_post_iff_valid_live_and_public_or_followed` ↔
+    `can-read-post-iff-valid-live-and-readable`
+  - `prop_is_post_public_iff_exists_live_public` ↔
+    `is-post-public-iff-exists-live-public`
+  - `prop_follows_post_author_missing_and_equals_follows` ↔
+    `follows-post-author-missing-and-equals-follows`
+  - `prop_filters_retain_matching_ids_in_order` ↔
+    `filters-retain-matching` (bridges readable/public/followed filters to
+    spec `filter (can-read-post ...)`, `filter (is-post-public ...)`, and
+    `filterᵇ (follows-post-author ...)`)
+  - `prop_take_first_returns_prefix_within_bounds` ↔
+    `take-first-returns-prefix-and-bounded`
+- Added spec decision bridges `can-read-post-mirror-spec-agrees`,
+  `is-post-public-mirror-spec-agrees`, and
+  `follows-post-author-mirror-spec-agrees` using `dec-true`; generalized
+  `dec-true`/`filterᵇ-dec-true` over universe levels because `CanReadPost` is
+  in `Set₁`.
+- Verification before implementation: `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `agda ImplProofs.agda` pass.
+  `cargo test` compiles and the 20 pre-existing tests pass; the 14 new
+  visibility tests fail with `not implemented`, as required for the staged task.

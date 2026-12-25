@@ -4,7 +4,10 @@ open import Agda.Builtin.Nat                        using (Nat)
 open import Agda.Builtin.String                     using (String)
 
 open import Data.Empty                              using (⊥; ⊥-elim)
-open import Data.List                               using (List; []; _∷_; length; map)
+open import Data.Nat.Base                           using (zero; suc; _≤_; z≤n; s≤s)
+open import Level                                  using (Level)
+open import Data.List                               using (List; []; _∷_; length; map;
+                                                          filter; filterᵇ; take)
 open import Data.Product                            using (Σ; _,_; proj₁; proj₂)
                                                     renaming (_×_ to _×ₛ_)
 open import Relation.Binary.Definitions             using (DecidableEquality)
@@ -166,7 +169,7 @@ maybe-true : {A : Set} → Maybe A → Bool
 maybe-true nothing = false
 maybe-true (just _) = true
 
-dec-true : {A : Set} → Dec A → Bool
+dec-true : {ℓ : Level} {A : Set ℓ} → Dec A → Bool
 dec-true (yes _) = true
 dec-true (no _) = false
 
@@ -568,3 +571,440 @@ is-valid-session-spec-agrees w sid acc user
 ... | no ¬vs with is-valid-session-mirror w sid acc user in b
 ...   | true = ⊥-elim (¬vs (is-valid-session-mirror-sound w sid acc user b))
 ...   | false = refl
+
+--------------------------------------------------------------------------------
+--                    VISIBILITY AND TIMELINE FILTERS                         --
+--------------------------------------------------------------------------------
+
+can-read-post-post : (w : World) (user : String) → Post → Bool
+can-read-post-post w user (post _ _ everyone live _ _ _) = true
+can-read-post-post w user (post _ _ everyone deleted _ _ _) = false
+can-read-post-post w user (post author _ followers-only live _ _ _) =
+  World.follows w user author
+can-read-post-post w user (post _ _ followers-only deleted _ _ _) = false
+
+can-read-post-at :
+  (w : World) (user : String) (pid : PostId) → Bool
+can-read-post-at w user pid with World.post-at w pid
+... | nothing = false
+... | just p = can-read-post-post w user p
+
+can-read-post-mirror :
+  (w : World) (sid : SessionId) (pid : PostId) → Bool
+can-read-post-mirror w sid pid with can-have-valid-session-mirror w sid
+... | nothing = false
+... | just (_ , user , _) = can-read-post-at w user pid
+
+is-post-public-post : Post → Bool
+is-post-public-post (post _ _ everyone live _ _ _) = true
+is-post-public-post (post _ _ everyone deleted _ _ _) = false
+is-post-public-post (post _ _ followers-only _ _ _ _) = false
+
+is-post-public-mirror : (w : World) (pid : PostId) → Bool
+is-post-public-mirror w pid with World.post-at w pid
+... | nothing = false
+... | just p = is-post-public-post p
+
+follows-post-author-mirror :
+  (w : World) (user : String) (pid : PostId) → Bool
+follows-post-author-mirror w user pid with World.post-at w pid
+... | just p = World.follows w user (Post.author p)
+... | nothing = false
+
+can-read-post-mirror-just :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (r : CanHaveResult w sid) →
+  can-have-valid-session-mirror w sid ≡ just r →
+  can-read-post-mirror w sid pid ≡ can-read-post-at w (proj₁ (proj₂ r)) pid
+can-read-post-mirror-just w sid pid r eq
+  with can-have-valid-session-mirror w sid | eq
+... | just .r | refl = refl
+... | nothing | ()
+
+can-read-post-at-just :
+  (w : World) (user : String) (pid : PostId) (p : Post) →
+  World.post-at w pid ≡ just p →
+  can-read-post-at w user pid ≡ can-read-post-post w user p
+can-read-post-at-just w user pid p pst
+  with World.post-at w pid | pst
+... | just .p | refl = refl
+... | nothing | ()
+
+can-read-post-post-true :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user)
+  (p : Post) →
+  World.post-at w pid ≡ just p →
+  can-read-post-post w user p ≡ true →
+  CanReadPost w sid pid
+can-read-post-post-true w sid pid acc user vs
+    (post author text everyone live likes replies parent) pst eq =
+  post-is-public vs pst refl refl
+can-read-post-post-true w sid pid acc user vs
+    (post author text everyone deleted likes replies parent) pst eq =
+  ⊥-elim (false-not-true eq)
+can-read-post-post-true w sid pid acc user vs
+    (post author text followers-only live likes replies parent) pst eq =
+  post-is-private vs pst refl refl eq
+can-read-post-post-true w sid pid acc user vs
+    (post author text followers-only deleted likes replies parent) pst eq =
+  ⊥-elim (false-not-true eq)
+
+can-read-post-at-true→CanReadPost :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-read-post-at w user pid ≡ true →
+  CanReadPost w sid pid
+can-read-post-at-true→CanReadPost w sid pid acc user vs eq
+  with World.post-at w pid in pst | eq
+... | nothing | ()
+... | just p | eqp =
+  can-read-post-post-true w sid pid acc user vs p pst eqp
+
+can-read-post-mirror-true→CanReadPost :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  can-read-post-mirror w sid pid ≡ true →
+  CanReadPost w sid pid
+can-read-post-mirror-true→CanReadPost w sid pid eq
+  with can-have-valid-session-mirror w sid in m
+... | nothing = ⊥-elim (false-not-true eq)
+... | just (acc , user , vs) =
+  can-read-post-at-true→CanReadPost w sid pid acc user vs eq
+
+can-read-post-at-public :
+  (w : World) (user : String) (pid : PostId) (p : Post) →
+  World.post-at w pid ≡ just p →
+  Post.visibility p ≡ everyone →
+  Post.status p ≡ live →
+  can-read-post-at w user pid ≡ true
+can-read-post-at-public w user pid
+    p@(post author text everyone live likes replies parent) pst refl refl =
+  can-read-post-at-just w user pid p pst
+can-read-post-at-public w user pid
+    (post author text everyone deleted likes replies parent) pst refl ()
+can-read-post-at-public w user pid
+    (post author text followers-only live likes replies parent) pst () refl
+can-read-post-at-public w user pid
+    (post author text followers-only deleted likes replies parent) pst () ()
+
+can-read-post-at-private :
+  (w : World) (user : String) (pid : PostId) (p : Post) →
+  World.post-at w pid ≡ just p →
+  Post.visibility p ≡ followers-only →
+  Post.status p ≡ live →
+  World.follows w user (Post.author p) ≡ true →
+  can-read-post-at w user pid ≡ true
+can-read-post-at-private w user pid
+    p@(post author text followers-only live likes replies parent)
+    pst refl refl follows =
+  trans (can-read-post-at-just w user pid p pst) follows
+can-read-post-at-private w user pid
+    (post author text followers-only deleted likes replies parent)
+    pst refl () follows
+can-read-post-at-private w user pid
+    (post author text everyone live likes replies parent)
+    pst () refl follows
+can-read-post-at-private w user pid
+    (post author text everyone deleted likes replies parent)
+    pst () () follows
+
+active-user-unique :
+  (w : World) (sid : SessionId) (u v : String) →
+  World.session-at w sid ≡ active u →
+  World.session-at w sid ≡ active v →
+  u ≡ v
+active-user-unique w sid u v p q = active-injective (trans (sym p) q)
+
+can-read-post-mirror-complete-result :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (m : Maybe (CanHaveResult w sid)) →
+  m ≡ can-have-valid-session-mirror w sid →
+  CanReadPost w sid pid →
+  can-read-post-mirror w sid pid ≡ true
+can-read-post-mirror-complete-result w sid pid nothing eqm
+    (post-is-public {acc} {user} vs _ _ _) =
+  let not-valid = subst (λ x → maybe-true x ≡ true) (sym eqm)
+        (mirror-succeeds-of-valid w sid acc user vs)
+  in ⊥-elim (false-not-true not-valid)
+can-read-post-mirror-complete-result w sid pid nothing eqm
+    (post-is-private {acc} {user} vs _ _ _ _) =
+  let not-valid = subst (λ x → maybe-true x ≡ true) (sym eqm)
+        (mirror-succeeds-of-valid w sid acc user vs)
+  in ⊥-elim (false-not-true not-valid)
+can-read-post-mirror-complete-result w sid pid (just r) eqm
+    (post-is-public {acc} {user} {p} vs pst vis sts) =
+  trans (can-read-post-mirror-just w sid pid r (sym eqm))
+    (can-read-post-at-public w (proj₁ (proj₂ r)) pid p pst vis sts)
+can-read-post-mirror-complete-result w sid pid (just r) eqm
+    (post-is-private {acc} {user} {p} vs pst vis sts follows) =
+  let reader = proj₁ (proj₂ r)
+      eqm' = sym eqm
+      same-user : reader ≡ user
+      same-user = active-user-unique w sid reader user
+        (proj₁ (successful-result-returns-active-username w sid r eqm'))
+        (ValidSession.session-unchanged vs)
+      follows-reader : World.follows w reader (Post.author p) ≡ true
+      follows-reader =
+        subst (λ u → World.follows w u (Post.author p) ≡ true)
+          (sym same-user) follows
+  in trans (can-read-post-mirror-just w sid pid r eqm')
+       (can-read-post-at-private w reader pid p pst vis sts follows-reader)
+
+can-read-post-mirror-complete :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  CanReadPost w sid pid →
+  can-read-post-mirror w sid pid ≡ true
+can-read-post-mirror-complete w sid pid can-read =
+  can-read-post-mirror-complete-result w sid pid
+    (can-have-valid-session-mirror w sid) refl can-read
+
+
+-- Aligns with prop_can_read_post_iff_valid_live_and_public_or_followed.
+can-read-post-iff-valid-live-and-readable :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  (can-read-post-mirror w sid pid ≡ true → CanReadPost w sid pid)
+  ×ₛ (CanReadPost w sid pid → can-read-post-mirror w sid pid ≡ true)
+can-read-post-iff-valid-live-and-readable w sid pid =
+  can-read-post-mirror-true→CanReadPost w sid pid ,
+  can-read-post-mirror-complete w sid pid
+
+-- Bridges the executable mirror to the spec's can-read-post:
+-- readable exactly when the spec decision is `yes`.
+can-read-post-mirror-spec-agrees :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  can-read-post-mirror w sid pid
+  ≡ dec-true (can-read-post w sid pid)
+can-read-post-mirror-spec-agrees w sid pid
+  with can-read-post w sid pid
+... | yes can-read = can-read-post-mirror-complete w sid pid can-read
+... | no ¬can-read
+  with can-read-post-mirror w sid pid in b
+...   | true = ⊥-elim
+        (¬can-read (can-read-post-mirror-true→CanReadPost w sid pid b))
+...   | false = refl
+
+is-post-public-post-true :
+  (p : Post) →
+  is-post-public-post p ≡ true →
+  Post.visibility p ≡ everyone ×ₛ Post.status p ≡ live
+is-post-public-post-true (post _ _ everyone live _ _ _) _ = refl , refl
+is-post-public-post-true (post _ _ everyone deleted _ _ _) ()
+is-post-public-post-true (post _ _ followers-only _ _ _ _) ()
+
+is-post-public-post-eq :
+  (p : Post) →
+  Post.visibility p ≡ everyone →
+  Post.status p ≡ live →
+  is-post-public-post p ≡ true
+is-post-public-post-eq (post _ _ everyone live _ _ _) refl refl = refl
+is-post-public-post-eq (post _ _ everyone deleted _ _ _) refl ()
+is-post-public-post-eq (post _ _ followers-only live _ _ _) () refl
+is-post-public-post-eq (post _ _ followers-only deleted _ _ _) () ()
+
+is-post-public-mirror-just :
+  (w : World) (pid : PostId) (p : Post) →
+  World.post-at w pid ≡ just p →
+  is-post-public-mirror w pid ≡ is-post-public-post p
+is-post-public-mirror-just w pid p pst
+  with World.post-at w pid | pst
+... | just .p | refl = refl
+... | nothing | ()
+
+is-post-public-mirror-true→public :
+  (w : World) (pid : PostId) →
+  is-post-public-mirror w pid ≡ true →
+  Σ Post (λ post →
+    World.post-at w pid ≡ just post
+    ×ₛ Post.visibility post ≡ everyone
+    ×ₛ Post.status post ≡ live)
+is-post-public-mirror-true→public w pid eq
+  with World.post-at w pid in pst | eq
+... | nothing | ()
+... | just p | eqp =
+  let vis , sts = is-post-public-post-true p eqp
+  in p , refl , vis , sts
+
+is-post-public-mirror-complete :
+  (w : World) (pid : PostId) →
+  Σ Post (λ post →
+    World.post-at w pid ≡ just post
+    ×ₛ Post.visibility post ≡ everyone
+    ×ₛ Post.status post ≡ live) →
+  is-post-public-mirror w pid ≡ true
+is-post-public-mirror-complete w pid (p , pst , vis , sts) =
+  trans (is-post-public-mirror-just w pid p pst)
+    (is-post-public-post-eq p vis sts)
+
+-- Aligns with prop_is_post_public_iff_exists_live_public.
+is-post-public-iff-exists-live-public :
+  (w : World) (pid : PostId) →
+  (is-post-public-mirror w pid ≡ true →
+    Σ Post (λ post →
+      World.post-at w pid ≡ just post
+      ×ₛ Post.visibility post ≡ everyone
+      ×ₛ Post.status post ≡ live))
+  ×ₛ (Σ Post (λ post →
+      World.post-at w pid ≡ just post
+      ×ₛ Post.visibility post ≡ everyone
+      ×ₛ Post.status post ≡ live) →
+    is-post-public-mirror w pid ≡ true)
+is-post-public-iff-exists-live-public w pid =
+  is-post-public-mirror-true→public w pid ,
+  is-post-public-mirror-complete w pid
+
+-- Bridges the executable mirror to the spec's is-post-public:
+-- public exactly when the spec decision is `yes`.
+is-post-public-mirror-spec-agrees :
+  (w : World) (pid : PostId) →
+  is-post-public-mirror w pid
+  ≡ dec-true (is-post-public w pid)
+is-post-public-mirror-spec-agrees w pid
+  with is-post-public w pid
+... | yes is-public = is-post-public-mirror-complete w pid is-public
+... | no ¬is-public
+  with is-post-public-mirror w pid in b
+...   | true = ⊥-elim
+        (¬is-public (is-post-public-mirror-true→public w pid b))
+...   | false = refl
+
+follows-post-author-mirror-nothing :
+  (w : World) (user : String) (pid : PostId) →
+  World.post-at w pid ≡ nothing →
+  follows-post-author-mirror w user pid ≡ false
+follows-post-author-mirror-nothing w user pid pst
+  with World.post-at w pid | pst
+... | nothing | refl = refl
+... | just p  | ()
+
+follows-post-author-mirror-just :
+  (w : World) (user : String) (pid : PostId) (p : Post) →
+  World.post-at w pid ≡ just p →
+  follows-post-author-mirror w user pid
+  ≡ World.follows w user (Post.author p)
+follows-post-author-mirror-just w user pid p pst
+  with World.post-at w pid | pst
+... | just .p | refl = refl
+... | nothing | ()
+
+-- Aligns with prop_follows_post_author_missing_and_equals_follows.
+follows-post-author-missing-and-equals-follows :
+  (w : World) (user : String) (pid : PostId) →
+  ((World.post-at w pid ≡ nothing) →
+    follows-post-author-mirror w user pid ≡ false)
+  ×ₛ ((p : Post) → World.post-at w pid ≡ just p →
+      follows-post-author-mirror w user pid
+      ≡ World.follows w user (Post.author p))
+follows-post-author-missing-and-equals-follows w user pid =
+  (λ pst → follows-post-author-mirror-nothing w user pid pst) ,
+  (λ p pst → follows-post-author-mirror-just w user pid p pst)
+
+-- Bridges the executable mirror to the spec's follows-post-author.
+follows-post-author-mirror-spec-agrees :
+  (w : World) (user : String) (pid : PostId) →
+  follows-post-author-mirror w user pid
+  ≡ follows-post-author w user pid
+follows-post-author-mirror-spec-agrees w user pid
+  with World.post-at w pid
+... | just p = refl
+... | nothing = refl
+
+filter-readable-mirror :
+  (w : World) (sid : SessionId) (ids : List PostId) → List PostId
+filter-readable-mirror w sid ids = filterᵇ (can-read-post-mirror w sid) ids
+
+filter-public-mirror :
+  (w : World) (ids : List PostId) → List PostId
+filter-public-mirror w ids = filterᵇ (is-post-public-mirror w) ids
+
+filter-followed-authors-mirror :
+  (w : World) (user : String) (ids : List PostId) → List PostId
+filter-followed-authors-mirror w user ids =
+  filterᵇ (follows-post-author-mirror w user) ids
+
+take-first-mirror : Nat → List PostId → List PostId
+take-first-mirror limit ids = take limit ids
+
+filterᵇ-cong :
+  {A : Set} {p q : A → Bool} →
+  (∀ x → p x ≡ q x) →
+  (xs : List A) →
+  filterᵇ p xs ≡ filterᵇ q xs
+filterᵇ-cong {p = p} {q = q} h [] = refl
+filterᵇ-cong {p = p} {q = q} h (x ∷ xs)
+  with p x | q x | h x
+... | true  | true  | _ = cong (x ∷_) (filterᵇ-cong h xs)
+... | false | false | _ = filterᵇ-cong h xs
+... | true  | false | ()
+... | false | true  | ()
+
+filterᵇ-dec-true :
+  {ℓ : Level} {A : Set} (P : A → Set ℓ) (P? : (x : A) → Dec (P x))
+  (xs : List A) →
+  filterᵇ (λ x → dec-true (P? x)) xs ≡ filter P? xs
+filterᵇ-dec-true P P? [] = refl
+filterᵇ-dec-true P P? (x ∷ xs)
+  with P? x | filterᵇ-dec-true P P? xs
+... | yes _ | ih = cong (x ∷_) ih
+... | no _  | ih = ih
+
+filter-readable-mirror-spec :
+  (w : World) (sid : SessionId) (ids : List PostId) →
+  filter-readable-mirror w sid ids ≡ filter (can-read-post w sid) ids
+filter-readable-mirror-spec w sid ids =
+  trans (filterᵇ-cong (can-read-post-mirror-spec-agrees w sid) ids)
+    (filterᵇ-dec-true (λ pid → CanReadPost w sid pid)
+      (can-read-post w sid) ids)
+
+filter-public-mirror-spec :
+  (w : World) (ids : List PostId) →
+  filter-public-mirror w ids ≡ filter (is-post-public w) ids
+filter-public-mirror-spec w ids =
+  trans (filterᵇ-cong (is-post-public-mirror-spec-agrees w) ids)
+    (filterᵇ-dec-true
+      (λ pid → Σ Post (λ post →
+        World.post-at w pid ≡ just post
+        ×ₛ Post.visibility post ≡ everyone
+        ×ₛ Post.status post ≡ live))
+      (is-post-public w) ids)
+
+filter-followed-authors-mirror-spec :
+  (w : World) (user : String) (ids : List PostId) →
+  filter-followed-authors-mirror w user ids
+  ≡ filterᵇ (follows-post-author w user) ids
+filter-followed-authors-mirror-spec w user ids =
+  filterᵇ-cong (follows-post-author-mirror-spec-agrees w user) ids
+
+-- Aligns with prop_filters_retain_matching_ids_in_order.
+filters-retain-matching :
+  (w : World) (sid : SessionId) (user : String) (ids : List PostId) →
+  filter-readable-mirror w sid ids ≡ filter (can-read-post w sid) ids
+  ×ₛ filter-public-mirror w ids ≡ filter (is-post-public w) ids
+  ×ₛ filter-followed-authors-mirror w user ids
+      ≡ filterᵇ (follows-post-author w user) ids
+filters-retain-matching w sid user ids =
+  filter-readable-mirror-spec w sid ids ,
+  filter-public-mirror-spec w ids ,
+  filter-followed-authors-mirror-spec w user ids
+
+take-length≤n :
+  (n : Nat) {A : Set} (xs : List A) → length (take n xs) ≤ n
+take-length≤n zero xs = z≤n
+take-length≤n (suc n) [] = z≤n
+take-length≤n (suc n) (x ∷ xs) = s≤s (take-length≤n n xs)
+
+take-length≤length :
+  (n : Nat) {A : Set} (xs : List A) →
+  length (take n xs) ≤ length xs
+take-length≤length zero xs = z≤n
+take-length≤length (suc n) [] = z≤n
+take-length≤length (suc n) (x ∷ xs) =
+  s≤s (take-length≤length n xs)
+
+-- Aligns with prop_take_first_returns_prefix_within_bounds.
+take-first-returns-prefix-and-bounded :
+  (limit : Nat) (ids : List PostId) →
+  take-first-mirror limit ids ≡ take limit ids
+  ×ₛ length (take-first-mirror limit ids) ≤ limit
+  ×ₛ length (take-first-mirror limit ids) ≤ length ids
+take-first-returns-prefix-and-bounded limit ids =
+  refl , take-length≤n limit ids , take-length≤length limit ids
