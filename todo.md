@@ -444,6 +444,7 @@
 - [ ] Add matching Agda proofs for tweet ID parsing properties
 - [ ] Add matching Agda proofs for limit parsing properties
 - [ ] Verify tests, Agda typecheck, formatting, and clippy pass
+- [ ] Identify the tweet encoding/decoding round-trip laws in `spec/Twitter.agda` and `spec/Interface.agda` (request `to-request` vs `decode_request`, tweet/response rendering vs JSON parsing)
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
