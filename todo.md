@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Specify timeline selection request fields, parameters, and semantics
 - [ ] Define validation rules and error responses for invalid requests
 - [ ] Implement request parsing and validation
 - [ ] Add unit and property tests with matching Agda proofs
@@ -56,3 +55,4 @@
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
 - [x] Wire session validation and visibility helpers into timeline read paths
+- [x] Specify timeline selection request fields, parameters, and semantics
