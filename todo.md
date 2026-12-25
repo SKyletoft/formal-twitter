@@ -1,6 +1,15 @@
 # Tasks
 
-- [ ] Locate the endpoint handler entry points (run_validation, decode_request, validate_request_shape) in backend/src/request_validation.rs and list their line ranges
+- [ ] Identify the test modules and test names referred to as "those tests" for malformed method shapes
+- [ ] Locate all unit tests calling `decode_request` with wrong, lowercase, or empty method values
+- [ ] Locate all QuickCheck property and integration tests covering malformed method shapes
+- [ ] Inventory wrong-method shapes (uppercase non-POST such as GET, PUT, DELETE, PATCH) with file:line references
+- [ ] Inventory lowercase-method shapes (get, post) with file:line references
+- [ ] Inventory empty-method shape ("") with file:line references
+- [ ] Record which endpoints each malformed method shape is exercised against
+- [ ] Record the expected error variant and assertion contract for each covered shape
+- [ ] Cross-check covered shapes against every endpoint in `ALL_ENDPOINTS` and `valid_cases`
+- [ ] Deduplicate and produce the consolidated list of covered malformed method shapes with test names and file:line references
 - [ ] Enumerate malformed branches in decode_body (UTF-8, CRLF framing, empty body) with file:line references
 - [ ] Enumerate malformed branches in decode_request for unsupported HTTP methods and unknown routes with file:line references
 - [ ] Enumerate malformed branches in decode_request line-count checks for Post, Reply, Delete, Like, and Unlike with file:line references
