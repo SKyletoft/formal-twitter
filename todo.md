@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Read the parent task notes and nearest todo entries to determine exactly which tests "those tests" refers to
+- [ ] Locate the post-tweet request variant, route, and encode/decode entry points in `backend/src/request_validation.rs`
+- [ ] List every unit test that round-trips a post-tweet request, with test name and line range
+- [ ] List every QuickCheck property covering post-tweet encode/decode round-trip, with property name and line range
+- [ ] Identify shared helpers and fixtures (e.g. `ValidCase`, wire-form generators) used by post-tweet round-trip tests
+- [ ] Separate post-tweet round-trip coverage from other endpoints that share the same parameterized tests
+- [ ] Summarize post-tweet round-trip coverage and note any missing cases or properties
 - [ ] List all Rust test modules under `backend/src` and `backend/tests` that contain malformed-method coverage
 - [ ] Identify unit tests in `backend/src/request_validation.rs` covering wrong method, lowercase method, and empty method shapes
 - [ ] Identify QuickCheck property tests covering malformed method shapes, if any
