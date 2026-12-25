@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Implement session validation and visibility/filter helpers for timeline reads
+- [ ] Implement session validation helper
+- [ ] Implement visibility and filter helpers for timeline reads
+- [ ] Wire session validation and visibility helpers into timeline read paths
 - [ ] Implement public, authenticated-global, and private timeline selection with optional hydration
 - [ ] Add hydrated timeline response serialization with optional `tweets` map
 - [ ] Wire `hydrate` support into timeline HTTP endpoints
