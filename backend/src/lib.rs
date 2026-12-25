@@ -1,4 +1,5 @@
 pub mod auth_validation;
+pub mod domain;
 pub mod http_error;
 pub mod interaction_validation;
 pub mod interface;

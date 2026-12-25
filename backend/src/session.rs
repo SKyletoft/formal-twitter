@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(u64);
 
 impl SessionId {
@@ -11,12 +11,7 @@ impl SessionId {
 	}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionStatus {
-	Unused,
-	Active(String),
-	Revoked,
-}
+pub use crate::domain::SessionStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidSession<A> {

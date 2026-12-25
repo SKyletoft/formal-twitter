@@ -1,17 +1,7 @@
 use crate::session::{SessionId, SessionLookup, can_have_valid_session};
 use crate::tweet_summary::TweetId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Visibility {
-	Everyone,
-	FollowersOnly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PostStatus {
-	Live,
-	Deleted,
-}
+pub use crate::domain::{PostStatus, Visibility};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostView<'a> {

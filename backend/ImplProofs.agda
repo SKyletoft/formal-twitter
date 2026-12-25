@@ -5095,3 +5095,646 @@ to-output-matches-spec (SpecTwitter.returned-timeline ids) = refl
 to-output-matches-spec (SpecTwitter.issued-session sid) = refl
 to-output-matches-spec (SpecTwitter.created-post pid) = refl
 to-output-matches-spec (SpecTwitter.returned-post author txt likes replies) = refl
+
+--------------------------------------------------------------------------------
+--               WORLD DOMAIN MODEL AND INVARIANTS (TWITTER)                 --
+--------------------------------------------------------------------------------
+
+-- Raw, unvalidated contents supplied to World::from_raw. Sparse total
+-- functions mirror the spec's World record; used ID sets are predicates as in
+-- spec/Twitter.agda:72-77.
+record RawWorld : Set₁ where
+  constructor raw-world
+  field
+    raw-account-at      : (username : String) → Maybe Account
+    raw-session-at      : SessionId → SessionStatus
+    raw-post-at         : PostId → Maybe Post
+    raw-follows         : String → String → Bool
+    raw-newest-first    : List PostId
+    raw-used-post-ids   : PostId → Set
+    raw-used-session-ids : SessionId → Set
+
+-- Exactly the invariants stated in spec/Twitter.agda:72-107, expressed over
+-- raw contents. Validation accepts exactly these conditions.
+record RawInvariants (r : RawWorld) : Set₁ where
+  field
+    only-used-pids :
+      ∀ {pid} →
+      (RawWorld.raw-used-post-ids r pid → RawWorld.raw-post-at r pid ≢ nothing)
+      ∧ (¬ (RawWorld.raw-used-post-ids r pid) → RawWorld.raw-post-at r pid ≡ nothing)
+    only-used-sids :
+      ∀ {sid} →
+      (RawWorld.raw-used-session-ids r sid →
+        RawWorld.raw-session-at r sid ≢ unused)
+      ∧ (¬ (RawWorld.raw-used-session-ids r sid) →
+        RawWorld.raw-session-at r sid ≡ unused)
+    only-valid-sessions :
+      ∀ {sid username} →
+      RawWorld.raw-session-at r sid ≡ active username →
+      Σ Account (λ acc → RawWorld.raw-account-at r username ≡ just acc)
+    only-valid-posts :
+      ∀ {pid} →
+      pid ∈ RawWorld.raw-newest-first r →
+      Σ Post (λ post → RawWorld.raw-post-at r pid ≡ just post)
+    only-valid-replies :
+      ∀ {parent-pid parent-post child-pid} →
+      child-pid ∈ Post.replies parent-post →
+      RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+      Σ Post (λ child-post →
+        RawWorld.raw-post-at r child-pid ≡ just child-post
+        ∧ Post.parent child-post ≡ just parent-pid
+        ∧ child-pid ≢ parent-pid)
+    no-duplicate-replies :
+      ∀ {pid post} →
+      RawWorld.raw-post-at r pid ≡ just post →
+      uniq (Post.replies post)
+    no-duplicate-likes :
+      ∀ {pid post} →
+      RawWorld.raw-post-at r pid ≡ just post →
+      uniq (Post.likes post)
+    no-duplicate-posts :
+      uniq (RawWorld.raw-newest-first r)
+
+record WorldFromRaw (r : RawWorld) (w : World) : Set₁ where
+  constructor world-from-raw
+  field
+    account-eq      : (u : String) → World.account-at w u ≡ RawWorld.raw-account-at r u
+    session-eq      : (sid : SessionId) →
+                      World.session-at w sid ≡ RawWorld.raw-session-at r sid
+    post-eq         : (pid : PostId) →
+                      World.post-at w pid ≡ RawWorld.raw-post-at r pid
+    follows-eq      : (f e : String) →
+                      World.follows w f e ≡ RawWorld.raw-follows r f e
+    newest-eq       : World.newest-first w ≡ RawWorld.raw-newest-first r
+    used-post-eq    : (pid : PostId) →
+                      World.used-post-ids w pid ≡ RawWorld.raw-used-post-ids r pid
+    used-session-eq : (sid : SessionId) →
+                      World.used-session-ids w sid ≡ RawWorld.raw-used-session-ids r sid
+
+raw-only-used-pids :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid} →
+  (RawWorld.raw-used-post-ids r pid → RawWorld.raw-post-at r pid ≢ nothing)
+  ∧ (¬ (RawWorld.raw-used-post-ids r pid) → RawWorld.raw-post-at r pid ≡ nothing)
+raw-only-used-pids r w wf {pid} =
+  let upost = WorldFromRaw.used-post-eq wf pid
+      peq   = WorldFromRaw.post-eq wf pid
+      wp    = World.only-used-pids w {pid}
+  in (λ used raw-none →
+        proj₁ wp (subst (λ S → S) (sym upost) used) (trans peq raw-none))
+     , (λ not-used →
+        trans (sym peq)
+          (proj₂ wp (λ wu → not-used (subst (λ S → S) upost wu))))
+
+raw-only-used-sids :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {sid} →
+  (RawWorld.raw-used-session-ids r sid →
+    RawWorld.raw-session-at r sid ≢ unused)
+  ∧ (¬ (RawWorld.raw-used-session-ids r sid) →
+    RawWorld.raw-session-at r sid ≡ unused)
+raw-only-used-sids r w wf {sid} =
+  let usid = WorldFromRaw.used-session-eq wf sid
+      seq  = WorldFromRaw.session-eq wf sid
+      ws   = World.only-used-sids w {sid}
+  in (λ used raw-none →
+        proj₁ ws (subst (λ S → S) (sym usid) used) (trans seq raw-none))
+     , (λ not-used →
+        trans (sym seq)
+          (proj₂ ws (λ wu → not-used (subst (λ S → S) usid wu))))
+
+raw-only-valid-sessions :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {sid username} →
+  RawWorld.raw-session-at r sid ≡ active username →
+  Σ Account (λ acc → RawWorld.raw-account-at r username ≡ just acc)
+raw-only-valid-sessions r w wf {sid} {username} p =
+  let seq = WorldFromRaw.session-eq wf sid
+      aeq = WorldFromRaw.account-eq wf username
+      acc , acc-eq = World.only-valid-sessions w (trans seq p)
+  in acc , trans (sym aeq) acc-eq
+
+raw-only-valid-posts :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid} →
+  pid ∈ RawWorld.raw-newest-first r →
+  Σ Post (λ post → RawWorld.raw-post-at r pid ≡ just post)
+raw-only-valid-posts r w wf {pid} mem =
+  let newest = WorldFromRaw.newest-eq wf
+      wmem = subst (λ xs → pid ∈ xs) (sym newest) mem
+      found , peq = World.only-valid-posts w wmem
+      peq' = WorldFromRaw.post-eq wf pid
+  in found , trans (sym peq') peq
+
+raw-only-valid-replies :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {parent-pid parent-post child-pid} →
+  child-pid ∈ Post.replies parent-post →
+  RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+  Σ Post (λ child-post →
+    RawWorld.raw-post-at r child-pid ≡ just child-post
+    ∧ Post.parent child-post ≡ just parent-pid
+    ∧ child-pid ≢ parent-pid)
+raw-only-valid-replies r w wf {parent-pid} {parent-post} {child-pid}
+    child-mem parent-eq =
+  let peq-p = WorldFromRaw.post-eq wf parent-pid
+      peq-c = WorldFromRaw.post-eq wf child-pid
+      child-post , c-eq , parent-field , ne =
+        World.only-valid-replies w child-mem (trans peq-p parent-eq)
+  in child-post , trans (sym peq-c) c-eq , parent-field , ne
+
+raw-no-duplicate-replies :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid stored} →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  uniq (Post.replies stored)
+raw-no-duplicate-replies r w wf {pid} {stored} p =
+  World.no-duplicate-replies w {pid} {stored}
+    (trans (WorldFromRaw.post-eq wf pid) p)
+
+raw-no-duplicate-likes :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid stored} →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  uniq (Post.likes stored)
+raw-no-duplicate-likes r w wf {pid} {stored} p =
+  World.no-duplicate-likes w {pid} {stored}
+    (trans (WorldFromRaw.post-eq wf pid) p)
+
+raw-no-duplicate-posts :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  uniq (RawWorld.raw-newest-first r)
+raw-no-duplicate-posts r w wf =
+  subst (λ xs → uniq xs) (WorldFromRaw.newest-eq wf)
+    (World.no-duplicate-posts w)
+
+accepted-worlds-satisfy-invariants :
+  (r : RawWorld) (w : World) → WorldFromRaw r w → RawInvariants r
+accepted-worlds-satisfy-invariants r w wf = record
+  { only-used-pids = raw-only-used-pids r w wf
+  ; only-used-sids = raw-only-used-sids r w wf
+  ; only-valid-sessions = raw-only-valid-sessions r w wf
+  ; only-valid-posts = raw-only-valid-posts r w wf
+  ; only-valid-replies = raw-only-valid-replies r w wf
+  ; no-duplicate-replies = raw-no-duplicate-replies r w wf
+  ; no-duplicate-likes = raw-no-duplicate-likes r w wf
+  ; no-duplicate-posts = raw-no-duplicate-posts r w wf
+  }
+
+raw-invariants-have-accepted-world :
+  (r : RawWorld) → RawInvariants r → Σ World (λ w → WorldFromRaw r w)
+raw-invariants-have-accepted-world r inv =
+  world
+    (RawWorld.raw-account-at r)
+    (RawWorld.raw-session-at r)
+    (RawWorld.raw-post-at r)
+    (RawWorld.raw-follows r)
+    (RawWorld.raw-newest-first r)
+    (RawWorld.raw-used-post-ids r)
+    (RawWorld.raw-used-session-ids r)
+    (RawInvariants.only-used-pids inv)
+    (RawInvariants.only-used-sids inv)
+    (RawInvariants.only-valid-sessions inv)
+    (RawInvariants.only-valid-posts inv)
+    (RawInvariants.only-valid-replies inv)
+    (RawInvariants.no-duplicate-replies inv)
+    (RawInvariants.no-duplicate-likes inv)
+    (RawInvariants.no-duplicate-posts inv)
+  , record
+      { account-eq = λ u → refl
+      ; session-eq = λ sid → refl
+      ; post-eq = λ pid → refl
+      ; follows-eq = λ f e → refl
+      ; newest-eq = refl
+      ; used-post-eq = λ pid → refl
+      ; used-session-eq = λ sid → refl
+      }
+
+-- Aligns with prop_validation_accepts_iff_invariants.
+validation-accepts-iff-invariants :
+  (r : RawWorld) →
+  ((Σ World (λ w → WorldFromRaw r w)) → RawInvariants r)
+  ×ₛ (RawInvariants r → Σ World (λ w → WorldFromRaw r w))
+validation-accepts-iff-invariants r =
+  (λ (w , wf) → accepted-worlds-satisfy-invariants r w wf)
+  , raw-invariants-have-accepted-world r
+
+-- Aligns with prop_only_used_pids.
+world-accepted-implies-only-used-pids :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid} →
+  (RawWorld.raw-used-post-ids r pid → RawWorld.raw-post-at r pid ≢ nothing)
+  ∧ (¬ (RawWorld.raw-used-post-ids r pid) → RawWorld.raw-post-at r pid ≡ nothing)
+world-accepted-implies-only-used-pids r w wf =
+  RawInvariants.only-used-pids (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_only_used_sids.
+world-accepted-implies-only-used-sids :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {sid} →
+  (RawWorld.raw-used-session-ids r sid → RawWorld.raw-session-at r sid ≢ unused)
+  ∧ (¬ (RawWorld.raw-used-session-ids r sid) →
+      RawWorld.raw-session-at r sid ≡ unused)
+world-accepted-implies-only-used-sids r w wf =
+  RawInvariants.only-used-sids (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_only_valid_sessions.
+world-accepted-implies-only-valid-sessions :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {sid username} →
+  RawWorld.raw-session-at r sid ≡ active username →
+  Σ Account (λ acc → RawWorld.raw-account-at r username ≡ just acc)
+world-accepted-implies-only-valid-sessions r w wf =
+  RawInvariants.only-valid-sessions (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_only_valid_posts.
+world-accepted-implies-only-valid-posts :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid} →
+  pid ∈ RawWorld.raw-newest-first r →
+  Σ Post (λ post → RawWorld.raw-post-at r pid ≡ just post)
+world-accepted-implies-only-valid-posts r w wf =
+  RawInvariants.only-valid-posts (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_only_valid_replies.
+world-accepted-implies-only-valid-replies :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {parent-pid parent-post child-pid} →
+  child-pid ∈ Post.replies parent-post →
+  RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+  Σ Post (λ child-post →
+    RawWorld.raw-post-at r child-pid ≡ just child-post
+    ∧ Post.parent child-post ≡ just parent-pid
+    ∧ child-pid ≢ parent-pid)
+world-accepted-implies-only-valid-replies r w wf =
+  RawInvariants.only-valid-replies (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_no_duplicate_replies.
+world-accepted-implies-no-duplicate-replies :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid post} →
+  RawWorld.raw-post-at r pid ≡ just post →
+  uniq (Post.replies post)
+world-accepted-implies-no-duplicate-replies r w wf =
+  RawInvariants.no-duplicate-replies (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_no_duplicate_likes.
+world-accepted-implies-no-duplicate-likes :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  ∀ {pid post} →
+  RawWorld.raw-post-at r pid ≡ just post →
+  uniq (Post.likes post)
+world-accepted-implies-no-duplicate-likes r w wf =
+  RawInvariants.no-duplicate-likes (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_no_duplicate_posts.
+world-accepted-implies-no-duplicate-posts :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  uniq (RawWorld.raw-newest-first r)
+world-accepted-implies-no-duplicate-posts r w wf =
+  RawInvariants.no-duplicate-posts (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with prop_lookup_defaults_match_raw.
+world-lookup-defaults-match-raw :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (u : String) → (sid : SessionId) → (pid : PostId) →
+  (f e : String) →
+  (World.account-at w u ≡ RawWorld.raw-account-at r u)
+  ×ₛ (World.session-at w sid ≡ RawWorld.raw-session-at r sid)
+  ×ₛ (World.post-at w pid ≡ RawWorld.raw-post-at r pid)
+  ×ₛ (World.follows w f e ≡ RawWorld.raw-follows r f e)
+  ×ₛ (RawWorld.raw-account-at r u ≡ nothing → World.account-at w u ≡ nothing)
+  ×ₛ (RawWorld.raw-post-at r pid ≡ nothing → World.post-at w pid ≡ nothing)
+  ×ₛ (RawWorld.raw-session-at r sid ≡ unused → World.session-at w sid ≡ unused)
+  ×ₛ (RawWorld.raw-follows r f e ≡ false → World.follows w f e ≡ false)
+world-lookup-defaults-match-raw r w wf u sid pid f e =
+  let aeq = WorldFromRaw.account-eq wf u
+      seq = WorldFromRaw.session-eq wf sid
+      peq = WorldFromRaw.post-eq wf pid
+      feq = WorldFromRaw.follows-eq wf f e
+  in aeq , seq , peq , feq
+     , (λ p → trans aeq p)
+     , (λ p → trans peq p)
+     , (λ p → trans seq p)
+     , (λ p → trans feq p)
+
+-- Aligns with prop_preserves_collections_and_order.
+world-preserves-raw-collections :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (World.newest-first w ≡ RawWorld.raw-newest-first r)
+  ×ₛ (∀ pid → World.post-at w pid ≡ RawWorld.raw-post-at r pid)
+  ×ₛ (∀ u → World.account-at w u ≡ RawWorld.raw-account-at r u)
+  ×ₛ (∀ sid → World.session-at w sid ≡ RawWorld.raw-session-at r sid)
+  ×ₛ (∀ pid → World.used-post-ids w pid ≡ RawWorld.raw-used-post-ids r pid)
+  ×ₛ (∀ sid → World.used-session-ids w sid ≡ RawWorld.raw-used-session-ids r sid)
+  ×ₛ (∀ f e → World.follows w f e ≡ RawWorld.raw-follows r f e)
+  ×ₛ (∀ {pid post} → RawWorld.raw-post-at r pid ≡ just post →
+        Σ Post (λ kept →
+          World.post-at w pid ≡ just kept
+          ×ₛ Post.likes kept ≡ Post.likes post
+          ×ₛ Post.replies kept ≡ Post.replies post))
+world-preserves-raw-collections r w wf =
+  WorldFromRaw.newest-eq wf
+  , WorldFromRaw.post-eq wf
+  , WorldFromRaw.account-eq wf
+  , WorldFromRaw.session-eq wf
+  , WorldFromRaw.used-post-eq wf
+  , WorldFromRaw.used-session-eq wf
+  , WorldFromRaw.follows-eq wf
+  , (λ {pid} {post} raw-eq →
+      post , trans (WorldFromRaw.post-eq wf pid) raw-eq , refl , refl)
+
+--------------------------------------------------------------------------------
+--                WORLD INVARIANT UNIT TESTS AND PROOFS                      --
+--------------------------------------------------------------------------------
+
+open import Data.Unit using (⊤; tt)
+
+just-inj : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
+just-inj refl = refl
+
+empty-raw-world : RawWorld
+empty-raw-world =
+  raw-world
+    (λ _ → nothing)
+    (λ _ → unused)
+    (λ _ → nothing)
+    (λ _ _ → false)
+    []
+    (λ _ → ⊥)
+    (λ _ → ⊥)
+
+empty-raw-invariants : RawInvariants empty-raw-world
+empty-raw-invariants = record
+  { only-used-pids = (λ used → ⊥-elim used) , (λ _ → refl)
+  ; only-used-sids = (λ used → ⊥-elim used) , (λ _ → refl)
+  ; only-valid-sessions = λ ()
+  ; only-valid-posts = λ ()
+  ; only-valid-replies = λ _ parent-eq → ⊥-elim (just-not-nothing (sym parent-eq))
+  ; no-duplicate-replies = λ p → ⊥-elim (just-not-nothing (sym p))
+  ; no-duplicate-likes = λ p → ⊥-elim (just-not-nothing (sym p))
+  ; no-duplicate-posts = tt
+  }
+
+-- Aligns with valid_empty_world_is_accepted: the empty world is accepted and
+-- every total lookup returns its specified default.
+empty-world-accepted :
+  Σ World (λ w →
+    WorldFromRaw empty-raw-world w
+    ×ₛ (World.newest-first w ≡ [])
+    ×ₛ (∀ u → World.account-at w u ≡ nothing)
+    ×ₛ (∀ sid → World.session-at w sid ≡ unused)
+    ×ₛ (∀ pid → World.post-at w pid ≡ nothing)
+    ×ₛ (∀ f e → World.follows w f e ≡ false)
+    ×ₛ (∀ pid → ¬ World.used-post-ids w pid)
+    ×ₛ (∀ sid → ¬ World.used-session-ids w sid))
+empty-world-accepted =
+  let w , wf = raw-invariants-have-accepted-world empty-raw-world empty-raw-invariants
+  in w , wf
+     , WorldFromRaw.newest-eq wf
+     , (λ u → WorldFromRaw.account-eq wf u)
+     , (λ sid → WorldFromRaw.session-eq wf sid)
+     , (λ pid → WorldFromRaw.post-eq wf pid)
+     , (λ f e → WorldFromRaw.follows-eq wf f e)
+     , (λ pid wu → subst (λ S → S) (WorldFromRaw.used-post-eq wf pid) wu)
+     , (λ sid ws → subst (λ S → S) (WorldFromRaw.used-session-eq wf sid) ws)
+
+not-accepted :
+  (r : RawWorld) → ¬ (RawInvariants r) →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+not-accepted r ¬inv (w , wf) = ¬inv (accepted-worlds-satisfy-invariants r w wf)
+
+-- Aligns with missing_used_post_id_is_rejected.
+missing-used-post-id-not-accepted :
+  (r : RawWorld) (pid : PostId) (stored : Post) →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  ¬ (RawWorld.raw-used-post-ids r pid) →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+missing-used-post-id-not-accepted r pid stored in-posts not-used =
+  not-accepted r λ inv →
+    let eq = proj₂ (RawInvariants.only-used-pids inv {pid}) not-used
+    in just-not-nothing (trans (sym in-posts) eq)
+
+-- Aligns with extra_used_post_id_is_rejected.
+extra-used-post-id-not-accepted :
+  (r : RawWorld) (pid : PostId) →
+  RawWorld.raw-used-post-ids r pid →
+  RawWorld.raw-post-at r pid ≡ nothing →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+extra-used-post-id-not-accepted r pid used empty =
+  not-accepted r λ inv →
+    proj₁ (RawInvariants.only-used-pids inv {pid}) used empty
+
+-- Aligns with deleted_post_remains_used. Deleted status does not exempt a
+-- stored post from being marked used.
+deleted-post-remains-used :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (pid : PostId) (stored : Post) →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  ¬ (RawWorld.raw-used-post-ids r pid) → ⊥
+deleted-post-remains-used r w wf pid stored in-posts not-used =
+  let inv = accepted-worlds-satisfy-invariants r w wf
+      eq = proj₂ (RawInvariants.only-used-pids inv {pid}) not-used
+  in just-not-nothing (trans (sym in-posts) eq)
+
+-- Aligns with revoked_session_remains_used.
+revoked-session-remains-used :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (sid : SessionId) →
+  RawWorld.raw-session-at r sid ≡ revoked →
+  ¬ (RawWorld.raw-used-session-ids r sid) → ⊥
+revoked-session-remains-used r w wf sid in-sessions not-used =
+  let inv = accepted-worlds-satisfy-invariants r w wf
+      eq = proj₂ (RawInvariants.only-used-sids inv {sid}) not-used
+  in subst (λ s → s ≢ unused) (sym in-sessions) (λ ()) eq
+
+-- Aligns with extra_used_session_id_is_rejected.
+extra-used-session-id-not-accepted :
+  (r : RawWorld) (sid : SessionId) →
+  RawWorld.raw-used-session-ids r sid →
+  RawWorld.raw-session-at r sid ≡ unused →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+extra-used-session-id-not-accepted r sid used empty =
+  not-accepted r λ inv →
+    proj₁ (RawInvariants.only-used-sids inv {sid}) used empty
+
+-- Aligns with active_session_without_account_is_rejected.
+active-session-without-account-not-accepted :
+  (r : RawWorld) (sid : SessionId) (username : String) →
+  RawWorld.raw-session-at r sid ≡ active username →
+  RawWorld.raw-account-at r username ≡ nothing →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+active-session-without-account-not-accepted r sid username active-eq no-account =
+  not-accepted r λ inv →
+    let acc , acc-eq = RawInvariants.only-valid-sessions inv active-eq
+    in just-not-nothing (trans (sym acc-eq) no-account)
+
+-- Aligns with missing_timeline_post_is_rejected.
+missing-timeline-post-not-accepted :
+  (r : RawWorld) (pid : PostId) →
+  pid ∈ RawWorld.raw-newest-first r →
+  RawWorld.raw-post-at r pid ≡ nothing →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+missing-timeline-post-not-accepted r pid mem empty =
+  not-accepted r λ inv →
+    let found , peq = RawInvariants.only-valid-posts inv mem
+    in just-not-nothing (trans (sym peq) empty)
+
+-- Aligns with duplicate_timeline_post_is_rejected: accepted timelines are
+-- duplicate-free.
+duplicate-timeline-post-not-accepted :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  uniq (RawWorld.raw-newest-first r)
+duplicate-timeline-post-not-accepted r w wf =
+  world-accepted-implies-no-duplicate-posts r w wf
+
+-- Aligns with stored_post_omitted_from_timeline_is_accepted: no invariant
+-- requires every stored post to occur in newest-first, and acceptance keeps
+-- the stored post available while the timeline omits it.
+stored-post-need-not-appear-in-timeline :
+  (r : RawWorld) (pid : PostId) (stored : Post) →
+  RawInvariants r →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  (pid ∈ RawWorld.raw-newest-first r → ⊥) →
+  Σ World (λ w →
+    WorldFromRaw r w
+    ×ₛ (World.post-at w pid ≡ just stored)
+    ×ₛ (pid ∈ World.newest-first w → ⊥))
+stored-post-need-not-appear-in-timeline r pid stored inv in-posts omitted =
+  let w , wf = raw-invariants-have-accepted-world r inv
+      post-eq' = trans (WorldFromRaw.post-eq wf pid) in-posts
+      not-in : pid ∈ World.newest-first w → ⊥
+      not-in mem =
+        omitted (subst (λ xs → pid ∈ xs) (WorldFromRaw.newest-eq wf) mem)
+  in w , wf , post-eq' , not-in
+
+-- Aligns with missing_reply_target_is_rejected.
+missing-reply-target-not-accepted :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (parent-pid child-pid : PostId) (parent-post : Post) →
+  child-pid ∈ Post.replies parent-post →
+  RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+  RawWorld.raw-post-at r child-pid ≡ nothing →
+  ⊥
+missing-reply-target-not-accepted r w wf parent-pid child-pid parent-post
+    child-mem parent-eq empty =
+  let inv = accepted-worlds-satisfy-invariants r w wf
+      child-post , c-eq , _ , _ =
+        RawInvariants.only-valid-replies inv child-mem parent-eq
+  in just-not-nothing (trans (sym c-eq) empty)
+
+-- Aligns with reply_with_wrong_parent_is_rejected.
+reply-wrong-parent-not-accepted :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (parent-pid child-pid : PostId) (parent-post child-post : Post) →
+  child-pid ∈ Post.replies parent-post →
+  RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+  RawWorld.raw-post-at r child-pid ≡ just child-post →
+  Post.parent child-post ≢ just parent-pid →
+  ⊥
+reply-wrong-parent-not-accepted r w wf parent-pid child-pid parent-post
+    child-post child-mem parent-eq child-eq wrong =
+  let inv = accepted-worlds-satisfy-invariants r w wf
+      found , found-eq , parent-field , _ =
+        RawInvariants.only-valid-replies inv child-mem parent-eq
+      same-post = just-inj (trans (sym found-eq) child-eq)
+      same-parent = cong Post.parent same-post
+      actual = trans (sym same-parent) parent-field
+  in wrong actual
+
+-- Aligns with self_reply_is_rejected.
+self-reply-not-accepted :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (parent-pid child-pid : PostId) (parent-post : Post) →
+  child-pid ∈ Post.replies parent-post →
+  RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+  child-pid ≡ parent-pid →
+  ⊥
+self-reply-not-accepted r w wf parent-pid child-pid parent-post
+    child-mem parent-eq same =
+  let inv = accepted-worlds-satisfy-invariants r w wf
+      _ , _ , _ , ne =
+        RawInvariants.only-valid-replies inv child-mem parent-eq
+  in ne same
+
+-- Aligns with reverse_reply_entry_is_not_required: acceptance does not depend
+-- on a child also being listed in its parent's replies, and the child's parent
+-- field is preserved.
+reverse-reply-entry-not-required :
+  (r : RawWorld) (child parent : PostId) (child-post parent-post : Post) →
+  RawInvariants r →
+  RawWorld.raw-post-at r child ≡ just child-post →
+  RawWorld.raw-post-at r parent ≡ just parent-post →
+  Post.parent child-post ≡ just parent →
+  child ∉ Post.replies parent-post →
+  Σ World (λ w →
+    WorldFromRaw r w
+    ×ₛ (World.post-at w child ≡ just child-post)
+    ×ₛ (World.post-at w parent ≡ just parent-post)
+    ×ₛ (∀ {stored} → World.post-at w child ≡ just stored →
+          Post.parent stored ≡ just parent)
+    ×ₛ (∀ {stored} → World.post-at w parent ≡ just stored →
+          child ∉ Post.replies stored))
+reverse-reply-entry-not-required r child parent child-post parent-post inv
+    child-in parent-in parent-field no-reverse =
+  let w , wf = raw-invariants-have-accepted-world r inv
+      child-eq' = trans (WorldFromRaw.post-eq wf child) child-in
+      parent-eq' = trans (WorldFromRaw.post-eq wf parent) parent-in
+      child-parent :
+        ∀ {stored} → World.post-at w child ≡ just stored →
+        Post.parent stored ≡ just parent
+      child-parent {stored} w-eq =
+        let same = just-inj (trans (sym w-eq) child-eq')
+        in trans (cong Post.parent same) parent-field
+      no-reverse' :
+        ∀ {stored} → World.post-at w parent ≡ just stored →
+        child ∉ Post.replies stored
+      no-reverse' {stored} w-eq =
+        let same = just-inj (trans (sym w-eq) parent-eq')
+        in subst (λ p → child ∉ Post.replies p) (sym same) no-reverse
+  in w , wf , child-eq' , parent-eq' , child-parent , no-reverse'
+
+-- Aligns with duplicate_like_is_rejected: accepted posts have unique likes.
+duplicate-like-not-accepted :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (pid : PostId) (stored : Post) →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  uniq (Post.likes stored)
+duplicate-like-not-accepted r w wf pid stored peq =
+  world-accepted-implies-no-duplicate-likes r w wf peq
+
+-- Aligns with duplicate_reply_is_rejected: accepted posts have unique replies.
+duplicate-reply-not-accepted :
+  (r : RawWorld) (w : World) → WorldFromRaw r w →
+  (pid : PostId) (stored : Post) →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  uniq (Post.replies stored)
+duplicate-reply-not-accepted r w wf pid stored peq =
+  world-accepted-implies-no-duplicate-replies r w wf peq
+
+-- Aligns with multiple_independent_violations_are_rejected: a raw world that
+-- independently violates used-post completeness, timeline membership, and
+-- timeline uniqueness is rejected.
+multiple-independent-violations-not-accepted :
+  (r : RawWorld) (pid missing-pid : PostId) (stored : Post) →
+  RawWorld.raw-post-at r pid ≡ just stored →
+  ¬ (RawWorld.raw-used-post-ids r pid) →
+  missing-pid ∈ RawWorld.raw-newest-first r →
+  RawWorld.raw-post-at r missing-pid ≡ nothing →
+  ¬ uniq (RawWorld.raw-newest-first r) →
+  ¬ (Σ World (λ w → WorldFromRaw r w))
+multiple-independent-violations-not-accepted r pid missing-pid stored
+    in-posts not-used missing-mem missing-empty not-uniq (w , wf) =
+  let inv = accepted-worlds-satisfy-invariants r w wf
+      bad-used : ⊥
+      bad-used =
+        just-not-nothing
+          (trans (sym in-posts)
+            (proj₂ (RawInvariants.only-used-pids inv {pid}) not-used))
+      bad-missing : ⊥
+      bad-missing =
+        let found , peq = RawInvariants.only-valid-posts inv missing-mem
+        in just-not-nothing (trans (sym peq) missing-empty)
+      bad-duplicate : ⊥
+      bad-duplicate = not-uniq (RawInvariants.no-duplicate-posts inv)
+  in bad-used
