@@ -1,5 +1,13 @@
 # Tasks
 
+- [ ] Enumerate all Rust test files under `backend/src`
+- [ ] Enumerate all Rust test files under `backend/tests`
+- [ ] Identify request-body test cases in `backend/src` that construct valid request bodies
+- [ ] Identify request-body test cases in `backend/src` that send valid request bodies through handlers or routes
+- [ ] Identify request-body test cases in `backend/tests` that construct valid request bodies
+- [ ] Identify request-body test cases in `backend/tests` that send valid request bodies over the network
+- [ ] Exclude malformed, negative, and non-request-body tests from candidate matches
+- [ ] Deduplicate matching files and report their paths under `backend/src` and `backend/tests`
 - [ ] Identify the exact target file path (resolve "that file" to e.g. `backend/src/request_validation.rs` or the assigned worktree)
 - [ ] Confirm the target worktree/range to search (line range start and end, or whole file if unspecified)
 - [ ] Open the resolved file and locate the `decode_request` function via index or grep within that file only
