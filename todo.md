@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Create post endpoint: publish without parent using account default visibility
+- [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
+- [ ] Bootstrap the Rocket server in `main.rs` and wire `POST /api/post-tweet` to `publish`, matching `Interface.agda`'s `created-post` response and 401 `session_expired`
+- [ ] QuickCheck property tests for publish-without-parent and default-visibility inheritance, with matching proofs in `ImplProofs.agda`
 - [ ] Newest-first ordering for timeline/list retrieval
 - [ ] Persistence: ensure posts are written to SQLite before serving
 - [ ] Unit tests, property tests, and matching Agda proofs for visibility default, ordering, and persistence
