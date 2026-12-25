@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Define common request parsing and malformed-request error rules
 - [ ] Define validation rules and errors for signup, login, and logout requests
 - [ ] Define validation rules and errors for post, reply, and delete requests
 - [ ] Define validation rules and errors for like, unlike, follow, and unfollow requests
@@ -56,6 +55,7 @@
 - [ ] Implement default timeline selection for logged-in users
 - [ ] Define timeline selection types and availability rules for public, authenticated-global, and private timelines
 - [ ] Implement backend auth-based timeline availability and default selection
+- [ ] Define common request parsing and malformed-request error rules
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
