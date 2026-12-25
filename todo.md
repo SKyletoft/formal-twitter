@@ -1,6 +1,15 @@
 # Tasks
 
-- [ ] Audit existing POST /api/post-tweet malformed method, route, and line-count unit test coverage and list exact gaps
+- [ ] Locate handler and router code for POST /api/post-tweet
+- [ ] Locate existing unit tests touching /api/post-tweet
+- [ ] Inventory malformed-method (non-POST) test coverage for /api/post-tweet
+- [ ] Inventory malformed-route test coverage for /api/post-tweet
+- [ ] Inventory line-count/body-size unit test coverage for /api/post-tweet
+- [ ] Map error branches in the endpoint to existing test assertions
+- [ ] List exact uncovered malformed-method gaps with file and line references
+- [ ] List exact uncovered malformed-route gaps with file and line references
+- [ ] List exact uncovered line-count gaps with file and line references
+- [ ] Summarize the gap list in a single audit report
 - [ ] Add isolated malformed-method unit tests for POST /api/post-tweet covering wrong, lowercase, and empty methods
 - [ ] Add isolated malformed-route unit tests for POST /api/post-tweet covering wrong path, trailing slash, case variant, query string, duplicate slash, and missing leading slash
 - [ ] Add isolated line-count unit tests for POST /api/post-tweet covering empty body, one line, extra lines, and extra terminator
