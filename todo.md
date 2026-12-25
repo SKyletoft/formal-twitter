@@ -1,8 +1,14 @@
 # Tasks
 
-- [ ] Identify uncovered valid and malformed request shapes for POST /api/post-tweet in existing tests
-- [ ] Add valid request-shape unit tests for POST /api/post-tweet decoding and round-trip
-- [ ] Add malformed method, route, and line-count unit tests for POST /api/post-tweet
+- [ ] Audit existing unit tests for valid POST /api/post-tweet decoding and round-trip coverage and list exact gaps
+- [ ] Add isolated valid POST /api/post-tweet test fixtures without modifying shared endpoint test tables
+- [ ] Add decode unit tests for valid POST /api/post-tweet token shapes (canonical, zero, u64::MAX, leading zeros)
+- [ ] Add decode unit tests for valid POST /api/post-tweet text shapes (empty, whitespace, punctuation, multibyte UTF-8, lone CR)
+- [ ] Add decode unit tests for valid POST /api/post-tweet LF, CRLF, and mixed line-ending bodies
+- [ ] Add encode unit tests for canonical POST /api/post-tweet method, path, token, text, and CRLF body
+- [ ] Add decode-encode-decode round-trip unit tests for valid PostTweet requests
+- [ ] Add encode-decode round-trip unit tests for valid POST /api/post-tweet bodies with leading-zero token canonicalization
+- [ ] Add matching ImplProofs.agda proof entries for the new valid POST /api/post-tweet unit tests
 - [ ] Add malformed body-framing and UTF-8 unit tests for POST /api/post-tweet
 - [ ] Add malformed token and text-field unit tests for POST /api/post-tweet
 - [ ] Add QuickCheck property tests for valid and malformed POST /api/post-tweet request shapes
