@@ -152,6 +152,7 @@ pub enum DenialReason {
 	ParentUnreadable,
 	PostMissing,
 	NotAuthor,
+	TargetUnreadable,
 }
 
 /// Shared validation error for post, reply, and delete requests.
@@ -786,6 +787,7 @@ mod tests {
 			ValidationError::Denied(DenialReason::ParentUnreadable),
 			ValidationError::Denied(DenialReason::PostMissing),
 			ValidationError::Denied(DenialReason::NotAuthor),
+			ValidationError::Denied(DenialReason::TargetUnreadable),
 		];
 
 		for error in &denied {

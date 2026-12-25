@@ -1903,10 +1903,542 @@ expired-dominates-denied w sid txt ppid pid ¬valid =
      , reply-expired-step w sid txt ppid ¬valid
      , delete-expired-step w sid pid ¬valid
 
+--------------------------------------------------------------------------------
+--              LIKE / UNLIKE / FOLLOW / UNFOLLOW VALIDATION                  --
+--------------------------------------------------------------------------------
+
+like-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) →
+  PostId → Bool → Decision (String ×ₛ PostId)
+like-decision-from w sid nothing pid readable = expired-decision
+like-decision-from w sid (just (acc , user , vs)) pid true = accepted (user , pid)
+like-decision-from w sid (just (acc , user , vs)) pid false = denied-decision
+
+like-decision : World → SessionId → PostId → Decision (String ×ₛ PostId)
+like-decision w sid pid =
+  like-decision-from w sid (can-have-valid-session-mirror w sid)
+    pid (can-read-post-mirror w sid pid)
+
+unlike-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) →
+  PostId → Bool → Decision (String ×ₛ PostId)
+unlike-decision-from w sid nothing pid readable = expired-decision
+unlike-decision-from w sid (just (acc , user , vs)) pid true = accepted (user , pid)
+unlike-decision-from w sid (just (acc , user , vs)) pid false = denied-decision
+
+unlike-decision : World → SessionId → PostId → Decision (String ×ₛ PostId)
+unlike-decision w sid pid =
+  unlike-decision-from w sid (can-have-valid-session-mirror w sid)
+    pid (can-read-post-mirror w sid pid)
+
+follow-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) →
+  String → Decision (String ×ₛ String)
+follow-decision-from w sid nothing followee = expired-decision
+follow-decision-from w sid (just (acc , user , vs)) followee =
+  accepted (user , followee)
+
+follow-decision : World → SessionId → String → Decision (String ×ₛ String)
+follow-decision w sid followee =
+  follow-decision-from w sid (can-have-valid-session-mirror w sid) followee
+
+unfollow-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) →
+  String → Decision (String ×ₛ String)
+unfollow-decision-from w sid nothing followee = expired-decision
+unfollow-decision-from w sid (just (acc , user , vs)) followee =
+  accepted (user , followee)
+
+unfollow-decision : World → SessionId → String → Decision (String ×ₛ String)
+unfollow-decision w sid followee =
+  unfollow-decision-from w sid (can-have-valid-session-mirror w sid) followee
+
+like-decision-nothing :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  like-decision w sid pid ≡ expired-decision
+like-decision-nothing w sid pid eq =
+  cong
+    (λ m → like-decision-from w sid m pid
+      (can-read-post-mirror w sid pid))
+    eq
+
+like-decision-just-readable :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  can-read-post-mirror w sid pid ≡ true →
+  like-decision w sid pid ≡ accepted (user , pid)
+like-decision-just-readable w sid pid acc user vs eqm eqr =
+  trans
+    (cong
+      (λ m → like-decision-from w sid m pid
+        (can-read-post-mirror w sid pid))
+      eqm)
+    (cong
+      (λ readable → like-decision-from w sid (just (acc , user , vs))
+        pid readable)
+      eqr)
+
+like-decision-just-unreadable :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  can-read-post-mirror w sid pid ≡ false →
+  like-decision w sid pid ≡ denied-decision
+like-decision-just-unreadable w sid pid acc user vs eqm eqr =
+  trans
+    (cong
+      (λ m → like-decision-from w sid m pid
+        (can-read-post-mirror w sid pid))
+      eqm)
+    (cong
+      (λ readable → like-decision-from w sid (just (acc , user , vs))
+        pid readable)
+      eqr)
+
+unlike-decision-nothing :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  unlike-decision w sid pid ≡ expired-decision
+unlike-decision-nothing w sid pid eq =
+  cong
+    (λ m → unlike-decision-from w sid m pid
+      (can-read-post-mirror w sid pid))
+    eq
+
+unlike-decision-just-readable :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  can-read-post-mirror w sid pid ≡ true →
+  unlike-decision w sid pid ≡ accepted (user , pid)
+unlike-decision-just-readable w sid pid acc user vs eqm eqr =
+  trans
+    (cong
+      (λ m → unlike-decision-from w sid m pid
+        (can-read-post-mirror w sid pid))
+      eqm)
+    (cong
+      (λ readable → unlike-decision-from w sid (just (acc , user , vs))
+        pid readable)
+      eqr)
+
+unlike-decision-just-unreadable :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  can-read-post-mirror w sid pid ≡ false →
+  unlike-decision w sid pid ≡ denied-decision
+unlike-decision-just-unreadable w sid pid acc user vs eqm eqr =
+  trans
+    (cong
+      (λ m → unlike-decision-from w sid m pid
+        (can-read-post-mirror w sid pid))
+      eqm)
+    (cong
+      (λ readable → unlike-decision-from w sid (just (acc , user , vs))
+        pid readable)
+      eqr)
+
+follow-decision-nothing :
+  (w : World) (sid : SessionId) (followee : String) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  follow-decision w sid followee ≡ expired-decision
+follow-decision-nothing w sid followee eq =
+  cong (λ m → follow-decision-from w sid m followee) eq
+
+follow-decision-just :
+  (w : World) (sid : SessionId) (followee : String)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  follow-decision w sid followee ≡ accepted (user , followee)
+follow-decision-just w sid followee acc user vs eq =
+  cong (λ m → follow-decision-from w sid m followee) eq
+
+unfollow-decision-nothing :
+  (w : World) (sid : SessionId) (followee : String) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  unfollow-decision w sid followee ≡ expired-decision
+unfollow-decision-nothing w sid followee eq =
+  cong (λ m → unfollow-decision-from w sid m followee) eq
+
+unfollow-decision-just :
+  (w : World) (sid : SessionId) (followee : String)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  unfollow-decision w sid followee ≡ accepted (user , followee)
+unfollow-decision-just w sid followee acc user vs eq =
+  cong (λ m → unfollow-decision-from w sid m followee) eq
+
+like-expired-step :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (like sid pid) w expired
+like-expired-step w sid pid ¬valid =
+  no-valid→failed-access w sid (like sid pid) refl ¬valid
+
+unlike-expired-step :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (unlike sid pid) w expired
+unlike-expired-step w sid pid ¬valid =
+  no-valid→failed-access w sid (unlike sid pid) refl ¬valid
+
+follow-expired-step :
+  (w : World) (sid : SessionId) (followee : String) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (follow sid followee) w expired
+follow-expired-step w sid followee ¬valid =
+  no-valid→failed-access w sid (follow sid followee) refl ¬valid
+
+unfollow-expired-step :
+  (w : World) (sid : SessionId) (followee : String) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (unfollow sid followee) w expired
+unfollow-expired-step w sid followee ¬valid =
+  no-valid→failed-access w sid (unfollow sid followee) refl ¬valid
+
+like-success-step-mirror :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (like sid pid) after success →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ like-decision w sid pid
+        ≡ accepted (proj₁ (proj₂ r) , pid))
+like-success-step-mirror w sid pid after
+    (like-post vs cr _ _ _ _ _ _ _ _ _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+      eqr = can-read-post-mirror-complete w sid pid cr
+  in r , eqm , like-decision-just-readable w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm eqr
+
+like-expired-step-decision :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (like sid pid) after expired →
+  like-decision w sid pid ≡ expired-decision
+like-expired-step-decision w sid pid after (failed-access ¬valid) =
+  like-decision-nothing w sid pid
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+like-denied-step-decision :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (like sid pid) after denied →
+  like-decision w sid pid ≡ denied-decision
+like-denied-step-decision w sid pid after (failed-like-post vs ¬cr) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in like-decision-just-unreadable w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+       (not-can-read→mirror-false w sid pid ¬cr)
+
+-- Aligns with prop_like_decision_matches_spec.
+like-decision-matches-spec :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    CanReadPost w sid pid →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ proj₁ (proj₂ r) ≡ user
+      ×ₛ like-decision w sid pid ≡ accepted (user , pid)))
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    like-decision w sid pid ≡ expired-decision
+    ×ₛ Step w (like sid pid) w expired)
+  ×ₛ
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    ¬ CanReadPost w sid pid →
+    like-decision w sid pid ≡ denied-decision
+    ×ₛ Step w (like sid pid) w denied)
+  ×ₛ
+  (∀ {after} →
+    Step w (like sid pid) after success →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ like-decision w sid pid
+          ≡ accepted (proj₁ (proj₂ r) , pid)))
+  ×ₛ
+  (∀ {after} →
+    Step w (like sid pid) after expired →
+    like-decision w sid pid ≡ expired-decision)
+  ×ₛ
+  (∀ {after} →
+    Step w (like sid pid) after denied →
+    like-decision w sid pid ≡ denied-decision)
+like-decision-matches-spec w sid pid =
+  (λ {acc} {user} vs cr →
+    let r , eqm = valid→mirror-just w sid acc user vs
+        user-eq = mirror-just-user≡ w sid acc user vs r eqm
+        eqr = can-read-post-mirror-complete w sid pid cr
+        dec-eq = like-decision-just-readable w sid pid
+          (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm eqr
+    in r , eqm , user-eq ,
+       trans dec-eq (cong (λ u → accepted (u , pid)) user-eq))
+  , (λ ¬valid →
+      let eqm = no-valid→mirror-nothing w sid ¬valid
+      in like-decision-nothing w sid pid eqm
+         , like-expired-step w sid pid ¬valid)
+  , (λ {acc} {user} vs ¬cr →
+      let r , eqm = valid→mirror-just w sid acc user vs
+          dec-eq = like-decision-just-unreadable w sid pid
+            (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+            (not-can-read→mirror-false w sid pid ¬cr)
+      in dec-eq , failed-like-post vs ¬cr)
+  , (λ {after} step → like-success-step-mirror w sid pid after step)
+  , (λ {after} step → like-expired-step-decision w sid pid after step)
+  , (λ {after} step → like-denied-step-decision w sid pid after step)
+
+unlike-success-step-mirror :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (unlike sid pid) after success →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ unlike-decision w sid pid
+        ≡ accepted (proj₁ (proj₂ r) , pid))
+unlike-success-step-mirror w sid pid after
+    (unlike-post vs cr _ _ _ _ _ _ _ _ _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+      eqr = can-read-post-mirror-complete w sid pid cr
+  in r , eqm , unlike-decision-just-readable w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm eqr
+
+unlike-expired-step-decision :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (unlike sid pid) after expired →
+  unlike-decision w sid pid ≡ expired-decision
+unlike-expired-step-decision w sid pid after (failed-access ¬valid) =
+  unlike-decision-nothing w sid pid
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+unlike-denied-step-decision :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (unlike sid pid) after denied →
+  unlike-decision w sid pid ≡ denied-decision
+unlike-denied-step-decision w sid pid after (failed-unlike-post vs ¬cr) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in unlike-decision-just-unreadable w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+       (not-can-read→mirror-false w sid pid ¬cr)
+
+-- Aligns with prop_unlike_decision_matches_spec.
+unlike-decision-matches-spec :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    CanReadPost w sid pid →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ proj₁ (proj₂ r) ≡ user
+      ×ₛ unlike-decision w sid pid ≡ accepted (user , pid)))
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    unlike-decision w sid pid ≡ expired-decision
+    ×ₛ Step w (unlike sid pid) w expired)
+  ×ₛ
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    ¬ CanReadPost w sid pid →
+    unlike-decision w sid pid ≡ denied-decision
+    ×ₛ Step w (unlike sid pid) w denied)
+  ×ₛ
+  (∀ {after} →
+    Step w (unlike sid pid) after success →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ unlike-decision w sid pid
+          ≡ accepted (proj₁ (proj₂ r) , pid)))
+  ×ₛ
+  (∀ {after} →
+    Step w (unlike sid pid) after expired →
+    unlike-decision w sid pid ≡ expired-decision)
+  ×ₛ
+  (∀ {after} →
+    Step w (unlike sid pid) after denied →
+    unlike-decision w sid pid ≡ denied-decision)
+unlike-decision-matches-spec w sid pid =
+  (λ {acc} {user} vs cr →
+    let r , eqm = valid→mirror-just w sid acc user vs
+        user-eq = mirror-just-user≡ w sid acc user vs r eqm
+        eqr = can-read-post-mirror-complete w sid pid cr
+        dec-eq = unlike-decision-just-readable w sid pid
+          (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm eqr
+    in r , eqm , user-eq ,
+       trans dec-eq (cong (λ u → accepted (u , pid)) user-eq))
+  , (λ ¬valid →
+      let eqm = no-valid→mirror-nothing w sid ¬valid
+      in unlike-decision-nothing w sid pid eqm
+         , unlike-expired-step w sid pid ¬valid)
+  , (λ {acc} {user} vs ¬cr →
+      let r , eqm = valid→mirror-just w sid acc user vs
+          dec-eq = unlike-decision-just-unreadable w sid pid
+            (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+            (not-can-read→mirror-false w sid pid ¬cr)
+      in dec-eq , failed-unlike-post vs ¬cr)
+  , (λ {after} step → unlike-success-step-mirror w sid pid after step)
+  , (λ {after} step → unlike-expired-step-decision w sid pid after step)
+  , (λ {after} step → unlike-denied-step-decision w sid pid after step)
+
+follow-success-step-mirror :
+  (w : World) (sid : SessionId) (followee : String) (after : World) →
+  Step w (follow sid followee) after success →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ follow-decision w sid followee
+        ≡ accepted (proj₁ (proj₂ r) , followee))
+follow-success-step-mirror w sid followee after
+    (follow-user vs _ _ _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in r , eqm , follow-decision-just w sid followee
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+
+follow-expired-step-decision :
+  (w : World) (sid : SessionId) (followee : String) (after : World) →
+  Step w (follow sid followee) after expired →
+  follow-decision w sid followee ≡ expired-decision
+follow-expired-step-decision w sid followee after (failed-access ¬valid) =
+  follow-decision-nothing w sid followee
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+follow-denied-step-impossible :
+  (w : World) (sid : SessionId) (followee : String) (after : World) →
+  Step w (follow sid followee) after denied → ⊥
+follow-denied-step-impossible w sid followee after ()
+
+-- Aligns with prop_follow_decision_matches_spec.
+follow-decision-matches-spec :
+  (w : World) (sid : SessionId) (followee : String) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ proj₁ (proj₂ r) ≡ user
+      ×ₛ follow-decision w sid followee ≡ accepted (user , followee)))
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    follow-decision w sid followee ≡ expired-decision
+    ×ₛ Step w (follow sid followee) w expired)
+  ×ₛ
+  (∀ {after} →
+    Step w (follow sid followee) after success →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ follow-decision w sid followee
+          ≡ accepted (proj₁ (proj₂ r) , followee)))
+  ×ₛ
+  (∀ {after} →
+    Step w (follow sid followee) after expired →
+    follow-decision w sid followee ≡ expired-decision)
+  ×ₛ
+  ((after : World) →
+    Step w (follow sid followee) after denied → ⊥)
+follow-decision-matches-spec w sid followee =
+  (λ {acc} {user} vs →
+    let r , eqm = valid→mirror-just w sid acc user vs
+        user-eq = mirror-just-user≡ w sid acc user vs r eqm
+        dec-eq = follow-decision-just w sid followee
+          (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+    in r , eqm , user-eq ,
+       trans dec-eq (cong (λ u → accepted (u , followee)) user-eq))
+  , (λ ¬valid →
+      let eqm = no-valid→mirror-nothing w sid ¬valid
+      in follow-decision-nothing w sid followee eqm
+         , follow-expired-step w sid followee ¬valid)
+  , (λ {after} step → follow-success-step-mirror w sid followee after step)
+  , (λ {after} step → follow-expired-step-decision w sid followee after step)
+  , (λ after step → follow-denied-step-impossible w sid followee after step)
+
+unfollow-success-step-mirror :
+  (w : World) (sid : SessionId) (followee : String) (after : World) →
+  Step w (unfollow sid followee) after success →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ unfollow-decision w sid followee
+        ≡ accepted (proj₁ (proj₂ r) , followee))
+unfollow-success-step-mirror w sid followee after
+    (unfollow-user vs _ _ _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in r , eqm , unfollow-decision-just w sid followee
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+
+unfollow-expired-step-decision :
+  (w : World) (sid : SessionId) (followee : String) (after : World) →
+  Step w (unfollow sid followee) after expired →
+  unfollow-decision w sid followee ≡ expired-decision
+unfollow-expired-step-decision w sid followee after (failed-access ¬valid) =
+  unfollow-decision-nothing w sid followee
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+unfollow-denied-step-impossible :
+  (w : World) (sid : SessionId) (followee : String) (after : World) →
+  Step w (unfollow sid followee) after denied → ⊥
+unfollow-denied-step-impossible w sid followee after ()
+
+-- Aligns with prop_unfollow_decision_matches_spec.
+unfollow-decision-matches-spec :
+  (w : World) (sid : SessionId) (followee : String) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ proj₁ (proj₂ r) ≡ user
+      ×ₛ unfollow-decision w sid followee ≡ accepted (user , followee)))
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    unfollow-decision w sid followee ≡ expired-decision
+    ×ₛ Step w (unfollow sid followee) w expired)
+  ×ₛ
+  (∀ {after} →
+    Step w (unfollow sid followee) after success →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ unfollow-decision w sid followee
+          ≡ accepted (proj₁ (proj₂ r) , followee)))
+  ×ₛ
+  (∀ {after} →
+    Step w (unfollow sid followee) after expired →
+    unfollow-decision w sid followee ≡ expired-decision)
+  ×ₛ
+  ((after : World) →
+    Step w (unfollow sid followee) after denied → ⊥)
+unfollow-decision-matches-spec w sid followee =
+  (λ {acc} {user} vs →
+    let r , eqm = valid→mirror-just w sid acc user vs
+        user-eq = mirror-just-user≡ w sid acc user vs r eqm
+        dec-eq = unfollow-decision-just w sid followee
+          (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+    in r , eqm , user-eq ,
+       trans dec-eq (cong (λ u → accepted (u , followee)) user-eq))
+  , (λ ¬valid →
+      let eqm = no-valid→mirror-nothing w sid ¬valid
+      in unfollow-decision-nothing w sid followee eqm
+         , unfollow-expired-step w sid followee ¬valid)
+  , (λ {after} step → unfollow-success-step-mirror w sid followee after step)
+  , (λ {after} step → unfollow-expired-step-decision w sid followee after step)
+  , (λ after step → unfollow-denied-step-impossible w sid followee after step)
+
+-- Aligns with prop_interaction_expired_dominates_denied.
+interaction-expired-dominates-denied :
+  (w : World) (sid : SessionId) (pid : PostId) (followee : String) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  like-decision w sid pid ≡ expired-decision
+  ×ₛ unlike-decision w sid pid ≡ expired-decision
+  ×ₛ follow-decision w sid followee ≡ expired-decision
+  ×ₛ unfollow-decision w sid followee ≡ expired-decision
+  ×ₛ Step w (like sid pid) w expired
+  ×ₛ Step w (unlike sid pid) w expired
+  ×ₛ Step w (follow sid followee) w expired
+  ×ₛ Step w (unfollow sid followee) w expired
+interaction-expired-dominates-denied w sid pid followee ¬valid =
+  let eqm = no-valid→mirror-nothing w sid ¬valid
+  in like-decision-nothing w sid pid eqm
+     , unlike-decision-nothing w sid pid eqm
+     , follow-decision-nothing w sid followee eqm
+     , unfollow-decision-nothing w sid followee eqm
+     , like-expired-step w sid pid ¬valid
+     , unlike-expired-step w sid pid ¬valid
+     , follow-expired-step w sid followee ¬valid
+     , unfollow-expired-step w sid followee ¬valid
+
 data DenialReason : Set where
   parent-unreadable : DenialReason
   post-missing      : DenialReason
   not-author        : DenialReason
+  target-unreadable : DenialReason
 
 data DecisionFailure : Set where
   malformed-failure : DecisionFailure
@@ -1936,3 +2468,4 @@ denial-reasons-wire-collapse :
 denial-reasons-wire-collapse parent-unreadable = refl , refl
 denial-reasons-wire-collapse post-missing = refl , refl
 denial-reasons-wire-collapse not-author = refl , refl
+denial-reasons-wire-collapse target-unreadable = refl , refl
