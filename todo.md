@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Inventory covered malformed body-framing shapes in existing unit, property, and integration tests
+- [ ] Inventory malformed route shape: trailing slash
+- [ ] Inventory malformed route shape: case variant
+- [ ] Inventory malformed route shape: query string
+- [ ] Inventory malformed route shape: duplicate slash
+- [ ] Inventory malformed route shape: missing leading slash
+- [ ] Consolidate malformed route shape inventory into a summary
 - [ ] Inventory covered malformed UTF-8 shapes in existing unit, property, and integration tests
 - [ ] Inventory covered malformed token shapes in existing unit, property, and integration tests
 - [ ] Inventory covered malformed text shapes in existing unit, property, and integration tests
