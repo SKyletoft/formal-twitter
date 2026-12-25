@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Define timeline selection types/state for public, authenticated-global, and private timelines
 - [ ] Implement selection logic and defaults based on authentication state
 - [ ] Wire public timeline fetching
 - [ ] Wire authenticated-global timeline fetching
@@ -35,6 +34,7 @@
 - [ ] Configure nix run for the backend and frontend and verify flake packaging
 - [ ] Ensure cargo clippy passes without warnings and run cargo fmt
 - [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
+- [ ] Define timeline selection types/state for public, authenticated-global, and private timelines
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
