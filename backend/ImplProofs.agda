@@ -401,3 +401,109 @@ failed-access-preserves-world :
   Step before cmd after expired →
   after ≡ before
 failed-access-preserves-world (failed-access _) = refl
+--------------------------------------------------------------------------------
+--  Post publishing: publish sid txt nothing (Step.successful-post / failed-access)
+--
+--  The posts module implements the tweet path of `publish`: `Step.successful-post`
+--  (with a `ValidSession` witness and no parent) maps to `PublishOutcome.Created`
+--  with the `AUTOINCREMENT`-allocated pid, and `Step.failed-access` maps to
+--  `PublishOutcome.Expired` (which `spec/Interface.agda` later reports as HTTP
+--  401 `session_expired`). The lemmas below are the spec content of the unit
+--  tests in `src/posts.rs` and the QuickCheck property tests in
+--  `tests/properties.rs`; the uniqueness side condition is the existing
+--  `publish-preserves-no-duplicate-posts` / `fresh-pid-not-in-newest-first`.
+--------------------------------------------------------------------------------
+
+-- Inversion of `Step.successful-post` + `new-post`: a successful parentless
+-- publish stores `new-post username txt user` at the fresh pid — author = the
+-- session's username, text as given, visibility =
+-- `Account.default-visibility user`, status `live`, likes `[]`, replies `[]`,
+-- parent `nothing` — and prepends the pid to `newest-first`. The field
+-- equalities hold definitionally (`new-post` is the `post` constructor
+-- applied to those components). This is exactly what the created row must
+-- contain.
+--
+-- Property test: published_tweet_has_spec_fields.
+published-tweet-fields :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  ∃[ username ] ∃[ user ] ∃[ acc ]
+    ( ValidSession before sid acc username
+    ∧ World.post-at after pid ≡ just (new-post username txt user)
+    ∧ Post.author (new-post username txt user) ≡ username
+    ∧ Post.text (new-post username txt user) ≡ txt
+    ∧ Post.visibility (new-post username txt user) ≡ Account.default-visibility user
+    ∧ Post.status (new-post username txt user) ≡ live
+    ∧ Post.likes (new-post username txt user) ≡ []
+    ∧ Post.replies (new-post username txt user) ≡ []
+    ∧ Post.parent (new-post username txt user) ≡ nothing
+    ∧ World.newest-first after ≡ pid ∷ World.newest-first before )
+published-tweet-fields {before} {after} {sid} {txt} {pid}
+  (successful-post {username = username} {user = user} {acc = acc} vs pin prepend _) =
+  username , user , acc ,
+  ( vs ,
+    ( PostIsNew.is-present pin ,
+      ( refl ,
+        ( refl ,
+          ( refl ,
+            ( refl ,
+              ( refl ,
+                ( refl ,
+                  ( refl , sym prepend )))))))))
+
+-- Freshness of the created pid, the `PostIsNew` side of
+-- `Step.successful-post`: the pid was absent before
+-- (`World.post-at before pid ≡ nothing`), is present after, and — via the
+-- existing `fresh-pid-not-in-newest-first` (contrapositive of
+-- `World.only-valid-posts`) — never appears in `newest-first before`. The
+-- `AUTOINCREMENT` allocator is what makes this hold for the implementation.
+--
+-- Property test: successive_publishes_allocate_fresh_pids.
+published-tweet-has-fresh-pid :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  World.post-at before pid ≡ nothing
+  ∧ World.post-at after pid ≢ nothing
+  ∧ pid ∉ World.newest-first before
+published-tweet-has-fresh-pid {before} {after} {sid} {txt} {pid}
+  (successful-post _ pin _ _) =
+  PostIsNew.was-absent pin ,
+  ( (λ eq → nothing≢just (trans (sym eq) (PostIsNew.is-present pin))) ,
+    fresh-pid-not-in-newest-first {before} {pid} (PostIsNew.was-absent pin) )
+
+-- Two successive parentless publishes allocate distinct pids: the second pid
+-- is fresh with respect to the world after the first publish
+-- (`PostIsNew.was-absent`), which already stores the first post
+-- (`PostIsNew.is-present`). This is the publish-specific instance of
+-- `allocations-distinct`; the property test checks it for every pair of a
+-- generated publish sequence (and its iterated generalizations).
+--
+-- Property test: successive_publishes_allocate_fresh_pids.
+successive-publishes-allocate-distinct-pids :
+  ∀ {before after₁ after₂ : World} {sid : SessionId} {txt : String}
+    {pid₁ pid₂ : PostId} →
+  Step before (publish sid txt nothing) after₁ (created-post pid₁) →
+  Step after₁ (publish sid txt nothing) after₂ (created-post pid₂) →
+  pid₁ ≢ pid₂
+successive-publishes-allocate-distinct-pids
+  {before} {after₁} {after₂} {sid} {txt} {pid₁} {pid₂}
+  (successful-post _ pin₁ _ _)
+  (successful-post _ pin₂ _ _) eq =
+  nothing≢just
+    (trans (sym (subst (λ p → World.post-at after₁ p ≡ nothing) (sym eq)
+                         (PostIsNew.was-absent pin₂)))
+      (PostIsNew.is-present pin₁))
+
+-- `Step.failed-access` applied to `publish`: a publish whose sid has no
+-- valid session steps `before → before` with result `expired`, so the
+-- `Expired` path writes nothing — the property test checks the `posts` table
+-- byte-identical before/after. `failed-access` is the only `Step` constructor
+-- concluding with `expired`, so this is an inversion (the publish-specific
+-- instance of `failed-access-preserves-world`).
+--
+-- Property test: expired_publish_preserves_world.
+expired-publish-preserves-world :
+  ∀ {before after : World} {sid : SessionId} {txt : String} →
+  Step before (publish sid txt nothing) after expired →
+  after ≡ before
+expired-publish-preserves-world (failed-access _) = refl

@@ -14,7 +14,8 @@ use quickcheck::{Arbitrary, Gen, TestResult};
 use quickcheck_macros::quickcheck;
 
 use formal_twitter::db::{MIGRATIONS, establish};
-use formal_twitter::schema::{accounts, posts, sessions};
+use formal_twitter::posts::{Post, PostStatus, PublishOutcome, publish};
+use formal_twitter::schema::{accounts, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
 
@@ -859,5 +860,320 @@ fn resolve_session_is_read_only_and_total(case: SessionCase) -> TestResult {
 		first == second
 			&& all_session_rows(&mut conn) == sessions_before
 			&& all_accounts(&mut conn) == accounts_before,
+	)
+}
+
+// ---------------------------------------------------------------------------
+// Publishing tweets: publish sid txt nothing (Step.successful-post / failed-access)
+// ---------------------------------------------------------------------------
+
+fn seed_account_with_visibility(
+	conn: &mut SqliteConnection,
+	username: &str,
+	password: &str,
+	vis: Visibility,
+) {
+	diesel::insert_into(accounts::table)
+		.values((
+			accounts::username.eq(username),
+			accounts::password.eq(password),
+			accounts::default_visibility.eq(vis),
+		))
+		.execute(conn)
+		.expect("seed account with visibility");
+}
+
+fn seed_active_session(conn: &mut SqliteConnection, sid: i64, username: &str) {
+	diesel::insert_into(sessions::table)
+		.values((
+			sessions::id.eq(sid),
+			sessions::username.eq(username),
+			sessions::status.eq(SessionStatus::Active),
+		))
+		.execute(conn)
+		.expect("seed active session");
+}
+
+fn seed_post_row(conn: &mut SqliteConnection, id: i64) {
+	diesel::sql_query(format!(
+		"INSERT INTO posts (id, author, text, visibility, status) \
+		 VALUES ({id}, 'seed', 'seed', 'everyone', 'live')"
+	))
+	.execute(conn)
+	.expect("seed post row");
+}
+
+/// `World.post-at` as stored: the post with id `pid`, or `None` if absent.
+fn published_post(conn: &mut SqliteConnection, pid: i64) -> Option<Post> {
+	posts::table
+		.filter(posts::id.eq(pid))
+		.first::<Post>(conn)
+		.optional()
+		.expect("load post")
+}
+
+/// The derived `Post.likes` of a post: the usernames that like it.
+fn likes_of(conn: &mut SqliteConnection, pid: i64) -> Vec<String> {
+	likes::table
+		.filter(likes::post_id.eq(pid))
+		.select(likes::username)
+		.load::<String>(conn)
+		.expect("load likes")
+}
+
+/// The derived `Post.replies` of a post: the ids of its replies.
+fn replies_of(conn: &mut SqliteConnection, pid: i64) -> Vec<i64> {
+	posts::table
+		.filter(posts::parent_id.eq(pid))
+		.select(posts::id)
+		.order(posts::id.desc())
+		.load::<i64>(conn)
+		.expect("load replies")
+}
+
+/// A generated publish world: accounts with random default visibility, one
+/// active session for one of them, and a random text. The session's account
+/// is the `Account.default-visibility` source of `Step.successful-post`.
+#[derive(Clone, Debug)]
+struct PublishTweetCase {
+	accounts: Vec<(String, String, Visibility)>,
+	session_sid: i64,
+	session_username: String,
+	text: String,
+}
+
+impl Arbitrary for PublishTweetCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let accounts: Vec<(String, String, Visibility)> =
+			unique_pairs(1 + usize::arbitrary(g) % 4, g)
+				.into_iter()
+				.map(|(u, p)| {
+					let vis = if u32::arbitrary(g) % 2 == 0 {
+						Visibility::Everyone
+					} else {
+						Visibility::FollowersOnly
+					};
+					(u, p, vis)
+				})
+				.collect();
+		let session_username = accounts[usize::arbitrary(g) % accounts.len()].0.clone();
+		Self {
+			accounts,
+			session_sid: 1,
+			session_username,
+			text: small_name(g),
+		}
+	}
+}
+
+fn session_account(case: &PublishTweetCase) -> &Visibility {
+	let (_, _, vis) = case
+		.accounts
+		.iter()
+		.find(|(u, ..)| *u == case.session_username)
+		.expect("the session username is one of the generated accounts");
+	vis
+}
+
+/// Mirrors `ImplProofs.published-tweet-fields` (inversion of
+/// `Step.successful-post` + `new-post`): publishing with a valid session
+/// returns `created-post pid` and stores `new-post username txt user` —
+/// author = the session's username, text as given, visibility =
+/// `Account.default-visibility user`, status `live`, derived likes and
+/// replies empty, no parent — and the derived `newest-first` is exactly the
+/// singleton `[pid]` (the spec's prepend).
+#[quickcheck]
+fn published_tweet_has_spec_fields(case: PublishTweetCase) -> TestResult {
+	let mut conn = mem();
+	for (u, p, v) in &case.accounts {
+		seed_account_with_visibility(&mut conn, u, p, *v);
+	}
+	seed_active_session(&mut conn, case.session_sid, &case.session_username);
+
+	let outcome = publish(&mut conn, case.session_sid, &case.text)
+		.expect("publishing with a valid session must not error");
+	let PublishOutcome::Created { pid } = outcome else {
+		return TestResult::failed();
+	};
+	let Some(post) = published_post(&mut conn, pid) else {
+		return TestResult::failed();
+	};
+	TestResult::from_bool(
+		post.author == case.session_username
+			&& post.text == case.text
+			&& post.visibility == *session_account(&case)
+			&& post.status == PostStatus::Live
+			&& post.parent_id.is_none()
+			&& likes_of(&mut conn, pid).is_empty()
+			&& replies_of(&mut conn, pid).is_empty()
+			&& newest_first(&mut conn) == vec![pid],
+	)
+}
+
+/// A generated world for the expired path: accounts (all with the `everyone`
+/// default), seeded post rows, session rows with random validity, and a
+/// queried sid that is guaranteed invalid — revoked, active without an
+/// account, or unused (`World.only-used-sids`: an id outside the generated
+/// range 1..=9 was never issued).
+#[derive(Clone, Debug)]
+struct ExpiredPublishCase {
+	accounts: Vec<(String, String)>,
+	existing_post_ids: Vec<i64>,
+	sessions: Vec<(i64, String, bool)>,
+	query: i64,
+	text: String,
+}
+
+impl Arbitrary for ExpiredPublishCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let accounts = unique_pairs(usize::arbitrary(g) % 5, g);
+		let mut ids = BTreeSet::new();
+		while ids.len() < usize::arbitrary(g) % 4 {
+			ids.insert(1 + (i64::arbitrary(g) % 8));
+		}
+		let existing_post_ids: Vec<i64> = ids.into_iter().collect();
+		let mut sids = BTreeSet::new();
+		while sids.len() < usize::arbitrary(g) % 5 {
+			sids.insert(1 + (i64::arbitrary(g) % 9));
+		}
+		let sessions: Vec<(i64, String, bool)> = sids
+			.iter()
+			.map(|&sid| (sid, small_name(g), u32::arbitrary(g) % 2 == 0))
+			.collect();
+		// Sids guaranteed to have no valid session: revoked, or active but
+		// with no account for the username.
+		let invalid: Vec<i64> = sessions
+			.iter()
+			.filter(|(_, u, active)| !*active || !accounts.iter().any(|(au, _)| au == u))
+			.map(|(sid, ..)| *sid)
+			.collect();
+		// Half the time an invalid session sid, half the time an unused id.
+		let query = if !invalid.is_empty() && u32::arbitrary(g) % 2 == 0 {
+			invalid[usize::arbitrary(g) % invalid.len()]
+		} else {
+			10 + (i64::arbitrary(g) % 10)
+		};
+		Self {
+			accounts,
+			existing_post_ids,
+			sessions,
+			query,
+			text: small_name(g),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.expired-publish-preserves-world` (inversion of
+/// `Step.failed-access` for `publish`): a sid with no valid session yields
+/// `Expired` and the world is unchanged — the `posts` table and the derived
+/// `newest-first` are byte-identical before and after, so the expired path
+/// writes nothing.
+#[quickcheck]
+fn expired_publish_preserves_world(case: ExpiredPublishCase) -> TestResult {
+	let mut conn = mem();
+	for (u, p) in &case.accounts {
+		seed_account(&mut conn, u, p);
+	}
+	for id in &case.existing_post_ids {
+		seed_post_row(&mut conn, *id);
+	}
+	for (sid, u, active) in &case.sessions {
+		diesel::insert_into(sessions::table)
+			.values((
+				sessions::id.eq(*sid),
+				sessions::username.eq(u),
+				sessions::status.eq(if *active {
+					SessionStatus::Active
+				} else {
+					SessionStatus::Revoked
+				}),
+			))
+			.execute(&mut conn)
+			.expect("seed session");
+	}
+	let posts_before = load_posts(&mut conn);
+	let newest_before = newest_first(&mut conn);
+
+	let outcome = publish(&mut conn, case.query, &case.text)
+		.expect("publishing with an invalid session must not error, only expire");
+	TestResult::from_bool(
+		outcome == PublishOutcome::Expired
+			&& load_posts(&mut conn) == posts_before
+			&& newest_first(&mut conn) == newest_before,
+	)
+}
+
+/// A generated sequence of publishes by one valid session: random texts,
+/// random default visibility for the account.
+#[derive(Clone, Debug)]
+struct SuccessivePublishCase {
+	username: String,
+	password: String,
+	visibility: Visibility,
+	sid: i64,
+	texts: Vec<String>,
+}
+
+impl Arbitrary for SuccessivePublishCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let username = small_name(g);
+		let visibility = if u32::arbitrary(g) % 2 == 0 {
+			Visibility::Everyone
+		} else {
+			Visibility::FollowersOnly
+		};
+		let texts = (0..(1 + usize::arbitrary(g) % 5))
+			.map(|_| small_name(g))
+			.collect();
+		Self {
+			username,
+			password: small_password(g),
+			visibility,
+			sid: 1,
+			texts,
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.published-tweet-has-fresh-pid` and
+/// `ImplProofs.successive-publishes-allocate-distinct-pids`: every publish
+/// returns a pid that was absent before (`World.post-at before pid ≡ nothing`,
+/// `pid ∉ World.newest-first before` — `PostIsNew`), successive publishes
+/// never repeat a pid, every pid ends up with a stored post
+/// (`World.only-valid-posts`), and the derived `newest-first` is
+/// duplicate-free (`World.no-duplicate-posts`,
+/// `ImplProofs.publish-preserves-no-duplicate-posts`) and equals the reverse
+/// creation order (the spec's prepend).
+#[quickcheck]
+fn successive_publishes_allocate_fresh_pids(case: SuccessivePublishCase) -> TestResult {
+	let mut conn = mem();
+	seed_account_with_visibility(&mut conn, &case.username, &case.password, case.visibility);
+	seed_active_session(&mut conn, case.sid, &case.username);
+
+	let mut pids: Vec<i64> = Vec::with_capacity(case.texts.len());
+	for text in &case.texts {
+		let newest_before = newest_first(&mut conn);
+		let outcome = publish(&mut conn, case.sid, text)
+			.expect("publishing with a valid session must not error");
+		let PublishOutcome::Created { pid } = outcome else {
+			return TestResult::failed();
+		};
+		// Fresh pid: absent from the world before this publish.
+		if newest_before.contains(&pid) || pids.contains(&pid) {
+			return TestResult::failed();
+		}
+		pids.push(pid);
+	}
+
+	let expected_newest_first: Vec<i64> = pids.iter().rev().cloned().collect();
+	let all_stored = pids
+		.iter()
+		.all(|pid| published_post(&mut conn, *pid).is_some());
+	TestResult::from_bool(
+		unique_i64(&pids)
+			&& pids.len() == case.texts.len()
+			&& all_stored
+			&& unique_i64(&newest_first(&mut conn))
+			&& newest_first(&mut conn) == expected_newest_first,
 	)
 }
