@@ -1,6 +1,15 @@
 # Tasks
 
-- [ ] Locate the line containing 'pub fn decode_request' in that file range
+- [ ] Extract the `post-tweet` Action constructor signature and field types from `spec/Interface.agda`
+- [ ] Extract the `publish` Command signature and its arguments for a top-level post from `spec/Twitter.agda`
+- [ ] Extract the `post-tweet` wire request method, route, headers, and body line order from `spec/Interface.agda`
+- [ ] Extract the `post-tweet` body Content-Length framing rule and line terminator behavior from `spec/Interface.agda`
+- [ ] Extract session token field representation, token pair mapping, and decimal text form for `post-tweet`
+- [ ] Extract text field representation, encoding, and empty or multi-line constraints for `post-tweet`
+- [ ] Confirm and document the absence of a parent tweet ID field for `post-tweet` (`publish sid txt nothing`)
+- [ ] Extract server-derived fields (author, visibility, status, likes, replies, parent) from `new-post` and `successful-post`
+- [ ] Cross-check extracted `post-tweet` request fields against existing `post_validation.rs` and `request_validation.rs` mappings
+- [ ] Record spec file and line references for each extracted `post-tweet` field in a single summary table
 - [ ] Report the line number and signature found
 - [ ] List every unit test that round-trips a post-tweet request, with test name and line range
 - [ ] List every QuickCheck property covering post-tweet encode/decode round-trip, with property name and line range
