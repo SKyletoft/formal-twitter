@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] Add numeric field parsing tests (tokens, tweet IDs, limits, leading zeros, overflow, bounds) with aligned Agda proofs
+- [ ] Add token parsing tests for valid values, leading zeros, overflow, and bounds
+- [ ] Add tweet ID parsing tests for valid values, leading zeros, overflow, and bounds
+- [ ] Add limit parsing tests for valid values, leading zeros, overflow, and bounds
+- [ ] Add matching Agda proofs for token parsing properties
+- [ ] Add matching Agda proofs for tweet ID parsing properties
+- [ ] Add matching Agda proofs for limit parsing properties
+- [ ] Verify tests, Agda typecheck, formatting, and clippy pass
 - [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
 - [ ] Add validation-order and failure-precedence tests (malformed before session/target checks, expired before denied) with aligned Agda proofs
 - [ ] Add exact error-response mapping tests (status, body, collapse of malformed/denial causes) with aligned Agda proofs
