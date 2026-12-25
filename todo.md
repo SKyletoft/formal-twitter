@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Define validation rules and errors for post, reply, and delete requests
 - [ ] Define validation rules and errors for like, unlike, follow, and unfollow requests
 - [ ] Define validation rules and errors for tweet reads and timeline requests
 - [ ] Consolidate all request validation rules into a complete error-response contract
@@ -61,3 +60,4 @@
 - [x] Implement visibility and filter helpers for timeline reads
 - [x] Wire session validation and visibility helpers into timeline read paths
 - [x] Specify timeline selection request fields, parameters, and semantics
+- [x] Define validation rules and errors for post, reply, and delete requests
