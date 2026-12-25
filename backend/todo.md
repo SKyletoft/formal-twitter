@@ -23,6 +23,64 @@ Shared summary/entry payload for hydrated timelines and batch tweet lookup
   decimal-string `tweet_id` convention. Spec files are unchanged; this shared
   type replaces the pending contract todo for hydrated timeline/batch lookup.
 
+## Session validation helper — contract and stub task
+
+Accepted contract mirrored from `spec/Twitter.agda:58-61, 145-154, 248-281`;
+spec files are unchanged:
+
+- `SessionId(u64)` with `new`/`value`; `SessionStatus = Unused | Active(String) |
+  Revoked`; `ValidSession<A> { username, account }`.
+- `SessionLookup` adapter: `session_status(sid)` returns `Unused` for unknown
+  IDs (matching total `World.session-at`); `account_at(username)` returns the
+  optional account.
+- Decision table for `can_have_valid_session(world, sid)`:
+  - `Unused`/missing key -> `None`
+  - `Revoked` -> `None`
+  - `Active(user)` with `account_at(user) == None` -> `None`
+  - `Active(user)` with `account_at(user) == Some(account)` ->
+    `Some(ValidSession { username: user, account })`
+- `is_valid_session(world, sid, username, account)` is true iff the session
+  status is `Active(username)` and `account_at(username) == Some(account)`
+  (using `PartialEq` for the account).
+- Anonymous requests are handled by callers via `Option<SessionId>` and are not
+  conflated with invalid sessions; invalid sessions correspond to `expired`
+  and the future HTTP 401 `outdated-login-token` mapping.
+
+Delegated task (tests and proofs stage; production behavior deliberately left
+unimplemented):
+
+- Added `backend/src/session.rs` type/signature stubs with `unimplemented!()`
+  and exported it from `src/lib.rs`.
+- Added unit tests covering unknown/unused, revoked, active-without-account,
+  active owner without account, active-with-account owner return, exact
+  username/account matching, and missing session IDs.
+- Added QuickCheck properties aligned one-to-one with `ImplProofs.agda`:
+  - `prop_validation_iff_active_and_account` ↔
+    `validation-succeeds-iff-active-and-accounted`
+  - `prop_success_returns_active_username` ↔
+    `successful-result-returns-active-username`
+  - `prop_unused_revoked_missing_account_never_validate` ↔
+    `unused-revoked-missing-account-never-validate`
+  - `prop_can_have_agrees_with_is_valid` ↔
+    `can-have-agrees-with-is-valid`
+- Added the `SESSION VALIDATION` section to `ImplProofs.agda` with mirrors
+  over `World`/`SessionStatus`/`ValidSession`, proving soundness/completeness
+  of success from active+account, returned owner fields, rejection of
+  unused/revoked/missing-account sessions, and agreement with `is-valid`;
+  no postulates were added.
+- Verified in the Nix dev shell:
+  - `cargo fmt --check`: pass
+  - `cargo clippy --all-targets -- -D warnings`: pass
+  - `agda ImplProofs.agda`: pass
+  - `cargo test`: 9 existing tweet-summary tests pass; all 11 new session
+    tests fail with `not implemented` panics from the deliberate production
+    stubs, ready for the implementation stage.
+- Accepted decision: the Agda agreement proof uses explicit `Dec` elimination
+  and a shared `both` helper over `SessionStatus` values so proofs do not rely
+  on ill-typed with-abstractions over proof-carrying session results; all
+  theorem statements still concern the spec `World` and match the QuickCheck
+  properties.
+
 ## Done
 
 - Defined `TweetId`, `TweetSummary`, and `TweetEntry` in
@@ -58,6 +116,9 @@ Shared summary/entry payload for hydrated timelines and batch tweet lookup
 
 ## Next
 
+- Implement the stubbed session validation helpers and `SessionId::{new,value}`
+  in `src/session.rs` so the 11 session unit/QuickCheck tests pass while
+  keeping the Agda proofs aligned.
 - Integrate the summary DTOs with the read layer and hydrated timeline /
   batch tweet lookup endpoints; keep unavailable reasons non-disclosing and
   build entries from authorized projections only.
