@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Validate timeline selection, tweet IDs, and limits
+- [ ] Validate timeline selection parameters
+- [ ] Validate tweet ID parsing
+- [ ] Validate limit bounds
 - [ ] Map malformed and semantic validation failures to explicit error responses
 - [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
 - [ ] Add unit and property tests with matching Agda proofs
