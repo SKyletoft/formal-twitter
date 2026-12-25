@@ -1,6 +1,12 @@
 # Tasks
 
-- [ ] Extract the `post-tweet` Action constructor signature and field types from `spec/Interface.agda`
+- [ ] Inventory every route path literal in `spec/Interface.agda` (`to-request` cases) with line numbers
+- [ ] Check each `spec/Interface.agda` route path for a trailing `/` and record mismatches
+- [ ] Check `spec/Twitter.agda` for route/path declarations and confirm whether any exist
+- [ ] Compare `spec/Interface.agda` route paths against backend Rocket route declarations
+- [ ] Identify backend trailing-slash route variants that have no matching requirement in the spec
+- [ ] Decide whether trailing-slash behavior needs a spec clarification or is a backend-only fix
+- [ ] Document findings and, if spec is silent on trailing slashes, raise `SPEC_FIX`
 - [ ] Extract the `publish` Command signature and its arguments for a top-level post from `spec/Twitter.agda`
 - [ ] Extract the `post-tweet` wire request method, route, headers, and body line order from `spec/Interface.agda`
 - [ ] Extract the `post-tweet` body Content-Length framing rule and line terminator behavior from `spec/Interface.agda`
