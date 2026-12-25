@@ -3,9 +3,16 @@
 //! `backend/ImplProofs.agda`, and checks the same thing.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
+use diesel::prelude::*;
+use diesel::sqlite::SqliteConnection;
 use quickcheck::{Arbitrary, Gen, TestResult};
 use quickcheck_macros::quickcheck;
+
+use formal_twitter::db::establish;
+use formal_twitter::schema::accounts;
+use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
 
 fn unique_i64(xs: &[i64]) -> bool {
 	let mut seen = BTreeSet::new();
@@ -177,4 +184,187 @@ fn successive_allocations_are_distinct(case: AllocCase) -> TestResult {
 			// second allocation is fresh w.r.t. the extended used set
 			&& !used1.contains(&sid2),
 	)
+}
+
+// ---------------------------------------------------------------------------
+// Users: Step.register (World.account-at)
+// ---------------------------------------------------------------------------
+
+fn mem() -> SqliteConnection {
+	establish(Path::new(":memory:")).expect("establish in-memory database")
+}
+
+fn seed_account(conn: &mut SqliteConnection, username: &str, password: &str) {
+	diesel::insert_into(accounts::table)
+		.values((
+			accounts::username.eq(username),
+			accounts::password.eq(password),
+		))
+		.execute(conn)
+		.expect("seed account");
+}
+
+fn all_accounts(conn: &mut SqliteConnection) -> Vec<Account> {
+	accounts::table
+		.order(accounts::username.asc())
+		.load::<Account>(conn)
+		.expect("load accounts")
+}
+
+/// Usernames are drawn from a small alphabet so generated cases actually
+/// collide with the existing set: both fresh and duplicate registrations get
+/// exercised. Passwords are short for speed.
+fn small_name(g: &mut Gen) -> String {
+	let len = 1 + (u32::arbitrary(g) % 4);
+	(0..len)
+		.map(|_| (b'a' + (u32::arbitrary(g) % 6) as u8) as char)
+		.collect()
+}
+
+fn small_password(g: &mut Gen) -> String {
+	let len = 1 + (u32::arbitrary(g) % 6);
+	(0..len)
+		.map(|_| (b'0' + (u32::arbitrary(g) % 10) as u8) as char)
+		.collect()
+}
+
+fn unique_pairs(n: usize, g: &mut Gen) -> Vec<(String, String)> {
+	let mut pairs = Vec::new();
+	let mut seen = BTreeSet::new();
+	while pairs.len() < n {
+		let u = small_name(g);
+		if seen.insert(u.clone()) {
+			pairs.push((u, small_password(g)));
+		}
+	}
+	pairs
+}
+
+/// A fresh registration over a generated set of existing accounts: the
+/// generated `username` is guaranteed not to be among `existing`
+/// (`World.account-at before username ≡ nothing`, the
+/// `Step.create-account` precondition).
+#[derive(Clone, Debug)]
+struct FreshRegisterCase {
+	existing: Vec<(String, String)>,
+	username: String,
+	password: String,
+}
+
+impl Arbitrary for FreshRegisterCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let existing = unique_pairs(usize::arbitrary(g) % 6, g);
+		let username = loop {
+			let u = small_name(g);
+			if !existing.iter().any(|(e, _)| *e == u) {
+				break u;
+			}
+		};
+		Self {
+			existing,
+			username,
+			password: small_password(g),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.register-preserves-other-accounts`, the account part
+/// of `Step.create-account`'s "everything else unchanged" clause: registering
+/// a fresh username creates exactly one account — `account password
+/// everyone` — and leaves `account-at` of every other username unchanged.
+#[quickcheck]
+fn register_of_fresh_username_creates_exactly_one_account(case: FreshRegisterCase) -> TestResult {
+	let mut conn = mem();
+	for (u, p) in &case.existing {
+		seed_account(&mut conn, u, p);
+	}
+	let before = all_accounts(&mut conn);
+
+	let outcome = register(&mut conn, &case.username, &case.password)
+		.expect("registering a fresh username must succeed (Step.create-account)");
+	let expected = Account {
+		username: case.username.clone(),
+		password: case.password.clone(),
+		default_visibility: Visibility::Everyone,
+	};
+	assert_eq!(
+		outcome,
+		SignupOutcome::Created(expected.clone()),
+		"a fresh register stores `account password everyone`"
+	);
+
+	// `World.account-at` of the fresh username is the created account …
+	assert_eq!(
+		find_account(&mut conn, &case.username).expect("find account"),
+		Some(expected),
+	);
+	// … and of every other username it is unchanged.
+	for (u, p) in &case.existing {
+		assert_eq!(
+			find_account(&mut conn, u).expect("find account"),
+			Some(Account {
+				username: u.clone(),
+				password: p.clone(),
+				default_visibility: Visibility::Everyone,
+			}),
+			"account-at of other usernames must be unchanged"
+		);
+	}
+
+	// Exactly one account was created.
+	let after = all_accounts(&mut conn);
+	TestResult::from_bool(
+		after.len() == before.len() + 1
+			&& after.iter().filter(|a| a.username == case.username).count() == 1,
+	)
+}
+
+/// A duplicate registration: the generated `username` is guaranteed to be one
+/// of the `existing` usernames
+/// (`World.account-at before username ≢ nothing`, the
+/// `Step.failed-create-account` precondition). The set is non-empty.
+#[derive(Clone, Debug)]
+struct DuplicateRegisterCase {
+	existing: Vec<(String, String)>,
+	username: String,
+	password: String,
+}
+
+impl Arbitrary for DuplicateRegisterCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let existing = unique_pairs(1 + usize::arbitrary(g) % 6, g);
+		let username = existing[usize::arbitrary(g) % existing.len()].0.clone();
+		Self {
+			existing,
+			username,
+			password: small_password(g),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.failed-register-preserves-world` (the spec's
+/// `Step.failed-create-account` / `Proofs.FailedRegisterDoesNothing`):
+/// registering an existing username fails (`signup-failed`, i.e.
+/// `AlreadyExists`) and leaves the account set byte-identical.
+#[quickcheck]
+fn register_of_existing_username_fails_and_preserves_world(
+	case: DuplicateRegisterCase,
+) -> TestResult {
+	let mut conn = mem();
+	for (u, p) in &case.existing {
+		seed_account(&mut conn, u, p);
+	}
+	let before = all_accounts(&mut conn);
+
+	let outcome = register(&mut conn, &case.username, &case.password)
+		.expect("a duplicate register must not error, only fail");
+	assert_eq!(outcome, SignupOutcome::AlreadyExists);
+
+	// The account set is byte-identical before and after.
+	assert_eq!(
+		all_accounts(&mut conn),
+		before,
+		"a failed register changes nothing"
+	);
+	TestResult::from_bool(true)
 }
