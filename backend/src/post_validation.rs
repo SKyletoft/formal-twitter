@@ -143,6 +143,9 @@ pub enum MalformedRequest {
 	WrongLineCount { expected: usize, actual: usize },
 	InvalidToken,
 	InvalidTweetId,
+	InvalidLimit,
+	InvalidSelection,
+	ContradictorySession,
 }
 
 /// Internal denial cause. Never serialized; all values collapse to the same

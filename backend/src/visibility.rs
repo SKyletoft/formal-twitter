@@ -26,6 +26,25 @@ pub trait TimelineReadWorld: SessionLookup {
 	fn follows(&self, follower: &str, followee: &str) -> bool;
 }
 
+/// Returns whether `user` may read `pid`, given that `user` has already been
+/// validated as the session's active account owner.
+///
+/// Callers that hold a session ID and have not validated it must use
+/// [`can_read_post`] or first call [`can_have_valid_session`]. This helper is
+/// for callers that already validated the session, avoiding a second session
+/// and account lookup.
+pub fn can_read_post_as<W: TimelineReadWorld>(world: &W, user: &str, pid: TweetId) -> bool {
+	let Some(view) = world.post_at(pid) else {
+		return false;
+	};
+
+	match (view.status, view.visibility) {
+		(PostStatus::Deleted, _) => false,
+		(PostStatus::Live, Visibility::Everyone) => true,
+		(PostStatus::Live, Visibility::FollowersOnly) => world.follows(user, view.author),
+	}
+}
+
 /// Returns whether `sid` may read `pid`.
 ///
 /// This returns `bool`, so callers that must distinguish an expired session
@@ -36,17 +55,7 @@ pub fn can_read_post<W: TimelineReadWorld>(world: &W, sid: SessionId, pid: Tweet
 	let Some(session) = can_have_valid_session(world, sid) else {
 		return false;
 	};
-	let Some(view) = world.post_at(pid) else {
-		return false;
-	};
-
-	match (view.status, view.visibility) {
-		(PostStatus::Deleted, _) => false,
-		(PostStatus::Live, Visibility::Everyone) => true,
-		(PostStatus::Live, Visibility::FollowersOnly) => {
-			world.follows(&session.username, view.author)
-		}
-	}
+	can_read_post_as(world, &session.username, pid)
 }
 
 /// Returns whether `pid` exists, is live, and is visible to everyone,
