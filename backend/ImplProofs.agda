@@ -454,6 +454,283 @@ request-body-line-count-matches-rule decode-body decode-empty decode-unlines-crl
      (a , eq , endpoint-body-error , decode-spec-body)
 
 --------------------------------------------------------------------------------
+--                   TWEET ID FIELD PARSING (INTERFACE)                       --
+--------------------------------------------------------------------------------
+
+show-tweet-id : TweetId → String
+show-tweet-id (tweet-id n) = show n
+
+-- Extracts the tweet-ID field line from the wire body of an endpoint frame.
+tweet-id-wire-field : RequestEndpoint → List String → Maybe String
+tweet-id-wire-field endpoint-reply (_ ∷ _ ∷ wire ∷ []) = just wire
+tweet-id-wire-field endpoint-delete (_ ∷ wire ∷ []) = just wire
+tweet-id-wire-field endpoint-like (_ ∷ wire ∷ []) = just wire
+tweet-id-wire-field endpoint-unlike (_ ∷ wire ∷ []) = just wire
+tweet-id-wire-field endpoint-get-tweet (wire ∷ []) = just wire
+tweet-id-wire-field endpoint-get-tweet (_ ∷ wire ∷ []) = just wire
+tweet-id-wire-field _ _ = nothing
+
+-- Replaces the tweet-ID field line in an endpoint frame with a given string.
+replace-wire-tweet-id : RequestEndpoint → List String → String → List String
+replace-wire-tweet-id endpoint-reply (tk ∷ txt ∷ _ ∷ []) wire =
+  tk ∷ txt ∷ wire ∷ []
+replace-wire-tweet-id endpoint-delete (tk ∷ _ ∷ []) wire =
+  tk ∷ wire ∷ []
+replace-wire-tweet-id endpoint-like (tk ∷ _ ∷ []) wire =
+  tk ∷ wire ∷ []
+replace-wire-tweet-id endpoint-unlike (tk ∷ _ ∷ []) wire =
+  tk ∷ wire ∷ []
+replace-wire-tweet-id endpoint-get-tweet (_ ∷ []) wire =
+  wire ∷ []
+replace-wire-tweet-id endpoint-get-tweet (tk ∷ _ ∷ []) wire =
+  tk ∷ wire ∷ []
+replace-wire-tweet-id _ xs _ = xs
+
+action-tweet-id : Interface.Action → Maybe TweetId
+action-tweet-id (Interface.post-reply _ _ tid) = just tid
+action-tweet-id (Interface.delete-tweet _ tid) = just tid
+action-tweet-id (Interface.like _ tid) = just tid
+action-tweet-id (Interface.unlike _ tid) = just tid
+action-tweet-id (Interface.get-tweet _ tid) = just tid
+action-tweet-id _ = nothing
+
+wire-tweet-id : Interface.Action → Maybe String
+wire-tweet-id a =
+  tweet-id-wire-field (action-endpoint a) (action-body-lines a)
+
+action-overflow-wire : String → Interface.Action → Maybe String
+action-overflow-wire overflow a =
+  tweet-id-wire-field (action-endpoint a)
+    (replace-wire-tweet-id (action-endpoint a) (action-body-lines a) overflow)
+
+maybe-show-tweet-id : Maybe TweetId → Maybe String
+maybe-show-tweet-id nothing = nothing
+maybe-show-tweet-id (just tid) = just (show-tweet-id tid)
+
+maybe-overflow : String → Maybe TweetId → Maybe String
+maybe-overflow wire nothing = nothing
+maybe-overflow wire (just _) = just wire
+
+leading-zero-field : String → Maybe String → Maybe String
+leading-zero-field zeros nothing = nothing
+leading-zero-field zeros (just wire) = just (zeros ++ wire)
+
+parse-maybe-tweet-id : (String → Maybe TweetId) → Maybe String → Maybe TweetId
+parse-maybe-tweet-id parse nothing = nothing
+parse-maybe-tweet-id parse (just wire) = parse wire
+
+tweet-id-failure-response : Maybe TweetId → Maybe WireErrorResponse
+tweet-id-failure-response nothing = just malformed-request-response
+tweet-id-failure-response (just _) = nothing
+
+action-wire-tweet-id :
+  (a : Interface.Action) →
+  wire-tweet-id a ≡ maybe-show-tweet-id (action-tweet-id a)
+action-wire-tweet-id (Interface.post-tweet _ _) = refl
+action-wire-tweet-id
+    (Interface.post-reply (Interface.token tk) txt (tweet-id twt)) = refl
+action-wire-tweet-id
+    (Interface.delete-tweet (Interface.token tk) (tweet-id twt)) = refl
+action-wire-tweet-id
+    (Interface.like (Interface.token tk) (tweet-id twt)) = refl
+action-wire-tweet-id
+    (Interface.unlike (Interface.token tk) (tweet-id twt)) = refl
+action-wire-tweet-id (Interface.follow _ _) = refl
+action-wire-tweet-id (Interface.unfollow _ _) = refl
+action-wire-tweet-id
+    (Interface.get-tweet nothing (tweet-id twt)) = refl
+action-wire-tweet-id
+    (Interface.get-tweet (just (Interface.token tk)) (tweet-id twt)) = refl
+action-wire-tweet-id (Interface.global-timeline _ _) = refl
+action-wire-tweet-id (Interface.private-timeline _ _) = refl
+action-wire-tweet-id (Interface.login _ _) = refl
+action-wire-tweet-id (Interface.signup _ _) = refl
+action-wire-tweet-id (Interface.logout _) = refl
+
+action-overflow-wire-extracted :
+  (overflow : String) (a : Interface.Action) →
+  action-overflow-wire overflow a
+  ≡ maybe-overflow overflow (action-tweet-id a)
+action-overflow-wire-extracted overflow (Interface.post-tweet _ _) = refl
+action-overflow-wire-extracted overflow
+    (Interface.post-reply (Interface.token tk) txt (tweet-id twt)) = refl
+action-overflow-wire-extracted overflow
+    (Interface.delete-tweet (Interface.token tk) (tweet-id twt)) = refl
+action-overflow-wire-extracted overflow
+    (Interface.like (Interface.token tk) (tweet-id twt)) = refl
+action-overflow-wire-extracted overflow
+    (Interface.unlike (Interface.token tk) (tweet-id twt)) = refl
+action-overflow-wire-extracted overflow (Interface.follow _ _) = refl
+action-overflow-wire-extracted overflow (Interface.unfollow _ _) = refl
+action-overflow-wire-extracted overflow
+    (Interface.get-tweet nothing (tweet-id twt)) = refl
+action-overflow-wire-extracted overflow
+    (Interface.get-tweet (just (Interface.token tk)) (tweet-id twt)) = refl
+action-overflow-wire-extracted overflow (Interface.global-timeline _ _) = refl
+action-overflow-wire-extracted overflow (Interface.private-timeline _ _) = refl
+action-overflow-wire-extracted overflow (Interface.login _ _) = refl
+action-overflow-wire-extracted overflow (Interface.signup _ _) = refl
+action-overflow-wire-extracted overflow (Interface.logout _) = refl
+
+parse-maybe-show :
+  (parse-tweet-id : String → Maybe TweetId)
+  (parse-show : (tid : TweetId) →
+    parse-tweet-id (show-tweet-id tid) ≡ just tid)
+  (m : Maybe TweetId) →
+  parse-maybe-tweet-id parse-tweet-id (maybe-show-tweet-id m) ≡ m
+parse-maybe-show parse parse-show nothing = refl
+parse-maybe-show parse parse-show (just tid) = parse-show tid
+
+parse-maybe-leading-zero :
+  (parse-tweet-id : String → Maybe TweetId)
+  (zeros : String)
+  (parse-leading-zero : (tid : TweetId) →
+    parse-tweet-id (zeros ++ show-tweet-id tid) ≡ just tid)
+  (m : Maybe TweetId) →
+  parse-maybe-tweet-id parse-tweet-id
+    (leading-zero-field zeros (maybe-show-tweet-id m))
+  ≡ m
+parse-maybe-leading-zero parse zeros parse-leading-zero nothing = refl
+parse-maybe-leading-zero parse zeros parse-leading-zero (just tid) =
+  parse-leading-zero tid
+
+parse-maybe-overflow :
+  (parse-tweet-id : String → Maybe TweetId)
+  (overflow : String)
+  (parse-overflow : parse-tweet-id overflow ≡ nothing)
+  (m : Maybe TweetId) →
+  parse-maybe-tweet-id parse-tweet-id (maybe-overflow overflow m)
+  ≡ nothing
+parse-maybe-overflow parse overflow po nothing = refl
+parse-maybe-overflow parse overflow po (just _) = po
+
+-- Aligns with prop_tweet_id_parse_boundaries. The tweet-ID fields in every
+-- spec Action body (the six wire positions) parse canonical and arbitrary
+-- leading-zero renderings back to the Action's TweetId; any overflowing or
+-- syntactically invalid field, with or without a leading-zero run, has no ID
+-- and collapses to the malformed_request response; the maximum accepted value
+-- and its leading-zero rendering are both accepted.
+tweet-id-parsing-boundaries :
+  (parse-tweet-id : String → Maybe TweetId)
+  (parse-show : (tid : TweetId) →
+    parse-tweet-id (show-tweet-id tid) ≡ just tid)
+  (zeros : String)
+  (parse-leading-zero : (tid : TweetId) →
+    parse-tweet-id (zeros ++ show-tweet-id tid) ≡ just tid)
+  (max-id : TweetId)
+  (overflow : String)
+  (parse-overflow : parse-tweet-id overflow ≡ nothing)
+  (parse-leading-zero-overflow :
+    parse-tweet-id (zeros ++ overflow) ≡ nothing)
+  (invalid : String)
+  (parse-invalid : parse-tweet-id invalid ≡ nothing)
+  (parse-leading-zero-invalid :
+    parse-tweet-id (zeros ++ invalid) ≡ nothing)
+  (a : Interface.Action) →
+  (parse-tweet-id (show-tweet-id max-id) ≡ just max-id)
+  ×ₛ (parse-tweet-id (zeros ++ show-tweet-id max-id) ≡ just max-id)
+  ×ₛ (parse-tweet-id overflow ≡ nothing)
+  ×ₛ (tweet-id-failure-response (parse-tweet-id overflow)
+        ≡ just malformed-request-response)
+  ×ₛ (parse-tweet-id (zeros ++ overflow) ≡ nothing)
+  ×ₛ (tweet-id-failure-response (parse-tweet-id (zeros ++ overflow))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-tweet-id invalid ≡ nothing)
+  ×ₛ (tweet-id-failure-response (parse-tweet-id invalid)
+        ≡ just malformed-request-response)
+  ×ₛ (parse-tweet-id (zeros ++ invalid) ≡ nothing)
+  ×ₛ (tweet-id-failure-response (parse-tweet-id (zeros ++ invalid))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-maybe-tweet-id parse-tweet-id (wire-tweet-id a)
+        ≡ action-tweet-id a)
+  ×ₛ (parse-maybe-tweet-id parse-tweet-id
+        (leading-zero-field zeros (wire-tweet-id a))
+        ≡ action-tweet-id a)
+  ×ₛ (parse-maybe-tweet-id parse-tweet-id
+        (action-overflow-wire overflow a)
+        ≡ nothing)
+  ×ₛ (tweet-id-failure-response
+        (parse-maybe-tweet-id parse-tweet-id
+          (action-overflow-wire overflow a))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-maybe-tweet-id parse-tweet-id
+        (action-overflow-wire (zeros ++ overflow) a)
+        ≡ nothing)
+  ×ₛ (tweet-id-failure-response
+        (parse-maybe-tweet-id parse-tweet-id
+          (action-overflow-wire (zeros ++ overflow) a))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-maybe-tweet-id parse-tweet-id
+        (action-overflow-wire invalid a)
+        ≡ nothing)
+  ×ₛ (tweet-id-failure-response
+        (parse-maybe-tweet-id parse-tweet-id
+          (action-overflow-wire invalid a))
+        ≡ just malformed-request-response)
+  ×ₛ (parse-maybe-tweet-id parse-tweet-id
+        (action-overflow-wire (zeros ++ invalid) a)
+        ≡ nothing)
+  ×ₛ (tweet-id-failure-response
+        (parse-maybe-tweet-id parse-tweet-id
+          (action-overflow-wire (zeros ++ invalid) a))
+        ≡ just malformed-request-response)
+tweet-id-parsing-boundaries parse parse-show zeros parse-leading-zero
+    max-id overflow parse-overflow parse-leading-zero-overflow invalid
+    parse-invalid parse-leading-zero-invalid a =
+  parse-show max-id ,
+  parse-leading-zero max-id ,
+  parse-overflow ,
+  cong tweet-id-failure-response parse-overflow ,
+  parse-leading-zero-overflow ,
+  cong tweet-id-failure-response parse-leading-zero-overflow ,
+  parse-invalid ,
+  cong tweet-id-failure-response parse-invalid ,
+  parse-leading-zero-invalid ,
+  cong tweet-id-failure-response parse-leading-zero-invalid ,
+  canonical-wire ,
+  leading-wire ,
+  rejects-wire overflow parse-overflow ,
+  cong tweet-id-failure-response (rejects-wire overflow parse-overflow) ,
+  rejects-wire (zeros ++ overflow) parse-leading-zero-overflow ,
+  cong tweet-id-failure-response
+    (rejects-wire (zeros ++ overflow) parse-leading-zero-overflow) ,
+  rejects-wire invalid parse-invalid ,
+  cong tweet-id-failure-response (rejects-wire invalid parse-invalid) ,
+  rejects-wire (zeros ++ invalid) parse-leading-zero-invalid ,
+  cong tweet-id-failure-response
+    (rejects-wire (zeros ++ invalid) parse-leading-zero-invalid)
+  where
+    canonical-wire :
+      parse-maybe-tweet-id parse (wire-tweet-id a)
+      ≡ action-tweet-id a
+    canonical-wire =
+      trans
+        (cong (parse-maybe-tweet-id parse) (action-wire-tweet-id a))
+        (parse-maybe-show parse parse-show (action-tweet-id a))
+
+    leading-wire :
+      parse-maybe-tweet-id parse
+        (leading-zero-field zeros (wire-tweet-id a))
+      ≡ action-tweet-id a
+    leading-wire =
+      trans
+        (cong (parse-maybe-tweet-id parse)
+          (cong (leading-zero-field zeros) (action-wire-tweet-id a)))
+        (parse-maybe-leading-zero parse zeros parse-leading-zero
+          (action-tweet-id a))
+
+    rejects-wire :
+      (wire : String) →
+      parse wire ≡ nothing →
+      parse-maybe-tweet-id parse (action-overflow-wire wire a)
+      ≡ nothing
+    rejects-wire wire p =
+      trans
+        (cong (parse-maybe-tweet-id parse)
+          (action-overflow-wire-extracted wire a))
+        (parse-maybe-overflow parse wire p (action-tweet-id a))
+
+--------------------------------------------------------------------------------
 --                           SESSION VALIDATION                               --
 --------------------------------------------------------------------------------
 
