@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Define and validate the timeline selection request contract
+- [ ] Specify timeline selection request fields, parameters, and semantics
+- [ ] Define validation rules and error responses for invalid requests
+- [ ] Implement request parsing and validation
+- [ ] Add unit and property tests with matching Agda proofs
+- [ ] Add network integration tests for timeline selection requests
 - [ ] Dispatch valid selections to the existing timeline read functions
 - [ ] Reject unavailable or unauthenticated selections with explicit HTTP errors
 - [ ] Add integration tests for selection success and rejection paths
