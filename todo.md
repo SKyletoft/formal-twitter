@@ -1,6 +1,18 @@
 # Tasks
 
-- [ ] Add endpoint request-shape tests covering valid and malformed shapes for all 13 endpoints
+- [ ] Add valid and malformed request-shape tests for POST /api/post-tweet
+- [ ] Add valid and malformed request-shape tests for POST /api/post-reply
+- [ ] Add valid and malformed request-shape tests for POST /api/delete-tweet
+- [ ] Add valid and malformed request-shape tests for POST /api/like-tweet
+- [ ] Add valid and malformed request-shape tests for POST /api/unlike-tweet
+- [ ] Add valid and malformed request-shape tests for POST /api/follow-user
+- [ ] Add valid and malformed request-shape tests for POST /api/unfollow-user
+- [ ] Add valid and malformed request-shape tests for POST /api/get-tweet
+- [ ] Add valid and malformed request-shape tests for POST /api/global-timeline
+- [ ] Add valid and malformed request-shape tests for POST /api/private-timeline
+- [ ] Add valid and malformed request-shape tests for POST /api/login
+- [ ] Add valid and malformed request-shape tests for POST /api/signup
+- [ ] Add valid and malformed request-shape tests for POST /api/logout
 - [ ] Add encode/decode round-trip property tests for every request shape
 - [ ] Add aligned Agda proofs for endpoint request-shape contracts in ImplProofs.agda
 - [ ] Add aligned Agda proofs for encode/decode round-trip contracts without postulates
