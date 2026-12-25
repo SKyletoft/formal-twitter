@@ -1,6 +1,17 @@
 # Tasks
 
-- [ ] Identify all Rust test modules in `backend/src` and `backend/tests` that touch request decoding
+- [ ] Identify the exact test modules and test names referred to by "those tests"
+- [ ] Extract valid request-body variants from post-tweet and post-reply tests
+- [ ] Extract valid request-body variants from delete-tweet, like-tweet, and unlike-tweet tests
+- [ ] Extract valid request-body variants from follow-user and unfollow-user tests
+- [ ] Extract valid request-body variants from get-tweet and timeline tests
+- [ ] Extract valid request-body variants from login, signup, and logout tests
+- [ ] Extract valid body variants from property and round-trip tests
+- [ ] Group variants by body framing and line endings (LF, CRLF, mixed)
+- [ ] Group variants by field shapes (token, tweet ID, limit, username, password, text)
+- [ ] Deduplicate variants and record each with test name and file:line reference
+- [ ] Cross-check extracted variants against request encoders and spec/Interface.agda
+- [ ] Produce the final consolidated list of exercised valid request-body variants
 - [ ] Find unit tests in `backend/src/request_validation.rs` calling `decode_request` with `POST_TWEET_ROUTE` or `/api/post-tweet`
 - [ ] Find unit tests in `backend/src/request_validation.rs` calling `decode_body` with post-tweet body inputs
 - [ ] Find QuickCheck property tests in `backend/src/request_validation.rs` covering post-tweet decode round trips
