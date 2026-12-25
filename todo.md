@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
 - [ ] Integration test over HTTP covering publish success and expired-session 401
 - [ ] QuickCheck property tests for publish-without-parent and default-visibility inheritance, with matching proofs in `ImplProofs.agda`
 - [ ] Newest-first ordering for timeline/list retrieval
@@ -30,6 +29,7 @@
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
 - [ ] Signup/login/logout with session tokens and password hashing, plus tests
 - [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
+- [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
