@@ -1,5 +1,12 @@
 # Tasks
 
+- [ ] Locate and read the parent task notes file for this task
+- [ ] Identify the nearest todo entries in the root `todo.md` surrounding the task description
+- [ ] Find the phrase "those tests" and read its surrounding sentence for antecedent clues
+- [ ] Search test files under `backend/src` and `backend/tests` matching the clues
+- [ ] Cross-check candidate matches against the nearest todo entries to confirm intended tests
+- [ ] Record the exact test file paths and test names that "those tests" refers to
+- [ ] Report ambiguity or missing antecedent if the referent cannot be determined
 - [ ] Extract route path literals and line numbers for `to-request` cases `post-tweet` and `post-reply` (spec/Interface.agda lines 52-73)
 - [ ] Extract route path literals and line numbers for `to-request` cases `delete-tweet`, `like`, and `unlike` (spec/Interface.agda lines 74-103)
 - [ ] Extract route path literals and line numbers for `to-request` cases `follow` and `unfollow` (spec/Interface.agda lines 104-123)
