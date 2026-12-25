@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Validate tweet ID parsing
 - [ ] Validate limit bounds
 - [ ] Map malformed and semantic validation failures to explicit error responses
 - [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
@@ -58,6 +57,7 @@
 - [ ] Parse request method, route, and body framing into typed requests
 - [ ] Validate post, reply, and delete request fields and errors
 - [ ] Validate timeline selection parameters
+- [ ] Validate tweet ID parsing
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
