@@ -1,6 +1,16 @@
 # Tasks
 
-- [ ] Inventory all `forall` statements in `spec/Twitter.agda` and `spec/Interface.agda`, recording line numbers and their specifying clauses
+- [ ] Search unit tests under backend/src for POST /api/post-tweet request decode coverage
+- [ ] Search unit tests under backend/src for POST /api/post-tweet response encode coverage
+- [ ] Search unit tests under backend/src for POST /api/post-tweet validation coverage
+- [ ] Search QuickCheck property tests for POST /api/post-tweet decode properties
+- [ ] Search QuickCheck property tests for POST /api/post-tweet encode properties
+- [ ] Search QuickCheck property tests for POST /api/post-tweet validation properties
+- [ ] Search integration tests for POST /api/post-tweet decode coverage
+- [ ] Search integration tests for POST /api/post-tweet encode coverage
+- [ ] Search integration tests for POST /api/post-tweet validation coverage
+- [ ] Match located tests to spec forall obligations and ImplProofs.agda proofs
+- [ ] Report located tests and coverage gaps with file paths and line numbers
 - [ ] Map each `forall` statement to its implementing function in `backend/src/lib.rs` and note the exact source location
 - [ ] Map each `forall` statement to its matching QuickCheck property test in `backend/src/` and record the test function location
 - [ ] Map each `forall` statement to its matching proof in `backend/ImplProofs.agda` and record the theorem location
