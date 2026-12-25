@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Map malformed and semantic validation failures to explicit error responses
 - [ ] Add unit/property tests and matching Agda proofs for request parsing and validation
 - [ ] Add unit and property tests with matching Agda proofs
 - [ ] Add network integration tests for timeline selection requests
@@ -69,3 +68,4 @@
 - [x] Validate signup, login, and logout request fields and errors
 - [x] Validate like, unlike, follow, and unfollow request fields and errors
 - [x] Validate limit bounds
+- [x] Map malformed and semantic validation failures to explicit error responses
