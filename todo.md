@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Eliminate frontend N+1 timeline hydration by returning tweet data in timeline responses or batching tweet lookups instead of one get-tweet request per ID
+- [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
+- [ ] Implement backend tweet summary serialization plus hydrated timeline or batch lookup endpoints with tests and ImplProofs.agda proofs
+- [ ] Update frontend timeline and reply rendering to consume returned tweet data instead of per-ID get-tweet requests
+- [ ] Add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
 - [ ] Cache rendered tweet data in the frontend to avoid refetching every tweet on timeline re-renders and reply expansion
 - [ ] Replace the whole-response quote substitution and multi-pass regex fallback in parseResponse with a single proper JSON parse
 - [ ] Add automated performance benchmarks and repeated request timing for timeline endpoints and frontend hydration under the Nix devShell
