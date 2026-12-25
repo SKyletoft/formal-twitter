@@ -1,5 +1,10 @@
 # Tasks
 
+- [ ] Open `backend/src/request_validation.rs` and locate the `pub enum Request` declaration
+- [ ] Find the `Post(PostTweet)` variant within the `Request` enum
+- [ ] Record the line number of the `Request::Post` variant declaration
+- [ ] Confirm the payload type imported from `post_validation` for the `Post` variant
+- [ ] Report the identified declaration location and variant signature
 - [ ] Enumerate all Rust test files under `backend/src`
 - [ ] Enumerate all Rust test files under `backend/tests`
 - [ ] Identify request-body test cases in `backend/src` that construct valid request bodies
