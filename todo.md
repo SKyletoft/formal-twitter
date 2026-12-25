@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify tests, Agda typecheck, formatting, and clippy pass
 - [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
 - [ ] Add validation-order and failure-precedence tests (malformed before session/target checks, expired before denied) with aligned Agda proofs
 - [ ] Add exact error-response mapping tests (status, body, collapse of malformed/denial causes) with aligned Agda proofs
@@ -67,6 +66,7 @@
 - [ ] Add limit parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add matching Agda proofs for tweet ID parsing properties
 - [ ] Add matching Agda proofs for limit parsing properties
+- [ ] Verify tests, Agda typecheck, formatting, and clippy pass
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
