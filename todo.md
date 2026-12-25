@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Implement selection logic and defaults based on authentication state
+- [ ] Specify authentication states and available timeline choices with their defaults
+- [ ] Implement default timeline selection for logged-out users
+- [ ] Implement default timeline selection for logged-in users
+- [ ] Implement user-driven timeline selection with auth-based availability checks
+- [ ] Handle selection reset or fallback on login, logout, and session expiry
+- [ ] Add tests covering auth-dependent selection and defaults
 - [ ] Wire public timeline fetching
 - [ ] Wire authenticated-global timeline fetching
 - [ ] Wire private timeline fetching with auth enforcement
