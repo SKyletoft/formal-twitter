@@ -2442,6 +2442,388 @@ interaction-expired-dominates-denied w sid pid followee ¬valid =
      , follow-expired-step w sid followee ¬valid
      , unfollow-expired-step w sid followee ¬valid
 
+-- Aligns with interaction_validation_uses_only_required_lookups.
+-- Lookup counter mirror for the four interaction validators. A valid session
+-- check reads the session status once and, when active, the account once.
+-- Like/unlike then read the target post once and read follows only for a live
+-- followers-only post. Follow/unfollow never read posts or follows and never
+-- look up the followee account. No validation mutates the world.
+record InteractionLookups : Set where
+  constructor interaction-lookups
+  field
+    session-lookups : Nat
+    account-lookups : Nat
+    post-lookups    : Nat
+    follow-lookups  : Nat
+
+no-interaction-lookups : InteractionLookups
+no-interaction-lookups = interaction-lookups 0 0 0 0
+
+bump-session-lookup : InteractionLookups → InteractionLookups
+bump-session-lookup (interaction-lookups s a p f) =
+  interaction-lookups (suc s) a p f
+
+bump-account-lookup : InteractionLookups → InteractionLookups
+bump-account-lookup (interaction-lookups s a p f) =
+  interaction-lookups s (suc a) p f
+
+bump-post-lookup : InteractionLookups → InteractionLookups
+bump-post-lookup (interaction-lookups s a p f) =
+  interaction-lookups s a (suc p) f
+
+bump-follow-lookup : InteractionLookups → InteractionLookups
+bump-follow-lookup (interaction-lookups s a p f) =
+  interaction-lookups s a p (suc f)
+
+session-lookup-count :
+  (w : World) (sid : SessionId) (counts : InteractionLookups) →
+  InteractionLookups
+session-lookup-count w sid counts with World.session-at w sid
+... | unused   = bump-session-lookup counts
+... | revoked  = bump-session-lookup counts
+... | active _ = bump-account-lookup (bump-session-lookup counts)
+
+post-lookup-count :
+  (w : World) (pid : PostId) (counts : InteractionLookups) →
+  InteractionLookups
+post-lookup-count w pid counts with World.post-at w pid
+... | nothing = bump-post-lookup counts
+... | just p with Post.status p
+...   | deleted = bump-post-lookup counts
+...   | live with Post.visibility p
+...     | everyone       = bump-post-lookup counts
+...     | followers-only = bump-follow-lookup (bump-post-lookup counts)
+
+session-then-post-lookup :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (m : Maybe (CanHaveResult w sid)) (counts : InteractionLookups) →
+  InteractionLookups
+session-then-post-lookup w sid pid nothing counts =
+  session-lookup-count w sid counts
+session-then-post-lookup w sid pid (just _) counts =
+  post-lookup-count w pid (session-lookup-count w sid counts)
+
+like-lookup-count :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  InteractionLookups
+like-lookup-count w sid pid counts =
+  session-then-post-lookup w sid pid (can-have-valid-session-mirror w sid) counts
+
+unlike-lookup-count :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  InteractionLookups
+unlike-lookup-count w sid pid counts =
+  session-then-post-lookup w sid pid (can-have-valid-session-mirror w sid) counts
+
+follow-lookup-count :
+  (w : World) (sid : SessionId) (followee : String) (counts : InteractionLookups) →
+  InteractionLookups
+follow-lookup-count w sid followee counts = session-lookup-count w sid counts
+
+unfollow-lookup-count :
+  (w : World) (sid : SessionId) (followee : String) (counts : InteractionLookups) →
+  InteractionLookups
+unfollow-lookup-count w sid followee counts = session-lookup-count w sid counts
+
+session-lookup-count-unused :
+  (w : World) (sid : SessionId) (counts : InteractionLookups) →
+  World.session-at w sid ≡ unused →
+  session-lookup-count w sid counts ≡ bump-session-lookup counts
+session-lookup-count-unused w sid counts eq
+  with World.session-at w sid | eq
+... | unused | refl = refl
+... | revoked | ()
+... | active _ | ()
+
+session-lookup-count-revoked :
+  (w : World) (sid : SessionId) (counts : InteractionLookups) →
+  World.session-at w sid ≡ revoked →
+  session-lookup-count w sid counts ≡ bump-session-lookup counts
+session-lookup-count-revoked w sid counts eq
+  with World.session-at w sid | eq
+... | revoked | refl = refl
+... | unused | ()
+... | active _ | ()
+
+session-lookup-count-active :
+  (w : World) (sid : SessionId) (user : String) (counts : InteractionLookups) →
+  World.session-at w sid ≡ active user →
+  session-lookup-count w sid counts
+    ≡ bump-account-lookup (bump-session-lookup counts)
+session-lookup-count-active w sid user counts eq
+  with World.session-at w sid | eq
+... | active _ | refl = refl
+... | unused | ()
+... | revoked | ()
+
+post-lookup-count-missing :
+  (w : World) (pid : PostId) (counts : InteractionLookups) →
+  World.post-at w pid ≡ nothing →
+  post-lookup-count w pid counts ≡ bump-post-lookup counts
+post-lookup-count-missing w pid counts eq
+  with World.post-at w pid | eq
+... | nothing | refl = refl
+... | just _ | ()
+
+post-lookup-count-deleted :
+  (w : World) (pid : PostId) (counts : InteractionLookups) (p : Post) →
+  World.post-at w pid ≡ just p →
+  Post.status p ≡ deleted →
+  post-lookup-count w pid counts ≡ bump-post-lookup counts
+post-lookup-count-deleted w pid counts
+    p@(post author text vis deleted likes replies parent) pst refl
+  rewrite pst = refl
+
+post-lookup-count-public :
+  (w : World) (pid : PostId) (counts : InteractionLookups) (p : Post) →
+  World.post-at w pid ≡ just p →
+  Post.visibility p ≡ everyone →
+  Post.status p ≡ live →
+  post-lookup-count w pid counts ≡ bump-post-lookup counts
+post-lookup-count-public w pid counts
+    p@(post author text everyone live likes replies parent) pst refl refl
+  rewrite pst = refl
+
+post-lookup-count-private :
+  (w : World) (pid : PostId) (counts : InteractionLookups) (p : Post) →
+  World.post-at w pid ≡ just p →
+  Post.visibility p ≡ followers-only →
+  Post.status p ≡ live →
+  post-lookup-count w pid counts
+    ≡ bump-follow-lookup (bump-post-lookup counts)
+post-lookup-count-private w pid counts
+    p@(post author text followers-only live likes replies parent) pst refl refl
+  rewrite pst = refl
+
+session-then-post-lookup-nothing :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  session-then-post-lookup w sid pid (can-have-valid-session-mirror w sid) counts
+    ≡ session-lookup-count w sid counts
+session-then-post-lookup-nothing w sid pid counts eqm
+  with can-have-valid-session-mirror w sid | eqm
+... | nothing | refl = refl
+... | just _ | ()
+
+session-then-post-lookup-just :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups)
+  (r : CanHaveResult w sid) →
+  can-have-valid-session-mirror w sid ≡ just r →
+  session-then-post-lookup w sid pid (can-have-valid-session-mirror w sid) counts
+    ≡ post-lookup-count w pid (session-lookup-count w sid counts)
+session-then-post-lookup-just w sid pid counts r eqm
+  with can-have-valid-session-mirror w sid | eqm
+... | just .r | refl = refl
+... | nothing | ()
+
+like-lookup-count-nothing :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  like-lookup-count w sid pid counts ≡ session-lookup-count w sid counts
+like-lookup-count-nothing w sid pid counts eqm =
+  session-then-post-lookup-nothing w sid pid counts eqm
+
+unlike-lookup-count-nothing :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  unlike-lookup-count w sid pid counts ≡ session-lookup-count w sid counts
+unlike-lookup-count-nothing w sid pid counts eqm =
+  session-then-post-lookup-nothing w sid pid counts eqm
+
+valid-session-lookup-counts :
+  (w : World) (sid : SessionId) (counts : InteractionLookups) →
+  {acc : Account} {user : String} (vs : ValidSession w sid acc user) →
+  session-lookup-count w sid counts
+    ≡ bump-account-lookup (bump-session-lookup counts)
+valid-session-lookup-counts w sid counts {acc} {user} vs =
+  session-lookup-count-active w sid user counts (ValidSession.session-unchanged vs)
+
+like-lookup-count-valid :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  {acc : Account} {user : String} (vs : ValidSession w sid acc user) →
+  like-lookup-count w sid pid counts
+    ≡ post-lookup-count w pid (bump-account-lookup (bump-session-lookup counts))
+like-lookup-count-valid w sid pid counts {acc} {user} vs =
+  let r , eqm = valid→mirror-just w sid acc user vs
+  in trans
+       (cong (λ m → session-then-post-lookup w sid pid m counts) eqm)
+       (cong (post-lookup-count w pid)
+         (valid-session-lookup-counts w sid counts vs))
+
+unlike-lookup-count-valid :
+  (w : World) (sid : SessionId) (pid : PostId) (counts : InteractionLookups) →
+  {acc : Account} {user : String} (vs : ValidSession w sid acc user) →
+  unlike-lookup-count w sid pid counts
+    ≡ post-lookup-count w pid (bump-account-lookup (bump-session-lookup counts))
+unlike-lookup-count-valid w sid pid counts {acc} {user} vs =
+  let r , eqm = valid→mirror-just w sid acc user vs
+  in trans
+       (cong (λ m → session-then-post-lookup w sid pid m counts) eqm)
+       (cong (post-lookup-count w pid)
+         (valid-session-lookup-counts w sid counts vs))
+
+-- Aligns with interaction_validation_uses_only_required_lookups. Every
+-- interaction validator consults only the world projections required by the
+-- spec checks: an inactive session stops after the session lookup, an active
+-- session without an account stops after the session and account lookups,
+-- invalid sessions never read posts or follows, follow/unfollow never read
+-- posts/follows or look up the followee, and like/unlike read follows only for
+-- a live followers-only post.
+interaction-validation-uses-only-required-lookups :
+  (w : World) (sid : SessionId) (pid : PostId) (followee : String) →
+  (World.session-at w sid ≡ unused →
+    like-lookup-count w sid pid no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0
+    ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0
+    ×ₛ follow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0
+    ×ₛ unfollow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0)
+  ×ₛ
+  (World.session-at w sid ≡ revoked →
+    like-lookup-count w sid pid no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0
+    ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0
+    ×ₛ follow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0
+    ×ₛ unfollow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 0 0 0)
+  ×ₛ
+  (∀ {user} →
+    World.session-at w sid ≡ active user →
+    World.account-at w user ≡ nothing →
+    like-lookup-count w sid pid no-interaction-lookups
+      ≡ interaction-lookups 1 1 0 0
+    ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+      ≡ interaction-lookups 1 1 0 0
+    ×ₛ follow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 1 0 0
+    ×ₛ unfollow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 1 0 0)
+  ×ₛ
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    follow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 1 0 0
+    ×ₛ unfollow-lookup-count w sid followee no-interaction-lookups
+      ≡ interaction-lookups 1 1 0 0
+    ×ₛ like-lookup-count w sid pid no-interaction-lookups
+      ≡ post-lookup-count w pid (interaction-lookups 1 1 0 0)
+    ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+      ≡ post-lookup-count w pid (interaction-lookups 1 1 0 0)
+    ×ₛ
+    (World.post-at w pid ≡ nothing →
+      like-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 0
+      ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 0)
+    ×ₛ
+    (∀ {p} →
+      World.post-at w pid ≡ just p →
+      Post.status p ≡ deleted →
+      like-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 0
+      ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 0)
+    ×ₛ
+    (∀ {p} →
+      World.post-at w pid ≡ just p →
+      Post.visibility p ≡ everyone →
+      Post.status p ≡ live →
+      like-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 0
+      ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 0)
+    ×ₛ
+    (∀ {p} →
+      World.post-at w pid ≡ just p →
+      Post.visibility p ≡ followers-only →
+      Post.status p ≡ live →
+      like-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 1
+      ×ₛ unlike-lookup-count w sid pid no-interaction-lookups
+        ≡ interaction-lookups 1 1 1 1))
+interaction-validation-uses-only-required-lookups w sid pid followee =
+  (λ eq →
+    let eqm = can-have-valid-session-mirror-unused w sid eq
+        like-eq = trans (like-lookup-count-nothing w sid pid no-interaction-lookups eqm)
+          (session-lookup-count-unused w sid no-interaction-lookups eq)
+        unlike-eq = trans (unlike-lookup-count-nothing w sid pid no-interaction-lookups eqm)
+          (session-lookup-count-unused w sid no-interaction-lookups eq)
+        follow-eq = session-lookup-count-unused w sid no-interaction-lookups eq
+    in like-eq , unlike-eq , follow-eq , follow-eq)
+  , (λ eq →
+    let eqm = can-have-valid-session-mirror-revoked w sid eq
+        like-eq = trans (like-lookup-count-nothing w sid pid no-interaction-lookups eqm)
+          (session-lookup-count-revoked w sid no-interaction-lookups eq)
+        unlike-eq = trans (unlike-lookup-count-nothing w sid pid no-interaction-lookups eqm)
+          (session-lookup-count-revoked w sid no-interaction-lookups eq)
+        follow-eq = session-lookup-count-revoked w sid no-interaction-lookups eq
+    in like-eq , unlike-eq , follow-eq , follow-eq)
+  , (λ {user} eq q →
+    let eqm = can-have-valid-session-mirror-active-nothing w sid user eq q
+        sess = session-lookup-count-active w sid user no-interaction-lookups eq
+        like-eq = trans (like-lookup-count-nothing w sid pid no-interaction-lookups eqm)
+          sess
+        unlike-eq = trans (unlike-lookup-count-nothing w sid pid no-interaction-lookups eqm)
+          sess
+    in like-eq , unlike-eq , sess , sess)
+  , (λ {acc} {user} vs →
+    let sess = valid-session-lookup-counts w sid no-interaction-lookups vs
+        like-eq = like-lookup-count-valid w sid pid no-interaction-lookups vs
+        unlike-eq = unlike-lookup-count-valid w sid pid no-interaction-lookups vs
+        missing-eq = λ pst →
+          let like-missing =
+                trans like-eq
+                  (post-lookup-count-missing w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    pst)
+              unlike-missing =
+                trans unlike-eq
+                  (post-lookup-count-missing w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    pst)
+          in like-missing , unlike-missing
+        deleted-eq = λ {p} pst st →
+          let like-deleted =
+                trans like-eq
+                  (post-lookup-count-deleted w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    p pst st)
+              unlike-deleted =
+                trans unlike-eq
+                  (post-lookup-count-deleted w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    p pst st)
+          in like-deleted , unlike-deleted
+        public-eq = λ {p} pst vis sts →
+          let like-public =
+                trans like-eq
+                  (post-lookup-count-public w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    p pst vis sts)
+              unlike-public =
+                trans unlike-eq
+                  (post-lookup-count-public w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    p pst vis sts)
+          in like-public , unlike-public
+        private-eq = λ {p} pst vis sts →
+          let like-private =
+                trans like-eq
+                  (post-lookup-count-private w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    p pst vis sts)
+              unlike-private =
+                trans unlike-eq
+                  (post-lookup-count-private w pid
+                    (bump-account-lookup (bump-session-lookup no-interaction-lookups))
+                    p pst vis sts)
+          in like-private , unlike-private
+    in sess , sess , like-eq , unlike-eq ,
+       missing-eq , deleted-eq , public-eq , private-eq)
+
 data DenialReason : Set where
   parent-unreadable : DenialReason
   post-missing      : DenialReason

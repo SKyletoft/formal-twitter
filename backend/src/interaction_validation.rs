@@ -249,6 +249,8 @@ pub fn validate_unfollow<W: SessionLookup>(
 
 #[cfg(test)]
 mod tests {
+	use std::cell::{Cell, RefCell};
+
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
@@ -257,10 +259,31 @@ mod tests {
 		UnfollowUser, UnlikeTweet, validate_follow, validate_like, validate_unfollow,
 		validate_unlike,
 	};
-	use crate::request_validation::{DenialReason, SemanticError};
+	use crate::request_validation::{
+		API_METHOD, DenialReason, ErrorResponse, FOLLOW_USER_ROUTE, LIKE_TWEET_ROUTE,
+		MalformedRequest, Request, SemanticError, UNFOLLOW_USER_ROUTE, UNLIKE_TWEET_ROUTE,
+		ValidationError, run_validation,
+	};
 	use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 	use crate::tweet_summary::TweetId;
 	use crate::visibility::{PostStatus, PostView, TimelineReadWorld, Visibility};
+
+	const JSON_CONTENT_TYPE: &str = "application/json";
+	const MALFORMED_RESPONSE: ErrorResponse = ErrorResponse {
+		status: 400,
+		content_type: JSON_CONTENT_TYPE,
+		body: "{\"error\": \"malformed_request\"}",
+	};
+	const SESSION_EXPIRED_RESPONSE: ErrorResponse = ErrorResponse {
+		status: 401,
+		content_type: JSON_CONTENT_TYPE,
+		body: "{\"error\": \"session_expired\"}",
+	};
+	const ACCESS_DENIED_RESPONSE: ErrorResponse = ErrorResponse {
+		status: 403,
+		content_type: JSON_CONTENT_TYPE,
+		body: "{\"error\": \"access_denied\"}",
+	};
 
 	#[derive(Debug, Clone)]
 	struct TestPost {
@@ -738,6 +761,619 @@ mod tests {
 			assert!(!matches!(follow, Err(SemanticError::Denied(_))));
 			assert!(!matches!(unfollow, Err(SemanticError::Denied(_))));
 		}
+	}
+
+	#[test]
+	fn like_and_unlike_accept_public_post_without_following_author() {
+		let mut public_unfollowed =
+			test_world(vec![post(9, "bob", Visibility::Everyone, PostStatus::Live)]);
+		public_unfollowed.follow_result = false;
+
+		assert_eq!(
+			validate_like(&public_unfollowed, &like_request(1, 9)),
+			Ok(AcceptedLike {
+				username: "alice".to_owned(),
+				tweet_id: TweetId::new(9),
+			})
+		);
+		assert_eq!(
+			validate_unlike(&public_unfollowed, &unlike_request(1, 9)),
+			Ok(AcceptedUnlike {
+				username: "alice".to_owned(),
+				tweet_id: TweetId::new(9),
+			})
+		);
+	}
+
+	#[test]
+	fn follow_and_unfollow_accept_self_unknown_already_followed_and_not_followed() {
+		let mut already_followed = test_world(Vec::new());
+		already_followed.follow_result = true;
+		let mut not_followed = test_world(Vec::new());
+		not_followed.follow_result = false;
+
+		for (world, followee) in [
+			(&already_followed, "alice"),
+			(&already_followed, "nobody"),
+			(&already_followed, "bob"),
+			(&not_followed, "bob"),
+		] {
+			assert_eq!(
+				validate_follow(world, &follow_request(1, followee)),
+				Ok(AcceptedFollow {
+					follower: "alice".to_owned(),
+					followee: followee.to_owned(),
+				})
+			);
+			assert_eq!(
+				validate_unfollow(world, &unfollow_request(1, followee)),
+				Ok(AcceptedUnfollow {
+					follower: "alice".to_owned(),
+					followee: followee.to_owned(),
+				})
+			);
+		}
+	}
+
+	fn interaction_cases() -> [(&'static str, &'static [u8]); 4] {
+		[
+			(LIKE_TWEET_ROUTE, b"1\n9\n"),
+			(UNLIKE_TWEET_ROUTE, b"1\n9\n"),
+			(FOLLOW_USER_ROUTE, b"1\nbob\n"),
+			(UNFOLLOW_USER_ROUTE, b"1\nbob\n"),
+		]
+	}
+
+	fn run_interaction<W: TimelineReadWorld>(
+		world: &W,
+		method: &str,
+		path: &str,
+		body: &[u8],
+	) -> Result<(), ValidationError> {
+		run_validation(
+			method,
+			path,
+			body,
+			world,
+			|world: &W, request: &Request| match request {
+				Request::Like(request) => validate_like(world, request).map(|_| ()),
+				Request::Unlike(request) => validate_unlike(world, request).map(|_| ()),
+				Request::Follow(request) => validate_follow(world, request).map(|_| ()),
+				Request::Unfollow(request) => validate_unfollow(world, request).map(|_| ()),
+				_ => panic!("interaction route must decode to an interaction request"),
+			},
+		)
+	}
+
+	// Mirrors ImplProofs.like-decision-matches-spec,
+	// unlike-decision-matches-spec, follow-decision-matches-spec,
+	// unfollow-decision-matches-spec, interaction-expired-dominates-denied, and
+	// spec-failure-wire-mapping.
+	#[test]
+	fn interaction_validation_pipeline_maps_success_and_all_error_classes() {
+		let readable = test_world(vec![post(9, "bob", Visibility::Everyone, PostStatus::Live)]);
+
+		for (path, body) in interaction_cases() {
+			assert_eq!(
+				run_interaction(&readable, API_METHOD, path, body),
+				Ok(()),
+				"{path} should accept a readable request"
+			);
+		}
+
+		let malformed_cases = [
+			(
+				API_METHOD,
+				LIKE_TWEET_ROUTE,
+				b"1\n".as_slice(),
+				MalformedRequest::WrongLineCount {
+					expected: 2,
+					actual: 1,
+				},
+			),
+			(
+				API_METHOD,
+				LIKE_TWEET_ROUTE,
+				b"1\n9\n10\n".as_slice(),
+				MalformedRequest::WrongLineCount {
+					expected: 2,
+					actual: 3,
+				},
+			),
+			(
+				API_METHOD,
+				LIKE_TWEET_ROUTE,
+				b"one\n9\n".as_slice(),
+				MalformedRequest::InvalidToken,
+			),
+			(
+				API_METHOD,
+				LIKE_TWEET_ROUTE,
+				b"1\nnine\n".as_slice(),
+				MalformedRequest::InvalidTweetId,
+			),
+			(
+				API_METHOD,
+				UNLIKE_TWEET_ROUTE,
+				b"1\n18446744073709551616\n".as_slice(),
+				MalformedRequest::InvalidTweetId,
+			),
+			(
+				API_METHOD,
+				FOLLOW_USER_ROUTE,
+				b"1\nline one\nline two\n".as_slice(),
+				MalformedRequest::WrongLineCount {
+					expected: 2,
+					actual: 3,
+				},
+			),
+			(
+				API_METHOD,
+				FOLLOW_USER_ROUTE,
+				b"1\nbob".as_slice(),
+				MalformedRequest::InvalidFraming,
+			),
+			(
+				API_METHOD,
+				FOLLOW_USER_ROUTE,
+				b"1\n\xFF\n".as_slice(),
+				MalformedRequest::InvalidUtf8,
+			),
+			(
+				"GET",
+				UNFOLLOW_USER_ROUTE,
+				b"1\nbob\n".as_slice(),
+				MalformedRequest::UnsupportedMethodOrRoute,
+			),
+			(
+				API_METHOD,
+				"/api/unknown",
+				b"1\nbob\n".as_slice(),
+				MalformedRequest::UnsupportedMethodOrRoute,
+			),
+			(
+				API_METHOD,
+				UNFOLLOW_USER_ROUTE,
+				b"1\n".as_slice(),
+				MalformedRequest::WrongLineCount {
+					expected: 2,
+					actual: 1,
+				},
+			),
+		];
+		for (method, path, body, cause) in malformed_cases {
+			let error = run_interaction(&readable, method, path, body).unwrap_err();
+			assert_eq!(error, ValidationError::Malformed(cause));
+			assert_eq!(error.response(), MALFORMED_RESPONSE);
+		}
+
+		let mut expired = test_world(vec![post(
+			9,
+			"bob",
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		)]);
+		expired.status = SessionStatus::Unused;
+		expired.follow_result = false;
+
+		for (path, body) in interaction_cases() {
+			let error = run_interaction(&expired, API_METHOD, path, body).unwrap_err();
+			assert_eq!(error, ValidationError::Semantic(SemanticError::Expired));
+			assert_eq!(error.response(), SESSION_EXPIRED_RESPONSE);
+		}
+
+		let malformed_error =
+			run_interaction(&expired, API_METHOD, LIKE_TWEET_ROUTE, b"bad\n9\n").unwrap_err();
+		assert_eq!(
+			malformed_error,
+			ValidationError::Malformed(MalformedRequest::InvalidToken)
+		);
+		assert_eq!(malformed_error.response(), MALFORMED_RESPONSE);
+
+		let mut unreadable = test_world(vec![post(
+			9,
+			"bob",
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		)]);
+		unreadable.follow_result = false;
+
+		for (path, body) in [
+			(LIKE_TWEET_ROUTE, b"1\n9\n".as_slice()),
+			(UNLIKE_TWEET_ROUTE, b"1\n9\n".as_slice()),
+		] {
+			let error = run_interaction(&unreadable, API_METHOD, path, body).unwrap_err();
+			assert_eq!(
+				error,
+				ValidationError::Semantic(SemanticError::Denied(DenialReason::TargetUnreadable))
+			);
+			assert_eq!(error.response(), ACCESS_DENIED_RESPONSE);
+		}
+
+		for (path, body) in [
+			(FOLLOW_USER_ROUTE, b"1\nbob\n".as_slice()),
+			(UNFOLLOW_USER_ROUTE, b"1\nbob\n".as_slice()),
+		] {
+			assert_eq!(run_interaction(&unreadable, API_METHOD, path, body), Ok(()));
+		}
+	}
+
+	struct RecordingWorld {
+		known_sid: SessionId,
+		status: SessionStatus,
+		account_user: String,
+		account: Option<u8>,
+		post: Option<TestPost>,
+		follow_result: bool,
+		session_reads: Cell<usize>,
+		account_reads: Cell<usize>,
+		post_reads: Cell<usize>,
+		follow_reads: Cell<usize>,
+		account_queries: RefCell<Vec<String>>,
+		follow_queries: RefCell<Vec<(String, String)>>,
+	}
+
+	impl RecordingWorld {
+		fn new(
+			known_sid: SessionId,
+			status: SessionStatus,
+			account_user: &str,
+			account: Option<u8>,
+			post: Option<TestPost>,
+			follow_result: bool,
+		) -> Self {
+			Self {
+				known_sid,
+				status,
+				account_user: account_user.to_owned(),
+				account,
+				post,
+				follow_result,
+				session_reads: Cell::new(0),
+				account_reads: Cell::new(0),
+				post_reads: Cell::new(0),
+				follow_reads: Cell::new(0),
+				account_queries: RefCell::new(Vec::new()),
+				follow_queries: RefCell::new(Vec::new()),
+			}
+		}
+
+		fn active(post: Option<TestPost>, follow_result: bool) -> Self {
+			Self::new(
+				SessionId::new(1),
+				SessionStatus::Active("alice".to_owned()),
+				"alice",
+				Some(7),
+				post,
+				follow_result,
+			)
+		}
+
+		fn lookups(&self) -> (usize, usize, usize, usize) {
+			(
+				self.session_reads.get(),
+				self.account_reads.get(),
+				self.post_reads.get(),
+				self.follow_reads.get(),
+			)
+		}
+
+		fn queried_accounts(&self) -> Vec<String> {
+			self.account_queries.borrow().clone()
+		}
+
+		fn queried_follows(&self) -> Vec<(String, String)> {
+			self.follow_queries.borrow().clone()
+		}
+
+		fn reset_lookups(&self) {
+			self.session_reads.set(0);
+			self.account_reads.set(0);
+			self.post_reads.set(0);
+			self.follow_reads.set(0);
+			self.account_queries.borrow_mut().clear();
+			self.follow_queries.borrow_mut().clear();
+		}
+	}
+
+	fn assert_session_only_lookups(
+		world: &RecordingWorld,
+		label: &str,
+		expected_lookups: (usize, usize, usize, usize),
+		expected_accounts: &[&str],
+	) {
+		assert_eq!(world.lookups(), expected_lookups, "{label}");
+		assert_eq!(
+			world.queried_accounts(),
+			expected_accounts
+				.iter()
+				.map(|account| (*account).to_owned())
+				.collect::<Vec<_>>(),
+			"{label}"
+		);
+		assert!(world.queried_follows().is_empty(), "{label}");
+		world.reset_lookups();
+	}
+
+	impl SessionLookup for RecordingWorld {
+		type Account = u8;
+
+		fn session_status(&self, sid: SessionId) -> SessionStatus {
+			self.session_reads.set(self.session_reads.get() + 1);
+			if sid == self.known_sid {
+				self.status.clone()
+			} else {
+				SessionStatus::Unused
+			}
+		}
+
+		fn account_at(&self, username: &str) -> Option<u8> {
+			self.account_reads.set(self.account_reads.get() + 1);
+			self.account_queries.borrow_mut().push(username.to_owned());
+			if username == self.account_user {
+				self.account
+			} else {
+				None
+			}
+		}
+	}
+
+	impl TimelineReadWorld for RecordingWorld {
+		fn post_at(&self, id: TweetId) -> Option<PostView<'_>> {
+			self.post_reads.set(self.post_reads.get() + 1);
+			self.post
+				.as_ref()
+				.filter(|post| post.id == id)
+				.map(|post| PostView {
+					author: &post.author,
+					visibility: post.visibility,
+					status: post.status,
+				})
+		}
+
+		fn follows(&self, follower: &str, followee: &str) -> bool {
+			self.follow_reads.set(self.follow_reads.get() + 1);
+			self.follow_queries
+				.borrow_mut()
+				.push((follower.to_owned(), followee.to_owned()));
+			self.follow_result
+		}
+	}
+
+	// Mirrors ImplProofs.interaction-validation-uses-only-required-lookups.
+	#[test]
+	fn interaction_validation_uses_only_required_lookups() {
+		let like = like_request(1, 9);
+		let unlike = unlike_request(1, 9);
+		let follow = follow_request(1, "nobody");
+		let unfollow = unfollow_request(1, "nobody");
+
+		let public_for_like = RecordingWorld::active(
+			Some(post(9, "bob", Visibility::Everyone, PostStatus::Live)),
+			false,
+		);
+		assert_eq!(
+			validate_like(&public_for_like, &like),
+			Ok(AcceptedLike {
+				username: "alice".to_owned(),
+				tweet_id: TweetId::new(9),
+			})
+		);
+		assert_eq!(public_for_like.lookups(), (1, 1, 1, 0));
+		assert_eq!(public_for_like.queried_accounts(), vec!["alice".to_owned()]);
+		assert!(public_for_like.queried_follows().is_empty());
+
+		let public_for_unlike = RecordingWorld::active(
+			Some(post(9, "bob", Visibility::Everyone, PostStatus::Live)),
+			false,
+		);
+		assert_eq!(
+			validate_unlike(&public_for_unlike, &unlike),
+			Ok(AcceptedUnlike {
+				username: "alice".to_owned(),
+				tweet_id: TweetId::new(9),
+			})
+		);
+		assert_eq!(public_for_unlike.lookups(), (1, 1, 1, 0));
+		assert_eq!(
+			public_for_unlike.queried_accounts(),
+			vec!["alice".to_owned()]
+		);
+		assert!(public_for_unlike.queried_follows().is_empty());
+
+		let private_followed = RecordingWorld::active(
+			Some(post(9, "bob", Visibility::FollowersOnly, PostStatus::Live)),
+			true,
+		);
+		assert!(validate_like(&private_followed, &like).is_ok());
+		assert_eq!(private_followed.lookups(), (1, 1, 1, 1));
+		assert_eq!(
+			private_followed.queried_follows(),
+			vec![("alice".to_owned(), "bob".to_owned())]
+		);
+		private_followed.reset_lookups();
+		assert!(validate_unlike(&private_followed, &unlike).is_ok());
+		assert_eq!(private_followed.lookups(), (1, 1, 1, 1));
+		assert_eq!(
+			private_followed.queried_follows(),
+			vec![("alice".to_owned(), "bob".to_owned())]
+		);
+
+		let private_unfollowed = RecordingWorld::active(
+			Some(post(9, "bob", Visibility::FollowersOnly, PostStatus::Live)),
+			false,
+		);
+		assert_eq!(
+			validate_unlike(&private_unfollowed, &unlike),
+			Err(SemanticError::Denied(DenialReason::TargetUnreadable))
+		);
+		assert_eq!(private_unfollowed.lookups(), (1, 1, 1, 1));
+		assert_eq!(
+			private_unfollowed.queried_follows(),
+			vec![("alice".to_owned(), "bob".to_owned())]
+		);
+		private_unfollowed.reset_lookups();
+		assert_eq!(
+			validate_like(&private_unfollowed, &like),
+			Err(SemanticError::Denied(DenialReason::TargetUnreadable))
+		);
+		assert_eq!(private_unfollowed.lookups(), (1, 1, 1, 1));
+		assert_eq!(
+			private_unfollowed.queried_follows(),
+			vec![("alice".to_owned(), "bob".to_owned())]
+		);
+
+		for visibility in [Visibility::Everyone, Visibility::FollowersOnly] {
+			let deleted =
+				RecordingWorld::active(Some(post(9, "bob", visibility, PostStatus::Deleted)), true);
+			assert_eq!(
+				validate_like(&deleted, &like),
+				Err(SemanticError::Denied(DenialReason::TargetUnreadable))
+			);
+			assert_eq!(deleted.lookups(), (1, 1, 1, 0));
+			assert!(deleted.queried_follows().is_empty());
+			deleted.reset_lookups();
+			assert_eq!(
+				validate_unlike(&deleted, &unlike),
+				Err(SemanticError::Denied(DenialReason::TargetUnreadable))
+			);
+			assert_eq!(deleted.lookups(), (1, 1, 1, 0));
+			assert!(deleted.queried_follows().is_empty());
+		}
+
+		let missing = RecordingWorld::active(None, true);
+		assert_eq!(
+			validate_like(&missing, &like),
+			Err(SemanticError::Denied(DenialReason::TargetUnreadable))
+		);
+		assert_eq!(missing.lookups(), (1, 1, 1, 0));
+		assert!(missing.queried_follows().is_empty());
+		missing.reset_lookups();
+		assert_eq!(
+			validate_unlike(&missing, &unlike),
+			Err(SemanticError::Denied(DenialReason::TargetUnreadable))
+		);
+		assert_eq!(missing.lookups(), (1, 1, 1, 0));
+		assert!(missing.queried_follows().is_empty());
+
+		for validator in ["follow", "unfollow"] {
+			let world = RecordingWorld::active(
+				Some(post(9, "bob", Visibility::FollowersOnly, PostStatus::Live)),
+				false,
+			);
+			if validator == "follow" {
+				assert_eq!(
+					validate_follow(&world, &follow),
+					Ok(AcceptedFollow {
+						follower: "alice".to_owned(),
+						followee: "nobody".to_owned(),
+					})
+				);
+			} else {
+				assert_eq!(
+					validate_unfollow(&world, &unfollow),
+					Ok(AcceptedUnfollow {
+						follower: "alice".to_owned(),
+						followee: "nobody".to_owned(),
+					})
+				);
+			}
+			assert_eq!(world.lookups(), (1, 1, 0, 0));
+			assert_eq!(world.queried_accounts(), vec!["alice".to_owned()]);
+			assert!(world.queried_follows().is_empty());
+		}
+
+		for status in [SessionStatus::Unused, SessionStatus::Revoked] {
+			let world = RecordingWorld::new(
+				SessionId::new(1),
+				status,
+				"alice",
+				Some(7),
+				Some(post(9, "bob", Visibility::Everyone, PostStatus::Live)),
+				true,
+			);
+			assert_eq!(validate_like(&world, &like), Err(SemanticError::Expired));
+			assert_session_only_lookups(&world, "like inactive", (1, 0, 0, 0), &[]);
+			assert_eq!(
+				validate_unlike(&world, &unlike),
+				Err(SemanticError::Expired)
+			);
+			assert_session_only_lookups(&world, "unlike inactive", (1, 0, 0, 0), &[]);
+			assert_eq!(
+				validate_follow(&world, &follow),
+				Err(SemanticError::Expired)
+			);
+			assert_session_only_lookups(&world, "follow inactive", (1, 0, 0, 0), &[]);
+			assert_eq!(
+				validate_unfollow(&world, &unfollow),
+				Err(SemanticError::Expired)
+			);
+			assert_session_only_lookups(&world, "unfollow inactive", (1, 0, 0, 0), &[]);
+		}
+
+		let active_without_account = RecordingWorld::new(
+			SessionId::new(1),
+			SessionStatus::Active("alice".to_owned()),
+			"alice",
+			None,
+			Some(post(9, "bob", Visibility::Everyone, PostStatus::Live)),
+			true,
+		);
+		assert_eq!(
+			validate_like(&active_without_account, &like),
+			Err(SemanticError::Expired)
+		);
+		assert_session_only_lookups(
+			&active_without_account,
+			"like missing account",
+			(1, 1, 0, 0),
+			&["alice"],
+		);
+		assert_eq!(
+			validate_unlike(&active_without_account, &unlike),
+			Err(SemanticError::Expired)
+		);
+		assert_session_only_lookups(
+			&active_without_account,
+			"unlike missing account",
+			(1, 1, 0, 0),
+			&["alice"],
+		);
+		assert_eq!(
+			validate_follow(&active_without_account, &follow),
+			Err(SemanticError::Expired)
+		);
+		assert_session_only_lookups(
+			&active_without_account,
+			"follow missing account",
+			(1, 1, 0, 0),
+			&["alice"],
+		);
+		assert_eq!(
+			validate_unfollow(&active_without_account, &unfollow),
+			Err(SemanticError::Expired)
+		);
+		assert_session_only_lookups(
+			&active_without_account,
+			"unfollow missing account",
+			(1, 1, 0, 0),
+			&["alice"],
+		);
+
+		let unknown_sid = RecordingWorld::new(
+			SessionId::new(2),
+			SessionStatus::Active("alice".to_owned()),
+			"alice",
+			Some(7),
+			Some(post(9, "bob", Visibility::Everyone, PostStatus::Live)),
+			true,
+		);
+		assert_eq!(
+			validate_like(&unknown_sid, &like),
+			Err(SemanticError::Expired)
+		);
+		assert_eq!(unknown_sid.lookups(), (1, 0, 0, 0));
+		assert!(unknown_sid.queried_accounts().is_empty());
 	}
 
 	// Mirrors ImplProofs.like-decision-matches-spec.
