@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Signup/login/logout with session tokens and password hashing, plus tests
 - [ ] Tweets: create/delete/list timeline, plus tests
 - [ ] Replies: link tweets to parents, list replies, plus tests
 - [ ] Likes: follow/like/unlike models and queries, plus tests
@@ -15,5 +14,6 @@
 - [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
 - [ ] flake.nix with devShell and `nix run` entrypoint
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
+- [ ] Signup/login/logout with session tokens and password hashing, plus tests
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
