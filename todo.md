@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Identify the post-tweet request variant (`Request::Post`) declaration in `backend/src/request_validation.rs`
 - [ ] Locate the `POST_TWEET_ROUTE` constant and its declared value
 - [ ] Find where `POST_TWEET_ROUTE` is matched in `decode_request`
 - [ ] Trace the post-tweet decode path in `decode_request` (line parsing, token and body fields)
@@ -378,3 +377,4 @@
 - [x] Add matching Agda proofs for token parsing properties
 - [x] Identify all Rust test modules in `backend/src` and `backend/tests` that touch request decoding
 - [x] Search unit tests under backend/src for POST /api/post-tweet request decode coverage
+- [x] Enumerate all valid `Action` request shapes and fields from `spec/Interface.agda` and `spec/Twitter.agda`, grouped by endpoint
