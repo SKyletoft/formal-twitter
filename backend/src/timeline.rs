@@ -1,6 +1,11 @@
-use crate::session::{SessionId, SessionLookup, SessionStatus};
+use std::collections::HashSet;
+
+use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 use crate::tweet_summary::TweetId;
-use crate::visibility::{PostStatus, PostView, TimelineReadWorld, Visibility};
+use crate::visibility::{
+	PostStatus, PostView, TimelineReadWorld, Visibility, filter_followed_authors, filter_public,
+	filter_readable, take_first,
+};
 
 /// Authorization-relevant post fields loaded in a batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,107 +62,215 @@ pub type TimelineResult<T> = Result<T, TimelineError>;
 impl SessionLookup for TimelineSnapshot {
 	type Account = ();
 
-	fn session_status(&self, _sid: SessionId) -> SessionStatus {
-		unimplemented!("TimelineSnapshot::session_status")
+	fn session_status(&self, sid: SessionId) -> SessionStatus {
+		if self.session_id == Some(sid) {
+			self.session_status.clone()
+		} else {
+			SessionStatus::Unused
+		}
 	}
 
-	fn account_at(&self, _username: &str) -> Option<Self::Account> {
-		unimplemented!("TimelineSnapshot::account_at")
+	fn account_at(&self, username: &str) -> Option<Self::Account> {
+		if self.account_exists
+			&& matches!(&self.session_status, SessionStatus::Active(user) if user == username)
+		{
+			Some(())
+		} else {
+			None
+		}
 	}
 }
 
 impl TimelineReadWorld for TimelineSnapshot {
-	fn post_at(&self, _id: TweetId) -> Option<PostView<'_>> {
-		unimplemented!("TimelineSnapshot::post_at")
+	fn post_at(&self, id: TweetId) -> Option<PostView<'_>> {
+		self.posts
+			.iter()
+			.find(|post| post.id == id)
+			.map(|post| PostView {
+				author: &post.author,
+				visibility: post.visibility,
+				status: post.status,
+			})
 	}
 
-	fn follows(&self, _follower: &str, _followee: &str) -> bool {
-		unimplemented!("TimelineSnapshot::follows")
+	fn follows(&self, follower: &str, followee: &str) -> bool {
+		self.follows
+			.iter()
+			.any(|(from, to)| from == follower && to == followee)
 	}
 }
 
+fn unique_ids(ids: &[TweetId]) -> Vec<TweetId> {
+	let mut seen = HashSet::new();
+	let mut unique = Vec::with_capacity(ids.len());
+	for &id in ids {
+		if seen.insert(id.value()) {
+			unique.push(id);
+		}
+	}
+	unique
+}
+
+fn unique_authors(posts: &[PostRecord]) -> Vec<String> {
+	let mut seen = HashSet::new();
+	let mut authors = Vec::new();
+	for post in posts {
+		if seen.insert(post.author.as_str()) {
+			authors.push(post.author.clone());
+		}
+	}
+	authors
+}
+
 /// Loads a public timeline snapshot without touching session or follow data.
-pub fn load_public_snapshot<S: TimelineSource>(_source: &S) -> TimelineSnapshot {
-	unimplemented!("load_public_snapshot")
+pub fn load_public_snapshot<S: TimelineSource>(source: &S) -> TimelineSnapshot {
+	let newest_first = source.load_newest_first();
+	let candidate_ids = unique_ids(&newest_first);
+	let posts = source.load_post_records(&candidate_ids);
+
+	TimelineSnapshot {
+		session_id: None,
+		session_status: SessionStatus::Unused,
+		account_exists: false,
+		newest_first,
+		posts,
+		follows: Vec::new(),
+	}
 }
 
 /// Loads and validates an authenticated snapshot, rejecting immediately when
 /// the session is invalid.
 pub fn load_authenticated_snapshot<S: TimelineSource>(
-	_source: &S,
-	_sid: SessionId,
+	source: &S,
+	sid: SessionId,
 ) -> TimelineResult<TimelineSnapshot> {
-	unimplemented!("load_authenticated_snapshot")
+	let status = source.load_session_status(sid);
+	let account_exists = match &status {
+		SessionStatus::Active(username) => source.load_account_exists(username),
+		SessionStatus::Unused | SessionStatus::Revoked => false,
+	};
+
+	let probe = TimelineSnapshot {
+		session_id: Some(sid),
+		session_status: status.clone(),
+		account_exists,
+		newest_first: Vec::new(),
+		posts: Vec::new(),
+		follows: Vec::new(),
+	};
+	let valid = can_have_valid_session(&probe, sid).ok_or(TimelineError::Expired)?;
+
+	let newest_first = source.load_newest_first();
+	let candidate_ids = unique_ids(&newest_first);
+	let posts = source.load_post_records(&candidate_ids);
+	let authors = unique_authors(&posts);
+	let follows = if authors.is_empty() {
+		Vec::new()
+	} else {
+		source
+			.load_followed_authors(&valid.username, &authors)
+			.into_iter()
+			.map(|author| (valid.username.clone(), author))
+			.collect()
+	};
+
+	Ok(TimelineSnapshot {
+		session_id: Some(sid),
+		session_status: status,
+		account_exists,
+		newest_first,
+		posts,
+		follows,
+	})
 }
 
 /// Selects public IDs from `snapshot` as `filter_public` followed by
 /// `take_first`.
-pub fn select_public(_snapshot: &TimelineSnapshot, _limit: usize) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("select_public")
+pub fn select_public(snapshot: &TimelineSnapshot, limit: usize) -> TimelineResult<Vec<TweetId>> {
+	let public = filter_public(snapshot, &snapshot.newest_first);
+	Ok(take_first(&public, limit))
 }
 
 /// Validates `sid`, then selects readable IDs from `snapshot` as
 /// `filter_readable` followed by `take_first`.
 pub fn select_authenticated_global(
-	_snapshot: &TimelineSnapshot,
-	_sid: SessionId,
-	_limit: usize,
+	snapshot: &TimelineSnapshot,
+	sid: SessionId,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("select_authenticated_global")
+	if can_have_valid_session(snapshot, sid).is_none() {
+		return Err(TimelineError::Expired);
+	}
+	let readable = filter_readable(snapshot, sid, &snapshot.newest_first);
+	Ok(take_first(&readable, limit))
 }
 
 /// Validates `sid`, then selects personal IDs as `filter_readable` followed by
 /// `filter_followed_authors` for the validated username, then `take_first`.
 pub fn select_personal(
-	_snapshot: &TimelineSnapshot,
-	_sid: SessionId,
-	_limit: usize,
+	snapshot: &TimelineSnapshot,
+	sid: SessionId,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("select_personal")
+	let Some(valid) = can_have_valid_session(snapshot, sid) else {
+		return Err(TimelineError::Expired);
+	};
+	let readable = filter_readable(snapshot, sid, &snapshot.newest_first);
+	let followed = filter_followed_authors(snapshot, &valid.username, &readable);
+	Ok(take_first(&followed, limit))
 }
 
 /// Maps `None` to public selection and `Some(sid)` to authenticated selection.
 pub fn select_global(
-	_snapshot: &TimelineSnapshot,
-	_sid: Option<SessionId>,
-	_limit: usize,
+	snapshot: &TimelineSnapshot,
+	sid: Option<SessionId>,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("select_global")
+	match sid {
+		None => select_public(snapshot, limit),
+		Some(sid) => select_authenticated_global(snapshot, sid, limit),
+	}
 }
 
 /// Reads and selects a public timeline.
 pub fn read_public_timeline<S: TimelineSource>(
-	_source: &S,
-	_limit: usize,
+	source: &S,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("read_public_timeline")
+	let snapshot = load_public_snapshot(source);
+	select_public(&snapshot, limit)
 }
 
 /// Reads and selects an authenticated global timeline.
 pub fn read_authenticated_global_timeline<S: TimelineSource>(
-	_source: &S,
-	_sid: SessionId,
-	_limit: usize,
+	source: &S,
+	sid: SessionId,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("read_authenticated_global_timeline")
+	let snapshot = load_authenticated_snapshot(source, sid)?;
+	select_authenticated_global(&snapshot, sid, limit)
 }
 
 /// Reads and selects a personal timeline.
 pub fn read_personal_timeline<S: TimelineSource>(
-	_source: &S,
-	_sid: SessionId,
-	_limit: usize,
+	source: &S,
+	sid: SessionId,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("read_personal_timeline")
+	let snapshot = load_authenticated_snapshot(source, sid)?;
+	select_personal(&snapshot, sid, limit)
 }
 
 /// Reads and selects a global timeline with an optional session.
 pub fn read_global_timeline<S: TimelineSource>(
-	_source: &S,
-	_sid: Option<SessionId>,
-	_limit: usize,
+	source: &S,
+	sid: Option<SessionId>,
+	limit: usize,
 ) -> TimelineResult<Vec<TweetId>> {
-	unimplemented!("read_global_timeline")
+	match sid {
+		None => read_public_timeline(source, limit),
+		Some(sid) => read_authenticated_global_timeline(source, sid, limit),
+	}
 }
 
 #[cfg(test)]

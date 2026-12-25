@@ -28,9 +28,8 @@ unchanged:
   `Ok(Vec::new())`. Validation happens before candidate/post/follow reads,
   including when `limit == 0` or the timeline is empty. Public reads skip
   session and follow loads. Self-follow is not implicit.
-- Production behavior is intentionally left `unimplemented!()` in this
-  staging increment; tests below are expected to fail until the
-  implementation stage.
+- Production behavior was staged as `unimplemented!()` and is now implemented
+  in `backend/src/timeline.rs` (see implementation note below).
 
 Delegated tasks (no subagent tool is exposed in this session, so these
 assignments were performed directly):
@@ -54,6 +53,33 @@ Staged verification in the Nix devShell:
   no new postulates).
 - `cargo test --no-run`: compiles; timeline tests fail at runtime with
   `not implemented` as intended for the implementation stage.
+
+Implementation accepted decisions (this increment):
+
+- `TimelineSnapshot` implements `SessionLookup`/`TimelineReadWorld` purely
+  from snapshot data: unknown/mismatched session IDs map to `Unused`,
+  `account_at` reports the active owner only when `account_exists` is true,
+  and post/follow predicates read only the loaded records/edges.
+- `load_public_snapshot` loads newest-first IDs and one batched post-record
+  query only; it never calls session, account, or follow loaders.
+- `load_authenticated_snapshot` loads the session status once, loads account
+  existence only for an `Active` owner, validates with
+  `can_have_valid_session` before any candidate read, then loads one batched
+  post-record query and one batched follow query for the validated username
+  when there are post authors. Candidate IDs and author names are deduplicated
+  preserving first-seen order; snapshot `newest_first` preserves duplicates.
+- `select_public`, `select_authenticated_global`, `select_personal`, and
+  `select_global` delegate to the existing `filter_*`/`take_first` helpers,
+  validate authenticated selections explicitly before filtering, and use the
+  `ValidSession` username for personal follow filtering. `read_*` entry points
+  compose the loader and selectors; `None` optional sessions take the public
+  path and `Some(sid)` the authenticated path.
+- No changes to visibility/session helper semantics, serialization,
+  hydration, persistence, or HTTP layers. Follows remain non-implicit.
+- Verified in the Nix devShell: `cargo fmt -- --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test` (52 passed), and
+  `agda ImplProofs.agda` all pass. Changes remain uncommitted per task
+  instruction.
 
 Proof-check resolution (review feedback):
 
