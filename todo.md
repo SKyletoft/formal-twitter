@@ -1,6 +1,17 @@
 # Tasks
 
-- [ ] Identify the tweet encoding/decoding round-trip laws in `spec/Twitter.agda` and `spec/Interface.agda` (request `to-request` vs `decode_request`, tweet/response rendering vs JSON parsing)
+- [ ] Inventory existing post-tweet request round-trip tests and properties in `backend/src/request_validation.rs`
+- [ ] Inventory existing post-tweet response payload round-trip tests and properties in `backend/src/tweet_summary.rs` and handlers
+- [ ] Extract spec round-trip laws for `post-tweet` request encoding/decoding from `spec/Interface.agda`
+- [ ] Extract spec round-trip laws for `created-post`/`tweet-id` response JSON from `spec/Twitter.agda`
+- [ ] List covered post-tweet request payload cases (token, text, body framing, canonical form)
+- [ ] Identify missing valid post-tweet request round-trip cases for token boundaries (0, `u64::MAX`, leading zeros)
+- [ ] Identify missing valid post-tweet request round-trip cases for text payloads (empty, whitespace, unicode, control characters, quotes/backslashes)
+- [ ] Identify missing body-framing cases for post-tweet requests (LF, CRLF, missing final newline)
+- [ ] Identify missing canonical encode/decode equivalence and decode-encode-decode cases for post-tweet requests
+- [ ] Identify missing malformed post-tweet payload cases that must not round-trip (overflow token, extra/missing lines, multiline text)
+- [ ] Identify missing post-tweet response payload round-trip cases (`tweet_id` decimal string, boundary IDs, JSON escaping)
+- [ ] Produce a deduplicated list of missing cases with exact spec/test/proof references and no overlaps
 - [ ] Inventory existing round-trip tests and properties for tweet requests and tweet responses in `backend/src/`
 - [ ] Add unit tests that `decode_request(encode_request(tweet_request))` equals the original tweet request
 - [ ] Add unit tests that `encode_request(decode_request(valid_tweet_wire))` yields the canonical wire form
