@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add decoder unit/property tests for method/path matching
 - [ ] Add aligned Agda proofs in backend/ImplProofs.agda for each new decoder property
 - [ ] Add numeric field parsing tests (tokens, tweet IDs, limits, leading zeros, overflow, bounds) with aligned Agda proofs
 - [ ] Add endpoint request-shape and encode/decode round-trip tests with aligned Agda proofs
@@ -63,6 +62,7 @@
 - [ ] Validate timeline selection parameters
 - [ ] Validate tweet ID parsing
 - [ ] Add decoder unit/property tests for UTF-8 handling and LF/CRLF framing
+- [ ] Add decoder unit/property tests for method/path matching
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
