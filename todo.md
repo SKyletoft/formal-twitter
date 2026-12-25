@@ -1,5 +1,11 @@
 # Tasks
 
+- [ ] Locate all existing unit tests covering POST /api/post-tweet decoding
+- [ ] List the valid request-body variants exercised by those tests
+- [ ] Identify which spec-defined request fields and edge cases are not covered
+- [ ] Check round-trip tests for tweet encoding/decoding equivalence
+- [ ] Identify missing round-trip cases for post-tweet payloads
+- [ ] Produce a concise list of exact coverage gaps with file and test locations
 - [ ] Locate existing unit, property, and integration tests that exercise POST /api/post-tweet decode, encode, or validation
 - [ ] Inventory covered valid method and route shapes (POST method, exact path) in those tests
 - [ ] Inventory covered valid body shapes (line count, CRLF/LF, token forms, text forms) in those tests
