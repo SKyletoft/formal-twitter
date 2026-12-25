@@ -5,13 +5,15 @@ open import Agda.Builtin.String                     using (String)
 
 open import Data.Empty                              using (⊥; ⊥-elim)
 open import Data.Nat.Base                           using (zero; suc; _≤_; z≤n; s≤s)
+open import Data.String                             using (String)
+                                                    renaming (_≟_ to _≟ₛ_)
 open import Level                                  using (Level)
 open import Data.List                               using (List; []; _∷_; length;
                                                           filter; filterᵇ; take)
 open import Data.Product                            using (Σ; _,_; proj₁; proj₂)
                                                     renaming (_×_ to _×ₛ_)
 open import Relation.Binary.Definitions             using (DecidableEquality)
-open import Relation.Binary.PropositionalEquality   using (_≡_; refl; sym; trans; subst; cong)
+open import Relation.Binary.PropositionalEquality   using (_≡_; _≢_; refl; sym; trans; subst; cong)
 open import Relation.Nullary.Decidable.Core         using (Dec; yes; no)
 open import Relation.Nullary.Negation.Core          using (¬_)
 
@@ -1322,8 +1324,246 @@ personal-result-bounded w sid (just (_ , user , _)) limit ids eq =
        (λ z → BoundedSubseq z xs limit)
        selected≡ids
        (take-filter-filter-subseq p q limit xs
-        , take-length≤n limit (filterᵇ q (filterᵇ p xs))
-        , length-take-filter-filter≤length p q limit xs)
+       , take-length≤n limit (filterᵇ q (filterᵇ p xs))
+       , length-take-filter-filter≤length p q limit xs)
+
+--------------------------------------------------------------------------------
+--                  POST / REPLY / DELETE VALIDATION                         --
+--------------------------------------------------------------------------------
+
+data Decision (A : Set) : Set where
+  accepted         : A → Decision A
+  expired-decision : Decision A
+  denied-decision  : Decision A
+
+post-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) → String →
+  Decision (String ×ₛ String)
+post-decision-from w sid nothing txt = expired-decision
+post-decision-from w sid (just (acc , user , vs)) txt = accepted (user , txt)
+
+post-decision : World → SessionId → String → Decision (String ×ₛ String)
+post-decision w sid txt =
+  post-decision-from w sid (can-have-valid-session-mirror w sid) txt
+
+reply-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) →
+  String → PostId → Bool → Decision (String ×ₛ String ×ₛ PostId)
+reply-decision-from w sid nothing txt ppid readable = expired-decision
+reply-decision-from w sid (just (acc , user , vs)) txt ppid true =
+  accepted (user , txt , ppid)
+reply-decision-from w sid (just (acc , user , vs)) txt ppid false =
+  denied-decision
+
+reply-decision : World → SessionId → String → PostId →
+  Decision (String ×ₛ String ×ₛ PostId)
+reply-decision w sid txt ppid =
+  reply-decision-from w sid (can-have-valid-session-mirror w sid)
+    txt ppid (can-read-post-mirror w sid ppid)
+
+delete-decision-from :
+  (w : World) (sid : SessionId) → Maybe (CanHaveResult w sid) →
+  PostId → Decision PostId
+delete-decision-from w sid nothing pid = expired-decision
+delete-decision-from w sid (just (acc , user , vs)) pid
+  with World.post-at w pid
+... | nothing = denied-decision
+... | just target with Post.author target ≟ₛ user
+...   | yes _ = accepted pid
+...   | no _ = denied-decision
+
+delete-decision : World → SessionId → PostId → Decision PostId
+delete-decision w sid pid =
+  delete-decision-from w sid (can-have-valid-session-mirror w sid) pid
+
+maybe-true-true→just :
+  {A : Set} (m : Maybe A) → maybe-true m ≡ true →
+  Σ A (λ a → m ≡ just a)
+maybe-true-true→just nothing ()
+maybe-true-true→just (just a) _ = a , refl
+
+no-valid→mirror-nothing :
+  (w : World) (sid : SessionId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  can-have-valid-session-mirror w sid ≡ nothing
+no-valid→mirror-nothing w sid ¬valid
+  with can-have-valid-session-mirror w sid
+... | nothing = refl
+... | just (acc , user , vs) = ⊥-elim (¬valid (acc , user , vs))
+
+valid→mirror-just :
+  (w : World) (sid : SessionId) (acc : Account) (user : String)
+  (vs : ValidSession w sid acc user) →
+  Σ (CanHaveResult w sid) (λ r → can-have-valid-session-mirror w sid ≡ just r)
+valid→mirror-just w sid acc user vs =
+  maybe-true-true→just (can-have-valid-session-mirror w sid)
+    (mirror-succeeds-of-valid w sid acc user vs)
+
+any-valid→mirror-just :
+  (w : World) (sid : SessionId) →
+  Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user)) →
+  Σ (CanHaveResult w sid) (λ r → can-have-valid-session-mirror w sid ≡ just r)
+any-valid→mirror-just w sid (acc , user , vs) =
+  valid→mirror-just w sid acc user vs
+
+mirror-just-user≡ :
+  (w : World) (sid : SessionId) (acc : Account) (user : String)
+  (vs : ValidSession w sid acc user) (r : CanHaveResult w sid) →
+  can-have-valid-session-mirror w sid ≡ just r →
+  proj₁ (proj₂ r) ≡ user
+mirror-just-user≡ w sid acc user vs r eq =
+  active-injective
+    (trans (sym (proj₁ (successful-result-returns-active-username w sid r eq)))
+      (ValidSession.session-unchanged vs))
+
+not-can-read→mirror-false :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  ¬ CanReadPost w sid pid →
+  can-read-post-mirror w sid pid ≡ false
+not-can-read→mirror-false w sid pid ¬cr
+  with can-read-post-mirror w sid pid in b
+... | true = ⊥-elim (¬cr (can-read-post-mirror-true→CanReadPost w sid pid b))
+... | false = refl
+
+post-decision-nothing :
+  (w : World) (sid : SessionId) (txt : String) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  post-decision w sid txt ≡ expired-decision
+post-decision-nothing w sid txt eq =
+  cong (λ m → post-decision-from w sid m txt) eq
+
+post-decision-just :
+  (w : World) (sid : SessionId) (txt : String)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  post-decision w sid txt ≡ accepted (user , txt)
+post-decision-just w sid txt acc user vs eq =
+  cong (λ m → post-decision-from w sid m txt) eq
+
+reply-decision-nothing :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  reply-decision w sid txt ppid ≡ expired-decision
+reply-decision-nothing w sid txt ppid eq =
+  cong
+    (λ m → reply-decision-from w sid m txt ppid
+      (can-read-post-mirror w sid ppid))
+    eq
+
+reply-decision-just-readable :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  can-read-post-mirror w sid ppid ≡ true →
+  reply-decision w sid txt ppid ≡ accepted (user , txt , ppid)
+reply-decision-just-readable w sid txt ppid acc user vs eqm eqr =
+  trans
+    (cong
+      (λ m → reply-decision-from w sid m txt ppid
+        (can-read-post-mirror w sid ppid))
+      eqm)
+    (cong
+      (λ readable → reply-decision-from w sid (just (acc , user , vs))
+        txt ppid readable)
+      eqr)
+
+reply-decision-just-unreadable :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  can-read-post-mirror w sid ppid ≡ false →
+  reply-decision w sid txt ppid ≡ denied-decision
+reply-decision-just-unreadable w sid txt ppid acc user vs eqm eqr =
+  trans
+    (cong
+      (λ m → reply-decision-from w sid m txt ppid
+        (can-read-post-mirror w sid ppid))
+      eqm)
+    (cong
+      (λ readable → reply-decision-from w sid (just (acc , user , vs))
+        txt ppid readable)
+      eqr)
+
+delete-decision-nothing :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  can-have-valid-session-mirror w sid ≡ nothing →
+  delete-decision w sid pid ≡ expired-decision
+delete-decision-nothing w sid pid eq =
+  cong (λ m → delete-decision-from w sid m pid) eq
+
+delete-from-just-missing :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  World.post-at w pid ≡ nothing →
+  delete-decision-from w sid (just (acc , user , vs)) pid
+  ≡ denied-decision
+delete-from-just-missing w sid pid acc user vs pst
+  rewrite pst = refl
+
+delete-decision-just-missing :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  World.post-at w pid ≡ nothing →
+  delete-decision w sid pid ≡ denied-decision
+delete-decision-just-missing w sid pid acc user vs eqm pst =
+  trans
+    (cong (λ m → delete-decision-from w sid m pid) eqm)
+    (delete-from-just-missing w sid pid acc user vs pst)
+
+delete-from-just-author :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user)
+  (target : Post) →
+  World.post-at w pid ≡ just target →
+  Post.author target ≡ user →
+  delete-decision-from w sid (just (acc , user , vs)) pid
+  ≡ accepted pid
+delete-from-just-author w sid pid acc user vs target pst eqa
+  rewrite pst
+  with Post.author target ≟ₛ user
+... | yes _ = refl
+... | no ne = ⊥-elim (ne eqa)
+
+delete-decision-just-author :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user)
+  (target : Post) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  World.post-at w pid ≡ just target →
+  Post.author target ≡ user →
+  delete-decision w sid pid ≡ accepted pid
+delete-decision-just-author w sid pid acc user vs target eqm pst eqa =
+  trans
+    (cong (λ m → delete-decision-from w sid m pid) eqm)
+    (delete-from-just-author w sid pid acc user vs target pst eqa)
+
+delete-from-just-not-author :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user)
+  (target : Post) →
+  World.post-at w pid ≡ just target →
+  Post.author target ≢ user →
+  delete-decision-from w sid (just (acc , user , vs)) pid
+  ≡ denied-decision
+delete-from-just-not-author w sid pid acc user vs target pst nea
+  rewrite pst
+  with Post.author target ≟ₛ user
+... | yes eq = ⊥-elim (nea eq)
+... | no _ = refl
+
+delete-decision-just-not-author :
+  (w : World) (sid : SessionId) (pid : PostId)
+  (acc : Account) (user : String) (vs : ValidSession w sid acc user)
+  (target : Post) →
+  can-have-valid-session-mirror w sid ≡ just (acc , user , vs) →
+  World.post-at w pid ≡ just target →
+  Post.author target ≢ user →
+  delete-decision w sid pid ≡ denied-decision
+delete-decision-just-not-author w sid pid acc user vs target eqm pst nea =
+  trans
+    (cong (λ m → delete-decision-from w sid m pid) eqm)
+    (delete-from-just-not-author w sid pid acc user vs target pst nea)
 
 -- Aligns with prop_selection_ids_are_bounded_order_preserving_subsequence.
 selection-bounded-subsequence :
@@ -1345,3 +1585,354 @@ selection-bounded-subsequence w sid limit =
   , (λ ids eq →
       personal-result-bounded w sid
         (can-have-valid-session-mirror w sid) limit ids eq)
+
+no-valid→failed-access :
+  (w : World) (sid : SessionId) (cmd : Command) →
+  extract-sid cmd ≡ just sid →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w cmd w expired
+no-valid→failed-access w sid cmd eq ¬valid =
+  failed-access λ { {sid'} eq' (acc , user , vs) →
+    ¬valid (acc , user ,
+      subst (λ s → ValidSession w s acc user)
+        (just-injective (trans (sym eq') eq)) vs) }
+
+post-expired-step :
+  (w : World) (sid : SessionId) (txt : String) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (publish sid txt nothing) w expired
+post-expired-step w sid txt =
+  no-valid→failed-access w sid (publish sid txt nothing) refl
+
+reply-expired-step :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (publish sid txt (just ppid)) w expired
+reply-expired-step w sid txt ppid =
+  no-valid→failed-access w sid (publish sid txt (just ppid)) refl
+
+delete-expired-step :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  Step w (delete sid pid) w expired
+delete-expired-step w sid pid =
+  no-valid→failed-access w sid (delete sid pid) refl
+
+post-success-step-mirror :
+  (w : World) (sid : SessionId) (txt : String) (after : World)
+  (p : PostId) →
+  Step w (publish sid txt nothing) after (created-post p) →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ post-decision w sid txt
+        ≡ accepted (proj₁ (proj₂ r) , txt))
+post-success-step-mirror w sid txt after p (successful-post vs _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in r , eqm , post-decision-just w sid txt
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+
+post-expired-step-decision :
+  (w : World) (sid : SessionId) (txt : String) (after : World) →
+  Step w (publish sid txt nothing) after expired →
+  post-decision w sid txt ≡ expired-decision
+post-expired-step-decision w sid txt after (failed-access ¬valid) =
+  post-decision-nothing w sid txt
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+-- Aligns with prop_post_decision_matches_spec.
+post-decision-matches-spec :
+  (w : World) (sid : SessionId) (txt : String) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ proj₁ (proj₂ r) ≡ user
+      ×ₛ post-decision w sid txt ≡ accepted (user , txt)))
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    post-decision w sid txt ≡ expired-decision
+    ×ₛ Step w (publish sid txt nothing) w expired)
+  ×ₛ
+  (∀ {after p} →
+    Step w (publish sid txt nothing) after (created-post p) →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ post-decision w sid txt
+          ≡ accepted (proj₁ (proj₂ r) , txt)))
+  ×ₛ
+  (∀ {after} →
+    Step w (publish sid txt nothing) after expired →
+    post-decision w sid txt ≡ expired-decision)
+post-decision-matches-spec w sid txt =
+  (λ {acc} {user} vs →
+    let r , eqm = valid→mirror-just w sid acc user vs
+        user-eq = mirror-just-user≡ w sid acc user vs r eqm
+        dec-eq = post-decision-just w sid txt
+          (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+    in r , eqm , user-eq ,
+       trans dec-eq (cong (λ u → accepted (u , txt)) user-eq))
+  , (λ ¬valid →
+      let eqm = no-valid→mirror-nothing w sid ¬valid
+      in post-decision-nothing w sid txt eqm
+         , post-expired-step w sid txt ¬valid)
+  , (λ {after} {p} step →
+      post-success-step-mirror w sid txt after p step)
+  , (λ {after} step → post-expired-step-decision w sid txt after step)
+
+reply-success-step-mirror :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId)
+  (after : World) (p : PostId) →
+  Step w (publish sid txt (just ppid)) after (created-post p) →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ reply-decision w sid txt ppid
+        ≡ accepted (proj₁ (proj₂ r) , txt , ppid))
+reply-success-step-mirror w sid txt ppid after p
+    (successful-reply vs _ _ cr _ _ _ _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+      eqr = can-read-post-mirror-complete w sid ppid cr
+  in r , eqm , reply-decision-just-readable w sid txt ppid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm eqr
+
+reply-expired-step-decision :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId)
+  (after : World) →
+  Step w (publish sid txt (just ppid)) after expired →
+  reply-decision w sid txt ppid ≡ expired-decision
+reply-expired-step-decision w sid txt ppid after (failed-access ¬valid) =
+  reply-decision-nothing w sid txt ppid
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+reply-denied-step-decision :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId)
+  (after : World) →
+  Step w (publish sid txt (just ppid)) after denied →
+  reply-decision w sid txt ppid ≡ denied-decision
+reply-denied-step-decision w sid txt ppid after (failed-reply vs ¬cr) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in reply-decision-just-unreadable w sid txt ppid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+       (not-can-read→mirror-false w sid ppid ¬cr)
+
+-- Aligns with prop_reply_decision_matches_spec.
+reply-decision-matches-spec :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    CanReadPost w sid ppid →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ proj₁ (proj₂ r) ≡ user
+      ×ₛ reply-decision w sid txt ppid
+          ≡ accepted (user , txt , ppid)))
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    reply-decision w sid txt ppid ≡ expired-decision)
+  ×ₛ
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    ¬ CanReadPost w sid ppid →
+    reply-decision w sid txt ppid ≡ denied-decision
+    ×ₛ Step w (publish sid txt (just ppid)) w denied)
+  ×ₛ
+  (∀ {after p} →
+    Step w (publish sid txt (just ppid)) after (created-post p) →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ reply-decision w sid txt ppid
+          ≡ accepted (proj₁ (proj₂ r) , txt , ppid)))
+  ×ₛ
+  (∀ {after} →
+    Step w (publish sid txt (just ppid)) after expired →
+    reply-decision w sid txt ppid ≡ expired-decision)
+  ×ₛ
+  (∀ {after} →
+    Step w (publish sid txt (just ppid)) after denied →
+    reply-decision w sid txt ppid ≡ denied-decision)
+reply-decision-matches-spec w sid txt ppid =
+  (λ {acc} {user} vs cr →
+    let r , eqm = valid→mirror-just w sid acc user vs
+        user-eq = mirror-just-user≡ w sid acc user vs r eqm
+        eqr = can-read-post-mirror-complete w sid ppid cr
+        dec-eq = reply-decision-just-readable w sid txt ppid
+          (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm eqr
+    in r , eqm , user-eq ,
+       trans dec-eq (cong (λ u → accepted (u , txt , ppid)) user-eq))
+  , (λ ¬valid →
+      reply-decision-nothing w sid txt ppid
+        (no-valid→mirror-nothing w sid ¬valid))
+  , (λ {acc} {user} vs ¬cr →
+      let r , eqm = valid→mirror-just w sid acc user vs
+          dec-eq = reply-decision-just-unreadable w sid txt ppid
+            (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm
+            (not-can-read→mirror-false w sid ppid ¬cr)
+      in dec-eq , failed-reply vs ¬cr)
+  , (λ {after} {p} step →
+      reply-success-step-mirror w sid txt ppid after p step)
+  , (λ {after} step →
+      reply-expired-step-decision w sid txt ppid after step)
+  , (λ {after} step →
+      reply-denied-step-decision w sid txt ppid after step)
+
+delete-success-step-mirror :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (delete sid pid) after success →
+  Σ (CanHaveResult w sid) (λ r →
+    can-have-valid-session-mirror w sid ≡ just r
+    ×ₛ delete-decision w sid pid ≡ accepted pid)
+delete-success-step-mirror w sid pid after
+    (delete-post {post = target} vs pst _ au _ _ _ _ _ _) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+      user-eq = active-injective
+        (trans
+          (sym (proj₁ (successful-result-returns-active-username w sid r eqm)))
+          (ValidSession.session-unchanged vs))
+      eqa = trans au (sym user-eq)
+  in r , eqm , delete-decision-just-author w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r))
+       target eqm pst eqa
+
+delete-denied-step-decision :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (delete sid pid) after denied →
+  delete-decision w sid pid ≡ denied-decision
+delete-denied-step-decision w sid pid after
+    (failed-delete-non-existant-post vs pst) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+  in delete-decision-just-missing w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm pst
+delete-denied-step-decision w sid pid after
+    (failed-delete-not-author {post = target} vs pst ne) =
+  let r , eqm = any-valid→mirror-just w sid (_ , _ , vs)
+      user-eq = active-injective
+        (trans
+          (sym (proj₁ (successful-result-returns-active-username w sid r eqm)))
+          (ValidSession.session-unchanged vs))
+      ne' = λ eq → ne (trans eq user-eq)
+  in delete-decision-just-not-author w sid pid
+       (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r))
+       target eqm pst ne'
+
+delete-expired-step-decision :
+  (w : World) (sid : SessionId) (pid : PostId) (after : World) →
+  Step w (delete sid pid) after expired →
+  delete-decision w sid pid ≡ expired-decision
+delete-expired-step-decision w sid pid after (failed-access ¬valid) =
+  delete-decision-nothing w sid pid
+    (no-valid→mirror-nothing w sid (¬valid refl))
+
+-- Aligns with prop_delete_decision_matches_spec.
+delete-decision-matches-spec :
+  (w : World) (sid : SessionId) (pid : PostId) →
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) →
+    World.post-at w pid ≡ nothing →
+    delete-decision w sid pid ≡ denied-decision
+    ×ₛ Step w (delete sid pid) w denied)
+  ×ₛ
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) (target : Post) →
+    World.post-at w pid ≡ just target →
+    Post.author target ≢ user →
+    delete-decision w sid pid ≡ denied-decision
+    ×ₛ Step w (delete sid pid) w denied)
+  ×ₛ
+  (∀ {acc} {user} (vs : ValidSession w sid acc user) (target : Post) →
+    World.post-at w pid ≡ just target →
+    Post.author target ≡ user →
+    delete-decision w sid pid ≡ accepted pid)
+  ×ₛ
+  (¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+    delete-decision w sid pid ≡ expired-decision
+    ×ₛ Step w (delete sid pid) w expired)
+  ×ₛ
+  (∀ {after} →
+    Step w (delete sid pid) after success →
+    Σ (CanHaveResult w sid) (λ r →
+      can-have-valid-session-mirror w sid ≡ just r
+      ×ₛ delete-decision w sid pid ≡ accepted pid))
+  ×ₛ
+  (∀ {after} →
+    Step w (delete sid pid) after denied →
+    delete-decision w sid pid ≡ denied-decision)
+  ×ₛ
+  (∀ {after} →
+    Step w (delete sid pid) after expired →
+    delete-decision w sid pid ≡ expired-decision)
+delete-decision-matches-spec w sid pid =
+  (λ {acc} {user} vs pst →
+    let r , eqm = valid→mirror-just w sid acc user vs
+    in delete-decision-just-missing w sid pid
+         (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r)) eqm pst
+       , failed-delete-non-existant-post vs pst)
+  , (λ {acc} {user} vs target pst ne →
+      let r , eqm = valid→mirror-just w sid acc user vs
+          user-eq = mirror-just-user≡ w sid acc user vs r eqm
+          ne' = λ eq → ne (trans eq user-eq)
+      in delete-decision-just-not-author w sid pid
+           (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r))
+           target eqm pst ne'
+         , failed-delete-not-author vs pst ne)
+  , (λ {acc} {user} vs target pst eqa →
+      let r , eqm = valid→mirror-just w sid acc user vs
+          user-eq = mirror-just-user≡ w sid acc user vs r eqm
+          eqa' = trans eqa (sym user-eq)
+      in delete-decision-just-author w sid pid
+           (proj₁ r) (proj₁ (proj₂ r)) (proj₂ (proj₂ r))
+           target eqm pst eqa')
+  , (λ ¬valid →
+      let eqm = no-valid→mirror-nothing w sid ¬valid
+      in delete-decision-nothing w sid pid eqm
+         , delete-expired-step w sid pid ¬valid)
+  , (λ {after} step → delete-success-step-mirror w sid pid after step)
+  , (λ {after} step → delete-denied-step-decision w sid pid after step)
+  , (λ {after} step → delete-expired-step-decision w sid pid after step)
+
+-- Aligns with prop_expired_dominates_denied.
+expired-dominates-denied :
+  (w : World) (sid : SessionId) (txt : String) (ppid : PostId)
+  (pid : PostId) →
+  ¬ (Σ Account (λ acc → Σ String (λ user → ValidSession w sid acc user))) →
+  post-decision w sid txt ≡ expired-decision
+  ×ₛ reply-decision w sid txt ppid ≡ expired-decision
+  ×ₛ delete-decision w sid pid ≡ expired-decision
+  ×ₛ Step w (publish sid txt nothing) w expired
+  ×ₛ Step w (publish sid txt (just ppid)) w expired
+  ×ₛ Step w (delete sid pid) w expired
+expired-dominates-denied w sid txt ppid pid ¬valid =
+  let eqm = no-valid→mirror-nothing w sid ¬valid
+  in post-decision-nothing w sid txt eqm
+     , reply-decision-nothing w sid txt ppid eqm
+     , delete-decision-nothing w sid pid eqm
+     , post-expired-step w sid txt ¬valid
+     , reply-expired-step w sid txt ppid ¬valid
+     , delete-expired-step w sid pid ¬valid
+
+data DenialReason : Set where
+  parent-unreadable : DenialReason
+  post-missing      : DenialReason
+  not-author        : DenialReason
+
+data DecisionFailure : Set where
+  malformed-failure : DecisionFailure
+  expired-failure   : DecisionFailure
+  denied-failure    : DenialReason → DecisionFailure
+
+data WireFailure : Set where
+  malformed-wire       : WireFailure
+  session-expired-wire : WireFailure
+  access-denied-wire   : WireFailure
+
+wire-failure : DecisionFailure → WireFailure
+wire-failure malformed-failure = malformed-wire
+wire-failure expired-failure = session-expired-wire
+wire-failure (denied-failure _) = access-denied-wire
+
+failure-result : DecisionFailure → Maybe Result
+failure-result malformed-failure = nothing
+failure-result expired-failure = just expired
+failure-result (denied-failure _) = just denied
+
+-- Aligns with denial_reasons_are_indistinguishable_on_the_wire.
+denial-reasons-wire-collapse :
+  (r : DenialReason) →
+  wire-failure (denied-failure r) ≡ access-denied-wire
+  ×ₛ failure-result (denied-failure r) ≡ just denied
+denial-reasons-wire-collapse parent-unreadable = refl , refl
+denial-reasons-wire-collapse post-missing = refl , refl
+denial-reasons-wire-collapse not-author = refl , refl

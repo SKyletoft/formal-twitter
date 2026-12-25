@@ -1,3 +1,4 @@
+pub mod post_validation;
 pub mod session;
 pub mod timeline;
 pub mod tweet_summary;
