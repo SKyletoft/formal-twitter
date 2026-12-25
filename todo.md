@@ -1,5 +1,8 @@
 # Tasks
 
+- [ ] List contents of backend directory
+- [ ] Check for existence of backend/tests path
+- [ ] Report whether backend/tests/ exists and its type
 - [ ] Locate and read the parent task notes file for this task
 - [ ] Identify the nearest todo entries in the root `todo.md` surrounding the task description
 - [ ] Find the phrase "those tests" and read its surrounding sentence for antecedent clues
