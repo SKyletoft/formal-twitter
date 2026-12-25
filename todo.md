@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Identify the test modules and test names referred to as "those tests" for malformed method shapes
+- [ ] List all integration test files that make HTTP requests
+- [ ] Extract every route path string asserted or called in those tests into a temporary list
+- [ ] Filter the list to only POST-method request shapes
+- [ ] Identify which POST routes use exact paths versus parameterized/wildcard paths
+- [ ] Record the covered POST exact-path shapes in a concise inventory in the task notes
+- [ ] Cross-check the POST exact-path inventory against the route definitions in the backend
 - [ ] Locate all unit tests calling `decode_request` with wrong, lowercase, or empty method values
 - [ ] Locate all QuickCheck property and integration tests covering malformed method shapes
 - [ ] Inventory wrong-method shapes (uppercase non-POST such as GET, PUT, DELETE, PATCH) with file:line references
