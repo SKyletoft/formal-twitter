@@ -5,6 +5,7 @@ open import Agda.Builtin.String                     using (String)
 
 open import Data.Empty                              using (⊥; ⊥-elim)
 open import Data.Nat.Base                           using (zero; suc; _≤_; z≤n; s≤s)
+open import Data.Nat.Properties                     using () renaming (_≟_ to _≟ₙ_)
 open import Data.String                             using (String)
                                                     renaming (_≟_ to _≟ₛ_)
 open import Level                                  using (Level)
@@ -140,6 +141,317 @@ unavailable-entry-only-id-and-marker :
       ≡ "{\"id\":\"" ++ serialize-id tid ++ "\",\"unavailable\":true}"
 unavailable-entry-only-id-and-marker decode-entry decode-entry-serialize tid =
   decode-entry-serialize (unavailable tid) , refl
+
+--------------------------------------------------------------------------------
+--                    REQUEST BODY FRAMING (INTERFACE)                       --
+--------------------------------------------------------------------------------
+
+data LineRule : Set where
+  fixed-lines      : Nat → LineRule
+  one-or-two-lines : LineRule
+
+data RequestEndpoint : Set where
+  endpoint-post             : RequestEndpoint
+  endpoint-reply            : RequestEndpoint
+  endpoint-delete           : RequestEndpoint
+  endpoint-like             : RequestEndpoint
+  endpoint-unlike           : RequestEndpoint
+  endpoint-follow           : RequestEndpoint
+  endpoint-unfollow         : RequestEndpoint
+  endpoint-get-tweet        : RequestEndpoint
+  endpoint-global-timeline  : RequestEndpoint
+  endpoint-private-timeline : RequestEndpoint
+  endpoint-login            : RequestEndpoint
+  endpoint-signup           : RequestEndpoint
+  endpoint-logout           : RequestEndpoint
+
+endpoint-line-rule : RequestEndpoint → LineRule
+endpoint-line-rule endpoint-post = fixed-lines 2
+endpoint-line-rule endpoint-reply = fixed-lines 3
+endpoint-line-rule endpoint-delete = fixed-lines 2
+endpoint-line-rule endpoint-like = fixed-lines 2
+endpoint-line-rule endpoint-unlike = fixed-lines 2
+endpoint-line-rule endpoint-follow = fixed-lines 2
+endpoint-line-rule endpoint-unfollow = fixed-lines 2
+endpoint-line-rule endpoint-get-tweet = one-or-two-lines
+endpoint-line-rule endpoint-global-timeline = one-or-two-lines
+endpoint-line-rule endpoint-private-timeline = fixed-lines 2
+endpoint-line-rule endpoint-login = fixed-lines 2
+endpoint-line-rule endpoint-signup = fixed-lines 2
+endpoint-line-rule endpoint-logout = fixed-lines 1
+
+action-endpoint : Interface.Action → RequestEndpoint
+action-endpoint (Interface.post-tweet _ _) = endpoint-post
+action-endpoint (Interface.post-reply _ _ _) = endpoint-reply
+action-endpoint (Interface.delete-tweet _ _) = endpoint-delete
+action-endpoint (Interface.like _ _) = endpoint-like
+action-endpoint (Interface.unlike _ _) = endpoint-unlike
+action-endpoint (Interface.follow _ _) = endpoint-follow
+action-endpoint (Interface.unfollow _ _) = endpoint-unfollow
+action-endpoint (Interface.get-tweet _ _) = endpoint-get-tweet
+action-endpoint (Interface.global-timeline _ _) = endpoint-global-timeline
+action-endpoint (Interface.private-timeline _ _) = endpoint-private-timeline
+action-endpoint (Interface.login _ _) = endpoint-login
+action-endpoint (Interface.signup _ _) = endpoint-signup
+action-endpoint (Interface.logout _) = endpoint-logout
+
+-- The field lines after the blank line in Interface.to-request for each
+-- spec Action. This mirrors the wire body that the request decoder parses.
+action-body-lines : Interface.Action → List String
+action-body-lines (Interface.post-tweet (Interface.token tk) txt) =
+  show tk ∷ txt ∷ []
+action-body-lines (Interface.post-reply (Interface.token tk) txt (tweet-id twt)) =
+  show tk ∷ txt ∷ show twt ∷ []
+action-body-lines (Interface.delete-tweet (Interface.token tk) (tweet-id twt)) =
+  show tk ∷ show twt ∷ []
+action-body-lines (Interface.like (Interface.token tk) (tweet-id twt)) =
+  show tk ∷ show twt ∷ []
+action-body-lines (Interface.unlike (Interface.token tk) (tweet-id twt)) =
+  show tk ∷ show twt ∷ []
+action-body-lines (Interface.follow (Interface.token tk) username) =
+  show tk ∷ username ∷ []
+action-body-lines (Interface.unfollow (Interface.token tk) username) =
+  show tk ∷ username ∷ []
+action-body-lines (Interface.get-tweet (just (Interface.token tk)) (tweet-id twt)) =
+  show tk ∷ show twt ∷ []
+action-body-lines (Interface.get-tweet nothing (tweet-id twt)) =
+  show twt ∷ []
+action-body-lines (Interface.global-timeline (just (Interface.token tk)) len) =
+  show tk ∷ show len ∷ []
+action-body-lines (Interface.global-timeline nothing len) =
+  show len ∷ []
+action-body-lines (Interface.private-timeline (Interface.token tk) len) =
+  show tk ∷ show len ∷ []
+action-body-lines (Interface.login username passwd) =
+  username ∷ passwd ∷ []
+action-body-lines (Interface.signup username passwd) =
+  username ∷ passwd ∷ []
+action-body-lines (Interface.logout (Interface.token tk)) =
+  show tk ∷ []
+
+-- The spec's body framer joins with CRLF; this helper mirrors the same field
+-- list with LF framing so the decoder contract is stated for both terminators.
+unlines-lf : List String → String
+unlines-lf [] = ""
+unlines-lf (x ∷ xs) = x ++ "\n" ++ unlines-lf xs
+
+rule-line-error : LineRule → Nat → Maybe (Nat ×ₛ Nat)
+rule-line-error (fixed-lines expected) actual with expected ≟ₙ actual
+... | yes _ = nothing
+... | no _ = just (expected , actual)
+rule-line-error one-or-two-lines zero = just (1 , 0)
+rule-line-error one-or-two-lines (suc zero) = nothing
+rule-line-error one-or-two-lines (suc (suc zero)) = nothing
+rule-line-error one-or-two-lines (suc (suc (suc actual))) =
+  just (2 , suc (suc (suc actual)))
+
+expected-line-error : RequestEndpoint → Nat → Maybe (Nat ×ₛ Nat)
+expected-line-error endpoint actual =
+  rule-line-error (endpoint-line-rule endpoint) actual
+
+-- Exact acceptance/error classification for a line-count rule. Fixed rules
+-- accept only their exact expected count and otherwise report the exact
+-- (expected, actual) pair; one-or-two rules accept 1 and 2, reject 0 as
+-- (1, 0), and reject every count of 3 or more as (2, actual).
+LineRuleMatches : LineRule → Nat → Set
+LineRuleMatches (fixed-lines expected) actual =
+  (expected ≡ actual → rule-line-error (fixed-lines expected) actual ≡ nothing)
+  ×ₛ (expected ≢ actual →
+      rule-line-error (fixed-lines expected) actual ≡ just (expected , actual))
+LineRuleMatches one-or-two-lines actual =
+  (actual ≡ 0 → rule-line-error one-or-two-lines actual ≡ just (1 , 0))
+  ×ₛ (actual ≡ 1 → rule-line-error one-or-two-lines actual ≡ nothing)
+  ×ₛ (actual ≡ 2 → rule-line-error one-or-two-lines actual ≡ nothing)
+  ×ₛ ((n : Nat) → actual ≡ suc (suc (suc n)) →
+      rule-line-error one-or-two-lines actual ≡ just (2 , actual))
+
+line-count-matches-fixed :
+  (expected actual : Nat) → LineRuleMatches (fixed-lines expected) actual
+line-count-matches-fixed expected actual with expected ≟ₙ actual
+... | yes p = (λ _ → refl) , (λ ne → ⊥-elim (ne p))
+... | no ¬p = (λ eq → ⊥-elim (¬p eq)) , (λ _ → refl)
+
+line-count-matches-one-or-two :
+  (actual : Nat) → LineRuleMatches one-or-two-lines actual
+line-count-matches-one-or-two zero =
+  (λ _ → refl) , (λ ()) , (λ ()) , (λ n ())
+line-count-matches-one-or-two (suc zero) =
+  (λ ()) , (λ _ → refl) , (λ ()) , (λ n ())
+line-count-matches-one-or-two (suc (suc zero)) =
+  (λ ()) , (λ ()) , (λ _ → refl) , (λ n ())
+line-count-matches-one-or-two (suc (suc (suc actual))) =
+  (λ ()) , (λ ()) , (λ ()) , (λ n _ → refl)
+
+line-count-matches-rule :
+  (rule : LineRule) (actual : Nat) → LineRuleMatches rule actual
+line-count-matches-rule (fixed-lines expected) actual =
+  line-count-matches-fixed expected actual
+line-count-matches-rule one-or-two-lines actual =
+  line-count-matches-one-or-two actual
+
+empty-body-expected : RequestEndpoint → Nat
+empty-body-expected endpoint with endpoint-line-rule endpoint
+... | fixed-lines expected = expected
+... | one-or-two-lines = 1
+
+empty-body-line-error :
+  (endpoint : RequestEndpoint) →
+  expected-line-error endpoint 0
+  ≡ just (empty-body-expected endpoint , 0)
+empty-body-line-error endpoint-post = refl
+empty-body-line-error endpoint-reply = refl
+empty-body-line-error endpoint-delete = refl
+empty-body-line-error endpoint-like = refl
+empty-body-line-error endpoint-unlike = refl
+empty-body-line-error endpoint-follow = refl
+empty-body-line-error endpoint-unfollow = refl
+empty-body-line-error endpoint-get-tweet = refl
+empty-body-line-error endpoint-global-timeline = refl
+empty-body-line-error endpoint-private-timeline = refl
+empty-body-line-error endpoint-login = refl
+empty-body-line-error endpoint-signup = refl
+empty-body-line-error endpoint-logout = refl
+
+action-body-line-count-accepted :
+  (a : Interface.Action) →
+  expected-line-error (action-endpoint a) (length (action-body-lines a))
+  ≡ nothing
+action-body-line-count-accepted
+    (Interface.post-tweet (Interface.token tk) txt) = refl
+action-body-line-count-accepted
+    (Interface.post-reply (Interface.token tk) txt (tweet-id twt)) = refl
+action-body-line-count-accepted
+    (Interface.delete-tweet (Interface.token tk) (tweet-id twt)) = refl
+action-body-line-count-accepted
+    (Interface.like (Interface.token tk) (tweet-id twt)) = refl
+action-body-line-count-accepted
+    (Interface.unlike (Interface.token tk) (tweet-id twt)) = refl
+action-body-line-count-accepted
+    (Interface.follow (Interface.token tk) username) = refl
+action-body-line-count-accepted
+    (Interface.unfollow (Interface.token tk) username) = refl
+action-body-line-count-accepted
+    (Interface.get-tweet (just (Interface.token tk)) (tweet-id twt)) = refl
+action-body-line-count-accepted
+    (Interface.get-tweet nothing (tweet-id twt)) = refl
+action-body-line-count-accepted
+    (Interface.global-timeline (just (Interface.token tk)) len) = refl
+action-body-line-count-accepted
+    (Interface.global-timeline nothing len) = refl
+action-body-line-count-accepted
+    (Interface.private-timeline (Interface.token tk) len) = refl
+action-body-line-count-accepted
+    (Interface.login username passwd) = refl
+action-body-line-count-accepted
+    (Interface.signup username passwd) = refl
+action-body-line-count-accepted
+    (Interface.logout (Interface.token tk)) = refl
+
+action-endpoint-surjective :
+  (endpoint : RequestEndpoint) →
+  Σ Interface.Action (λ a → action-endpoint a ≡ endpoint)
+action-endpoint-surjective endpoint-post =
+  Interface.post-tweet (Interface.token 0) "" , refl
+action-endpoint-surjective endpoint-reply =
+  Interface.post-reply (Interface.token 0) "" (tweet-id 0) , refl
+action-endpoint-surjective endpoint-delete =
+  Interface.delete-tweet (Interface.token 0) (tweet-id 0) , refl
+action-endpoint-surjective endpoint-like =
+  Interface.like (Interface.token 0) (tweet-id 0) , refl
+action-endpoint-surjective endpoint-unlike =
+  Interface.unlike (Interface.token 0) (tweet-id 0) , refl
+action-endpoint-surjective endpoint-follow =
+  Interface.follow (Interface.token 0) "" , refl
+action-endpoint-surjective endpoint-unfollow =
+  Interface.unfollow (Interface.token 0) "" , refl
+action-endpoint-surjective endpoint-get-tweet =
+  Interface.get-tweet (just (Interface.token 0)) (tweet-id 0) , refl
+action-endpoint-surjective endpoint-global-timeline =
+  Interface.global-timeline (just (Interface.token 0)) 0 , refl
+action-endpoint-surjective endpoint-private-timeline =
+  Interface.private-timeline (Interface.token 0) 0 , refl
+action-endpoint-surjective endpoint-login =
+  Interface.login "" "" , refl
+action-endpoint-surjective endpoint-signup =
+  Interface.signup "" "" , refl
+action-endpoint-surjective endpoint-logout =
+  Interface.logout (Interface.token 0) , refl
+
+just-not-nothing : ∀ {A : Set} {x : A} → just x ≡ nothing → ⊥
+just-not-nothing ()
+
+record WireErrorResponse : Set where
+  constructor wire-error-response
+  field
+    status       : Nat
+    content-type : String
+    body         : String
+
+malformed-request-response : WireErrorResponse
+malformed-request-response =
+  wire-error-response 400 "application/json" "{\"error\": \"malformed_request\"}"
+
+wrong-line-count-response : Nat → Nat → WireErrorResponse
+wrong-line-count-response _ _ = malformed-request-response
+
+-- Aligns with prop_empty_body_is_rejected_with_exact_line_count. Every
+-- endpoint frame decodes the empty body to zero lines and rejects it with
+-- actual count 0 and the exact rule-expected count (fixed endpoints report
+-- their fixed count; one-or-two endpoints report 1). Every endpoint mirror is
+-- realized by a spec Action, and the wrong-line-count failure collapses to
+-- the shared malformed response.
+empty-body-rejected-with-exact-line-count :
+  (decode-body : String → Maybe (List String))
+  (decode-empty : decode-body "" ≡ just [])
+  (endpoint : RequestEndpoint) →
+  decode-body "" ≡ just []
+  ×ₛ expected-line-error endpoint 0
+        ≡ just (empty-body-expected endpoint , 0)
+  ×ₛ expected-line-error endpoint 0 ≢ nothing
+  ×ₛ wrong-line-count-response (empty-body-expected endpoint) 0
+        ≡ malformed-request-response
+  ×ₛ Σ Interface.Action (λ a → action-endpoint a ≡ endpoint)
+empty-body-rejected-with-exact-line-count decode-body decode-empty endpoint =
+  let err = empty-body-line-error endpoint
+  in decode-empty , err , (λ eq → just-not-nothing (trans (sym err) eq)) , refl ,
+     action-endpoint-surjective endpoint
+
+-- Aligns with prop_line_count_rules. For every endpoint frame and every field
+-- list framed with LF or CRLF, the shared decoder recovers exactly those
+-- lines and the line-count rule accepts only exact counts with the exact
+-- expected/actual error pairs. Each endpoint mirror is realized by a spec
+-- Action whose Interface.to-request body lines decode to that exact field
+-- list and are accepted by the same line-count rule.
+request-body-line-count-matches-rule :
+  (decode-body : String → Maybe (List String))
+  (decode-empty : decode-body "" ≡ just [])
+  (decode-unlines-crlf : (xs : List String) →
+    decode-body (unlines-crlf xs) ≡ just xs)
+  (decode-unlines-lf : (xs : List String) →
+    decode-body (unlines-lf xs) ≡ just xs)
+  (endpoint : RequestEndpoint) (xs : List String) →
+  decode-body (unlines-crlf xs) ≡ just xs
+  ×ₛ decode-body (unlines-lf xs) ≡ just xs
+  ×ₛ LineRuleMatches (endpoint-line-rule endpoint) (length xs)
+  ×ₛ (Σ Interface.Action (λ a →
+        action-endpoint a ≡ endpoint
+        ×ₛ expected-line-error endpoint (length (action-body-lines a))
+              ≡ nothing
+        ×ₛ decode-body (unlines-crlf (action-body-lines a))
+              ≡ just (action-body-lines a)))
+request-body-line-count-matches-rule decode-body decode-empty decode-unlines-crlf
+    decode-unlines-lf endpoint xs =
+  let a , eq = action-endpoint-surjective endpoint
+      body-error = action-body-line-count-accepted a
+      endpoint-body-error =
+        subst (λ e → expected-line-error e (length (action-body-lines a))
+                     ≡ nothing)
+          eq body-error
+      decode-spec-body = decode-unlines-crlf (action-body-lines a)
+  in decode-unlines-crlf xs ,
+     decode-unlines-lf xs ,
+     line-count-matches-rule (endpoint-line-rule endpoint) (length xs) ,
+     (a , eq , endpoint-body-error , decode-spec-body)
 
 --------------------------------------------------------------------------------
 --                           SESSION VALIDATION                               --

@@ -938,6 +938,22 @@ mod tests {
 		}
 	}
 
+	const ALL_ENDPOINTS: [Endpoint; 13] = [
+		Endpoint::Post,
+		Endpoint::Reply,
+		Endpoint::Delete,
+		Endpoint::Like,
+		Endpoint::Unlike,
+		Endpoint::Follow,
+		Endpoint::Unfollow,
+		Endpoint::GetTweet,
+		Endpoint::GlobalTimeline,
+		Endpoint::PrivateTimeline,
+		Endpoint::Login,
+		Endpoint::Signup,
+		Endpoint::Logout,
+	];
+
 	#[derive(Debug, Clone, Copy)]
 	struct SmallLineCount(usize);
 
@@ -1315,25 +1331,58 @@ mod tests {
 		}
 	}
 
+	// Mirrors ImplProofs.empty-body-rejected-with-exact-line-count.
+	#[test]
+	fn empty_body_is_zero_lines_and_rejected_by_every_endpoint() {
+		assert_eq!(decode_body(b""), Ok(Vec::<&str>::new()));
+
+		for endpoint in ALL_ENDPOINTS {
+			let expected = match endpoint.line_rule() {
+				LineRule::Fixed(expected) => MalformedRequest::WrongLineCount {
+					expected,
+					actual: 0,
+				},
+				LineRule::OneOrTwo => MalformedRequest::WrongLineCount {
+					expected: 1,
+					actual: 0,
+				},
+			};
+			assert_eq!(
+				expected_invalid_line_count(endpoint, 0),
+				Some(expected.clone())
+			);
+			let error = decode_request(API_METHOD, endpoint.path(), b"").unwrap_err();
+			assert_eq!(error, expected, "{}", endpoint.path());
+			assert_malformed_contract(error);
+		}
+
+		// An empty token line is one decoded line, distinct from an empty body
+		// and never treated as anonymous access.
+		assert_eq!(decode_body(b"\n"), Ok(vec![""]));
+		let empty_token = decode_request(API_METHOD, LOGOUT_ROUTE, b"\n").unwrap_err();
+		assert_eq!(empty_token, MalformedRequest::InvalidToken);
+		assert_ne!(
+			empty_token,
+			MalformedRequest::WrongLineCount {
+				expected: 1,
+				actual: 0,
+			}
+		);
+		assert_malformed_contract(empty_token);
+
+		let anonymous_line = decode_request(API_METHOD, GET_TWEET_ROUTE, b"\n").unwrap_err();
+		assert_eq!(anonymous_line, MalformedRequest::InvalidTweetId);
+		assert_malformed_contract(anonymous_line);
+	}
+
+	// Mirrors ImplProofs.request-body-line-count-matches-rule.
 	#[test]
 	fn line_count_rules_cover_every_endpoint() {
-		for endpoint in [
-			Endpoint::Post,
-			Endpoint::Reply,
-			Endpoint::Delete,
-			Endpoint::Like,
-			Endpoint::Unlike,
-			Endpoint::Follow,
-			Endpoint::Unfollow,
-			Endpoint::GetTweet,
-			Endpoint::GlobalTimeline,
-			Endpoint::PrivateTimeline,
-			Endpoint::Login,
-			Endpoint::Signup,
-			Endpoint::Logout,
-		] {
+		for endpoint in ALL_ENDPOINTS {
 			for actual in 0usize..=5 {
 				let body = "1\n".repeat(actual);
+				let fields = vec!["1"; actual];
+				assert_eq!(decode_body(body.as_bytes()), Ok(fields));
 				let result = decode_request(API_METHOD, endpoint.path(), body.as_bytes());
 				match expected_invalid_line_count(endpoint, actual) {
 					Some(expected) => {
@@ -1350,7 +1399,120 @@ mod tests {
 					}
 				}
 			}
+
+			match endpoint.line_rule() {
+				LineRule::Fixed(expected) => {
+					let valid_body = "1\n".repeat(expected);
+					assert_eq!(decode_body(valid_body.as_bytes()).unwrap().len(), expected);
+					assert!(
+						decode_request(API_METHOD, endpoint.path(), valid_body.as_bytes()).is_ok(),
+						"{} should accept exactly {expected} lines",
+						endpoint.path()
+					);
+
+					for actual in [expected - 1, expected + 1] {
+						let body = "1\n".repeat(actual);
+						let error = decode_request(API_METHOD, endpoint.path(), body.as_bytes())
+							.unwrap_err();
+						assert_eq!(
+							error,
+							MalformedRequest::WrongLineCount { expected, actual },
+							"{} boundary {actual}",
+							endpoint.path()
+						);
+						assert_malformed_contract(error);
+					}
+
+					let extra_terminator = format!("{valid_body}\n");
+					assert_eq!(
+						decode_body(extra_terminator.as_bytes()).unwrap().len(),
+						expected + 1
+					);
+					let error =
+						decode_request(API_METHOD, endpoint.path(), extra_terminator.as_bytes())
+							.unwrap_err();
+					assert_eq!(
+						error,
+						MalformedRequest::WrongLineCount {
+							expected,
+							actual: expected + 1,
+						},
+						"{} extra terminator",
+						endpoint.path()
+					);
+					assert_malformed_contract(error);
+				}
+				LineRule::OneOrTwo => {
+					for actual in [1usize, 2] {
+						let body = "1\n".repeat(actual);
+						assert_eq!(decode_body(body.as_bytes()).unwrap().len(), actual);
+						assert!(
+							decode_request(API_METHOD, endpoint.path(), body.as_bytes()).is_ok(),
+							"{} should accept {actual} lines",
+							endpoint.path()
+						);
+					}
+
+					let zero = decode_request(API_METHOD, endpoint.path(), b"").unwrap_err();
+					assert_eq!(
+						zero,
+						MalformedRequest::WrongLineCount {
+							expected: 1,
+							actual: 0,
+						}
+					);
+					assert_malformed_contract(zero);
+
+					for actual in [3usize, 4] {
+						let body = "1\n".repeat(actual);
+						let error = decode_request(API_METHOD, endpoint.path(), body.as_bytes())
+							.unwrap_err();
+						assert_eq!(
+							error,
+							MalformedRequest::WrongLineCount {
+								expected: 2,
+								actual,
+							}
+						);
+						assert_malformed_contract(error);
+					}
+
+					let valid_two = "1\n1\n";
+					let extra_terminator = format!("{valid_two}\n");
+					assert_eq!(
+						decode_body(extra_terminator.as_bytes()).unwrap(),
+						vec!["1", "1", ""]
+					);
+					let error =
+						decode_request(API_METHOD, endpoint.path(), extra_terminator.as_bytes())
+							.unwrap_err();
+					assert_eq!(
+						error,
+						MalformedRequest::WrongLineCount {
+							expected: 2,
+							actual: 3,
+						}
+					);
+					assert_malformed_contract(error);
+
+					assert_eq!(decode_body(b"1\n\n").unwrap(), vec!["1", ""]);
+				}
+			}
 		}
+
+		let two_empty_login =
+			decode_request(API_METHOD, LOGIN_ROUTE, b"\n\n").expect("two empty login lines");
+		assert_eq!(
+			two_empty_login,
+			Request::Login(LoginRequest {
+				username: String::new(),
+				password: String::new(),
+			})
+		);
+
+		let one_line_logout = decode_request(API_METHOD, LOGOUT_ROUTE, b"\n").unwrap_err();
+		assert_eq!(one_line_logout, MalformedRequest::InvalidToken);
+		assert_malformed_contract(one_line_logout);
 
 		let extra_separator =
 			decode_request("POST", POST_TWEET_ROUTE, b"1\nhello\n\n").unwrap_err();
@@ -2556,16 +2718,40 @@ mod tests {
 			&& canonical_shape
 	}
 
-	// Implementation-level line-count contract for the shared decoder.
+	// Mirrors ImplProofs.empty-body-rejected-with-exact-line-count.
+	#[quickcheck]
+	fn prop_empty_body_is_rejected_with_exact_line_count(endpoint: Endpoint) -> bool {
+		let expected =
+			expected_invalid_line_count(endpoint, 0).expect("no endpoint accepts a zero-line body");
+		let decoded = decode_body(b"");
+		let result = decode_request(API_METHOD, endpoint.path(), b"");
+		let response = ValidationError::Malformed(expected.clone()).response();
+
+		decoded == Ok(Vec::<&str>::new())
+			&& result == Err(expected)
+			&& response == MALFORMED_RESPONSE
+			&& response.status == 400
+			&& response.content_type == JSON_CONTENT_TYPE
+			&& response.body == "{\"error\": \"malformed_request\"}"
+	}
+
+	// Mirrors ImplProofs.request-body-line-count-matches-rule.
 	#[quickcheck]
 	fn prop_line_count_rules(endpoint: Endpoint, SmallLineCount(actual): SmallLineCount) -> bool {
-		let body = "1\n".repeat(actual);
-		let result = decode_request(API_METHOD, endpoint.path(), body.as_bytes());
+		let expected_fields = vec!["1"; actual];
+		let expected_error = expected_invalid_line_count(endpoint, actual);
 
-		match expected_invalid_line_count(endpoint, actual) {
-			Some(cause) => result == Err(cause),
-			None => result.is_ok(),
-		}
+		["\n", "\r\n"].into_iter().all(|terminator| {
+			let body = format!("1{terminator}").repeat(actual);
+			let decoded = decode_body(body.as_bytes());
+			let result = decode_request(API_METHOD, endpoint.path(), body.as_bytes());
+			match &expected_error {
+				Some(cause) => {
+					decoded == Ok(expected_fields.clone()) && result == Err(cause.clone())
+				}
+				None => decoded == Ok(expected_fields.clone()) && result.is_ok(),
+			}
+		})
 	}
 
 	// Implementation-level decimal boundary contract for the shared decoder.
