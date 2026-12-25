@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add tweet ID parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add limit parsing tests for valid values, leading zeros, overflow, and bounds
 - [ ] Add matching Agda proofs for token parsing properties
 - [ ] Add matching Agda proofs for tweet ID parsing properties
@@ -83,3 +82,4 @@
 - [x] Validate limit bounds
 - [x] Map malformed and semantic validation failures to explicit error responses
 - [x] Add decoder unit/property tests for empty bodies and exact line counts
+- [x] Add tweet ID parsing tests for valid values, leading zeros, overflow, and bounds
