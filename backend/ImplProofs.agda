@@ -4631,6 +4631,182 @@ signup-decision-matches-spec w username passwd =
   , (λ {after} step → signup-success-step w after username passwd step)
   , (λ {after} step → signup-failed-step w after username passwd step)
 
+-- Executable mirror of the insert-if-absent account dispatch. Storage
+-- mechanics are out of scope; only the plain-insert outcome over the spec
+-- account map is modelled.
+update-account-at :
+  (String → Maybe Account) → String → Account → String → Maybe Account
+update-account-at accounts username acc candidate
+  with candidate ≟ₛ username
+... | yes _ = just acc
+... | no  _ = accounts candidate
+
+data RegisterOutcome : Set where
+  register-succeeded : RegisterOutcome
+  register-duplicate : RegisterOutcome
+
+register-outcome-result : RegisterOutcome → SpecTwitter.Result
+register-outcome-result register-succeeded = SpecTwitter.success
+register-outcome-result register-duplicate = SpecTwitter.signup-failed
+
+register-if-absent :
+  (String → Maybe Account) → String → String →
+  RegisterOutcome ×ₛ (String → Maybe Account)
+register-if-absent accounts username passwd with accounts username
+... | nothing = register-succeeded ,
+                update-account-at accounts username (account passwd everyone)
+... | just _  = register-duplicate , accounts
+
+update-account-at-self :
+  (accounts : String → Maybe Account) (username : String) (acc : Account) →
+  update-account-at accounts username acc username ≡ just acc
+update-account-at-self accounts username acc
+  with username ≟ₛ username
+... | yes _ = refl
+... | no ne = ⊥-elim (ne refl)
+
+update-account-at-other :
+  (accounts : String → Maybe Account) (username : String) (acc : Account)
+  (candidate : String) → candidate ≢ username →
+  update-account-at accounts username acc candidate ≡ accounts candidate
+update-account-at-other accounts username acc candidate ne
+  with candidate ≟ₛ username
+... | yes eq = ⊥-elim (ne eq)
+... | no _   = refl
+
+register-if-absent-absent :
+  (accounts : String → Maybe Account) (username passwd : String) →
+  accounts username ≡ nothing →
+  proj₁ (register-if-absent accounts username passwd) ≡ register-succeeded
+  ×ₛ proj₂ (register-if-absent accounts username passwd) username
+       ≡ just (account passwd everyone)
+  ×ₛ (∀ candidate → candidate ≢ username →
+      proj₂ (register-if-absent accounts username passwd) candidate
+        ≡ accounts candidate)
+register-if-absent-absent accounts username passwd absent
+  with accounts username | absent
+... | nothing | refl =
+  refl ,
+  update-account-at-self accounts username (account passwd everyone) ,
+  (λ candidate ne →
+    update-account-at-other accounts username (account passwd everyone)
+      candidate ne)
+... | just _ | ()
+
+register-if-absent-present :
+  (accounts : String → Maybe Account) (username passwd : String) →
+  accounts username ≢ nothing →
+  proj₁ (register-if-absent accounts username passwd) ≡ register-duplicate
+  ×ₛ (∀ candidate →
+      proj₂ (register-if-absent accounts username passwd) candidate
+        ≡ accounts candidate)
+register-if-absent-present accounts username passwd ne
+  with accounts username | ne
+... | nothing | ne' = ⊥-elim (ne' refl)
+... | just _  | _   = refl , (λ candidate → refl)
+
+register-dispatch-outcome :
+  World → String → String → RegisterOutcome
+register-dispatch-outcome w username passwd =
+  proj₁ (register-if-absent (World.account-at w) username passwd)
+
+register-dispatch-at :
+  World → String → String → String → Maybe Account
+register-dispatch-at w username passwd candidate =
+  proj₂ (register-if-absent (World.account-at w) username passwd) candidate
+
+-- Aligns with prop_register_dispatch_matches_spec. Insert-if-absent dispatch
+-- succeeds iff the exact username is absent, creates exactly the requested
+-- account with `everyone` visibility (the account-at obligations of
+-- `create-account`), and otherwise reports a duplicate without changing the
+-- account map (matching `failed-create-account`).
+register-dispatch-matches-spec :
+  (w : World) (username passwd : String) →
+  (World.account-at w username ≡ nothing →
+    register-outcome-result
+      (register-dispatch-outcome w username passwd)
+      ≡ SpecTwitter.success
+    ×ₛ register-dispatch-outcome w username passwd ≡ register-succeeded
+    ×ₛ register-dispatch-at w username passwd username
+        ≡ just (account passwd everyone)
+    ×ₛ (∀ candidate → candidate ≢ username →
+        register-dispatch-at w username passwd candidate
+          ≡ World.account-at w candidate)
+    ×ₛ register-outcome-result
+        (proj₁ (register-if-absent
+          (register-dispatch-at w username passwd) username passwd))
+        ≡ SpecTwitter.signup-failed
+    ×ₛ proj₁ (register-if-absent
+          (register-dispatch-at w username passwd) username passwd)
+        ≡ register-duplicate
+    ×ₛ (∀ candidate →
+        proj₂ (register-if-absent
+          (register-dispatch-at w username passwd) username passwd) candidate
+          ≡ register-dispatch-at w username passwd candidate)
+    ×ₛ (∀ {after} →
+        (∀ candidate →
+          World.account-at after candidate
+            ≡ register-dispatch-at w username passwd candidate) →
+        (∀ {sid pid u1 u2} →
+          username ≢ u1 →
+          username ≢ u2 →
+          World.account-at w u1 ≡ World.account-at after u1
+          ∧ World.session-at w sid ≡ World.session-at after sid
+          ∧ World.post-at w pid ≡ World.post-at after pid
+          ∧ World.follows w u1 u2 ≡ World.follows after u1 u2
+          ∧ World.newest-first w ≡ World.newest-first after) →
+        Step w (register username passwd) after success))
+  ×ₛ
+  (World.account-at w username ≢ nothing →
+    register-outcome-result
+      (register-dispatch-outcome w username passwd)
+      ≡ SpecTwitter.signup-failed
+    ×ₛ register-dispatch-outcome w username passwd ≡ register-duplicate
+    ×ₛ (∀ candidate →
+        register-dispatch-at w username passwd candidate
+          ≡ World.account-at w candidate)
+    ×ₛ Step w (register username passwd) w signup-failed)
+register-dispatch-matches-spec w username passwd =
+  (λ absent →
+    let outcome-eq = proj₁
+          (register-if-absent-absent (World.account-at w) username passwd
+            absent)
+        at-user-eq = proj₁
+          (proj₂
+            (register-if-absent-absent (World.account-at w) username passwd
+              absent))
+        other-eq = proj₂
+          (proj₂
+            (register-if-absent-absent (World.account-at w) username passwd
+              absent))
+        repeat-ne :
+          register-dispatch-at w username passwd username ≢ nothing
+        repeat-ne eq = just-not-nothing (trans (sym at-user-eq) eq)
+        repeat = register-if-absent-present
+          (register-dispatch-at w username passwd) username passwd repeat-ne
+    in cong register-outcome-result outcome-eq ,
+       outcome-eq ,
+       at-user-eq ,
+       other-eq ,
+       cong register-outcome-result (proj₁ repeat) ,
+       proj₁ repeat ,
+       proj₂ repeat ,
+       (λ {after} after-eq preserved →
+          create-account absent
+            (trans (after-eq username) at-user-eq)
+            preserved))
+  , (λ ne →
+      let outcome-eq = proj₁
+            (register-if-absent-present (World.account-at w) username passwd
+              ne)
+          other-eq = proj₂
+            (register-if-absent-present (World.account-at w) username passwd
+              ne)
+      in cong register-outcome-result outcome-eq ,
+         outcome-eq ,
+         other-eq ,
+         failed-create-account ne)
+
 login-decision-failed-absent :
   (w : World) (username passwd : String) →
   World.account-at w username ≡ nothing →
