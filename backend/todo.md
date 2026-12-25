@@ -184,9 +184,18 @@ spec files remain unchanged:
   properties, (3) `ImplProofs.agda` mirrors and spec bridges. No subagent tool
   is exposed in this session, so those assignments were performed directly.
 
-Staged work (production behavior intentionally left `unimplemented!` for the
-implementation stage):
+Staged work (previous stage) and implementation (this stage):
 
+- Contract, trait boundary, helper signatures, 9 unit tests, and 5 QuickCheck
+  properties were staged first with `unimplemented!` bodies; production
+  behavior is now implemented.
+- Implemented `can_read_post`, `is_post_public`, and `follows_post_author`
+  in `backend/src/visibility.rs`: session validation runs once, missing/deleted
+  posts are rejected before any follow lookup, and follows are queried only
+  for live followers-only posts. No implicit self-follow exception is added.
+  `filter_readable`, `filter_public`, and `filter_followed_authors` filter
+  caller-supplied slices through the predicates while preserving order and
+  duplicates; `take_first` returns the exact prefix.
 - Added `backend/src/visibility.rs` types, trait contract, helper signatures,
   9 unit tests (missing/deleted/public/private-followed/private-unfollowed/
   self-follow/invalid-unused-revoked-unknown sessions/filter order+duplicates/
@@ -210,7 +219,7 @@ implementation stage):
   `follows-post-author-mirror-spec-agrees` using `dec-true`; generalized
   `dec-true`/`filterᵇ-dec-true` over universe levels because `CanReadPost` is
   in `Set₁`.
-- Verification before implementation: `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, and `agda ImplProofs.agda` pass.
-  `cargo test` compiles and the 20 pre-existing tests pass; the 14 new
-  visibility tests fail with `not implemented`, as required for the staged task.
+- Verification after implementation (Nix dev shell): `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test` (34 passed), and
+  `agda ImplProofs.agda` all pass. Spec files, persistence, and HTTP code
+  remain unchanged; changes are uncommitted per the current task instruction.

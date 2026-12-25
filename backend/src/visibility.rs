@@ -1,4 +1,4 @@
-use crate::session::{SessionId, SessionLookup};
+use crate::session::{SessionId, SessionLookup, can_have_valid_session};
 use crate::tweet_summary::TweetId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,50 +32,80 @@ pub trait TimelineReadWorld: SessionLookup {
 /// from a normal empty timeline must validate the session with
 /// [`can_have_valid_session`] before calling this helper or any of the
 /// readable/filter helpers below.
-pub fn can_read_post<W: TimelineReadWorld>(_world: &W, _sid: SessionId, _pid: TweetId) -> bool {
-	unimplemented!("can_read_post")
+pub fn can_read_post<W: TimelineReadWorld>(world: &W, sid: SessionId, pid: TweetId) -> bool {
+	let Some(session) = can_have_valid_session(world, sid) else {
+		return false;
+	};
+	let Some(view) = world.post_at(pid) else {
+		return false;
+	};
+
+	match (view.status, view.visibility) {
+		(PostStatus::Deleted, _) => false,
+		(PostStatus::Live, Visibility::Everyone) => true,
+		(PostStatus::Live, Visibility::FollowersOnly) => {
+			world.follows(&session.username, view.author)
+		}
+	}
 }
 
 /// Returns whether `pid` exists, is live, and is visible to everyone,
 /// independent of sessions and follow relationships.
-pub fn is_post_public<W: TimelineReadWorld>(_world: &W, _pid: TweetId) -> bool {
-	unimplemented!("is_post_public")
+pub fn is_post_public<W: TimelineReadWorld>(world: &W, pid: TweetId) -> bool {
+	matches!(
+		world.post_at(pid),
+		Some(view)
+			if view.status == PostStatus::Live
+				&& view.visibility == Visibility::Everyone
+	)
 }
 
 /// Returns `false` when `pid` is missing; otherwise whether `user` follows
 /// the post author.
-pub fn follows_post_author<W: TimelineReadWorld>(_world: &W, _user: &str, _pid: TweetId) -> bool {
-	unimplemented!("follows_post_author")
+pub fn follows_post_author<W: TimelineReadWorld>(world: &W, user: &str, pid: TweetId) -> bool {
+	match world.post_at(pid) {
+		Some(view) => world.follows(user, view.author),
+		None => false,
+	}
 }
 
 /// Retains readable IDs from the caller-supplied newest-first slice, preserving
 /// input order.
 pub fn filter_readable<W: TimelineReadWorld>(
-	_world: &W,
-	_sid: SessionId,
-	_ids: &[TweetId],
+	world: &W,
+	sid: SessionId,
+	ids: &[TweetId],
 ) -> Vec<TweetId> {
-	unimplemented!("filter_readable")
+	ids.iter()
+		.copied()
+		.filter(|&id| can_read_post(world, sid, id))
+		.collect()
 }
 
 /// Retains public IDs from the caller-supplied newest-first slice, preserving
 /// input order.
-pub fn filter_public<W: TimelineReadWorld>(_world: &W, _ids: &[TweetId]) -> Vec<TweetId> {
-	unimplemented!("filter_public")
+pub fn filter_public<W: TimelineReadWorld>(world: &W, ids: &[TweetId]) -> Vec<TweetId> {
+	ids.iter()
+		.copied()
+		.filter(|&id| is_post_public(world, id))
+		.collect()
 }
 
 /// Retains IDs whose authors are followed by `user`, preserving input order.
 pub fn filter_followed_authors<W: TimelineReadWorld>(
-	_world: &W,
-	_user: &str,
-	_ids: &[TweetId],
+	world: &W,
+	user: &str,
+	ids: &[TweetId],
 ) -> Vec<TweetId> {
-	unimplemented!("filter_followed_authors")
+	ids.iter()
+		.copied()
+		.filter(|&id| follows_post_author(world, user, id))
+		.collect()
 }
 
 /// Returns the first `limit` IDs as a prefix of `ids`.
-pub fn take_first(_ids: &[TweetId], _limit: usize) -> Vec<TweetId> {
-	unimplemented!("take_first")
+pub fn take_first(ids: &[TweetId], limit: usize) -> Vec<TweetId> {
+	ids.iter().copied().take(limit).collect()
 }
 
 #[cfg(test)]
