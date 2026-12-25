@@ -1,6 +1,13 @@
 # Tasks
 
-- [ ] Implement core model logic: users, signup/login/logout with session tokens, tweets, replies, likes, follows, persisted in SQLite
+- [ ] Users: SQLite schema, model, CRUD, and unit tests
+- [ ] Signup/login/logout with session tokens and password hashing, plus tests
+- [ ] Tweets: create/delete/list timeline, plus tests
+- [ ] Replies: link tweets to parents, list replies, plus tests
+- [ ] Likes: follow/like/unlike models and queries, plus tests
+- [ ] Follows: follow/unfollow models, follower/following queries, plus tests
+- [ ] Session middleware and Rocket route wiring for all endpoints
+- [ ] Integration tests over HTTP for signup, login, tweets, replies, likes, follows
 - [ ] Implement Rocket HTTP endpoints matching `spec/Interface.agda` request/response format for all 13 actions
 - [ ] Write unit tests and QuickCheck property tests covering every `forall` in the spec
 - [ ] Write network integration tests against a running server
