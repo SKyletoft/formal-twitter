@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Validate signup, login, and logout request fields and errors
 - [ ] Validate post, reply, and delete request fields and errors
 - [ ] Validate like, unlike, follow, and unfollow request fields and errors
 - [ ] Validate timeline selection, tweet IDs, and limits
@@ -67,3 +66,4 @@
 - [x] Define validation rules and errors for like, unlike, follow, and unfollow requests
 - [x] Define validation rules and errors for tweet reads and timeline requests
 - [x] Consolidate all request validation rules into a complete error-response contract
+- [x] Validate signup, login, and logout request fields and errors
