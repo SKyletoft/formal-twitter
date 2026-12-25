@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement backend auth-based timeline availability and default selection
 - [ ] Expose timeline selection through the API and reject unavailable selections
 - [ ] Add user-driven timeline selector to the frontend based on authentication state
 - [ ] Add unit, property, integration tests and matching Agda proofs for timeline selection
@@ -44,6 +43,7 @@
 - [ ] Implement default timeline selection for logged-out users
 - [ ] Implement default timeline selection for logged-in users
 - [ ] Define timeline selection types and availability rules for public, authenticated-global, and private timelines
+- [ ] Implement backend auth-based timeline availability and default selection
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
