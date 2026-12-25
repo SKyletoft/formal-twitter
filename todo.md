@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Publish without parent: create post with account default visibility, update newest-first, persist
+- [ ] Create post endpoint: publish without parent using account default visibility
+- [ ] Newest-first ordering for timeline/list retrieval
+- [ ] Persistence: ensure posts are written to SQLite before serving
+- [ ] Unit tests, property tests, and matching Agda proofs for visibility default, ordering, and persistence
+- [ ] Integration test covering publish, timeline order, and restart-persistence
 - [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
 - [ ] Unit tests and QuickCheck property tests for `publish`
