@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Extract all spec-defined request fields from `spec/Twitter.agda` and `spec/Interface.agda`
+- [ ] Enumerate every malformed branch in the endpoint handler with file:line references
+- [ ] Enumerate every malformed decoding branch and covered shape in the request decoder
+- [ ] Map existing unit/property tests to each enumerated malformed branch
+- [ ] List unmatched malformed branches and report the coverage gaps
 - [ ] Extract all spec-defined request edge cases from `spec/Twitter.agda` and `spec/Interface.agda`
 - [ ] Map each field and edge case to existing unit, property, and integration tests
 - [ ] Report uncovered fields and edge cases with spec references
