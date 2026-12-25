@@ -1,5 +1,10 @@
 # Tasks
 
+- [ ] Identify the exact target file path (resolve "that file" to e.g. `backend/src/request_validation.rs` or the assigned worktree)
+- [ ] Confirm the target worktree/range to search (line range start and end, or whole file if unspecified)
+- [ ] Open the resolved file and locate the `decode_request` function via index or grep within that file only
+- [ ] Read the surrounding lines to confirm the found line contains the exact text `pub fn decode_request`
+- [ ] Record the 1-based line number of that line in the task output/notes
 - [ ] Inventory `∀` statements in `spec/Twitter.agda` World record fields (lines 63–107), recording each line number and enclosing field
 - [ ] Inventory `∀` statements in `spec/Twitter.agda` predicates `ValidSession`, `PostIsNew`, and `CanReadPost` (lines 145–186)
 - [ ] Inventory `∀` statements in `spec/Twitter.agda` helper definitions (lines 245–246) and commented helper block (lines 357–358)
