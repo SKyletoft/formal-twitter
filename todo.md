@@ -1,6 +1,7 @@
 # Tasks
 
-- [ ] Integration test over HTTP covering publish success and expired-session 401
+- [ ] Wire `POST /api/post-tweet` route per `Interface.agda` (parse token+text body; `created-post` → `{"tweet_id": "<id>"}`; expired session → 401 `{"error": "session_expired"}`) — currently only `GET /` exists, so the test has no endpoint to hit
+- [ ] HTTP integration test covering publish success (valid seeded session → `tweet_id` response, post persisted) and expired-session 401 (absent/revoked token → 401, nothing written)
 - [ ] QuickCheck property tests for publish-without-parent and default-visibility inheritance, with matching proofs in `ImplProofs.agda`
 - [ ] Newest-first ordering for timeline/list retrieval
 - [ ] Persistence: ensure posts are written to SQLite before serving
