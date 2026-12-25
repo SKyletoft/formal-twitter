@@ -39,19 +39,29 @@ Shared summary/entry payload for hydrated timelines and batch tweet lookup
     `unavailable-entry-only-id-and-marker`
   - `prop_entries_retain_ids_and_order` ↔ `entries-retain-ids-and-order`
 - Agda proofs type-check with `agda ImplProofs.agda`; wire decoding is an
-  explicit assumption because `Interface.agda` postulates `escape`, `show`,
-  and `_++_` without defining their concrete inverse.
-- Serialize implementations are intentionally stubbed with `todo!()`; the
-  tests compile and fail against the stubs pending implementation.
+  explicit theorem parameter (no new postulates) because `Interface.agda`
+  postulates `escape`, `show`, and `_++_` without defining a concrete inverse.
+  The mirrored wire model quotes reply IDs as decimal strings
+  (`"replies":["7","9"]`) to match the accepted contract, and the reply
+  ordering/length theorem uses a reply-list decoder assumption independent of
+  the full summary round-trip assumption.
+- `DecodedSummary` uses `#[serde(deny_unknown_fields)]` so the round-trip
+  property also rejects unexpected extra serialized fields.
+- Implemented `Serialize` for `TweetId` (decimal string via `collect_str`,
+  no per-ID string allocation), `TweetSummary` (derived serde struct fields),
+  and `TweetEntry` (summary object vs ID-only unavailable object via
+  `serialize_struct`, no intermediate JSON tree).
+- Verified in the Nix dev shell: `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test`, and
+  `agda ImplProofs.agda` all pass. Legacy `get-tweet` and timeline encoding
+  are unchanged.
 
 ## Next
 
-- Implement `Serialize` for `TweetId` (decimal string via `collect_str`),
-  `TweetSummary` (serde struct fields), and `TweetEntry` (summary object vs
-  ID-only unavailable object) to make the serialization tests pass.
 - Integrate the summary DTOs with the read layer and hydrated timeline /
-  batch tweet lookup endpoints; keep unavailable reasons non-disclosing.
-- Add endpoint-level proofs and integration tests.
+  batch tweet lookup endpoints; keep unavailable reasons non-disclosing and
+  build entries from authorized projections only.
+- Add endpoint-level proofs and integration tests (remain with endpoint tasks).
 - Define hydrated timeline / batch tweet lookup response contract in
   `spec/Interface.agda` when spec changes are allowed; otherwise keep the
   accepted contract above as the source for endpoint work.

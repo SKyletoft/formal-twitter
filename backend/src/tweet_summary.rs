@@ -1,3 +1,4 @@
+use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +14,7 @@ impl TweetId {
 	}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TweetSummary {
 	pub id: TweetId,
 	pub username: String,
@@ -47,29 +48,28 @@ pub enum TweetEntry {
 }
 
 impl Serialize for TweetId {
-	fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
 	where
 		S: Serializer,
 	{
-		todo!("serialize TweetId as a decimal JSON string")
-	}
-}
-
-impl Serialize for TweetSummary {
-	fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: Serializer,
-	{
-		todo!("serialize TweetSummary")
+		serializer.collect_str(&self.0)
 	}
 }
 
 impl Serialize for TweetEntry {
-	fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
 	where
 		S: Serializer,
 	{
-		todo!("serialize TweetEntry")
+		match self {
+			Self::Available(summary) => summary.serialize(serializer),
+			Self::Unavailable(id) => {
+				let mut state = serializer.serialize_struct("TweetEntry", 2)?;
+				state.serialize_field("id", id)?;
+				state.serialize_field("unavailable", &true)?;
+				state.end()
+			}
+		}
 	}
 }
 
@@ -83,6 +83,7 @@ mod tests {
 	use super::{TweetEntry, TweetId, TweetSummary};
 
 	#[derive(Debug, Deserialize)]
+	#[serde(deny_unknown_fields)]
 	struct DecodedSummary {
 		id: String,
 		username: String,
