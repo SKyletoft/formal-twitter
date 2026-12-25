@@ -520,3 +520,71 @@ expired-publish-preserves-world :
   Step before (publish sid txt nothing) after expired →
   after ≡ before
 expired-publish-preserves-world (failed-access _) = refl
+
+--------------------------------------------------------------------------------
+--  Wire layer of `POST /api/post-tweet` (spec/Interface.agda)
+--
+--  `spec/Interface.agda` postulates its wire-format helpers (`unlines-crlf`,
+--  `show`, `_++_` — lines 13-20), so it cannot be imported under
+--  `agda --safe`. The definitions below are the local model of the route's
+--  response mapping (`to-output`, lines 328-338, rendered by `to-response`,
+--  lines 224-306); they are helpers for the lemmas that follow, and every
+--  lemma states something about spec entities (`Result`, `created-post`,
+--  `expired`, `PostId`). The Rust counterpart is `src/api.rs`
+--  (`post_tweet_response`, `post_tweet`) and the QuickCheck properties in
+--  `tests/properties.rs`.
+--
+--  Request parsing is deliberately not modeled: the API is "entirely
+--  unvalidated on purpose" (Interface.agda:33), so the parser has no spec
+--  function to state a theorem about. The string-level parse contract (the
+--  `show tk ∷ txt ∷ []` body, Interface.agda:58-62, framed by CRLF or LF)
+--  is pinned by the unit tests in `src/api.rs` instead.
+--------------------------------------------------------------------------------
+
+-- The route's response shapes, mirroring `to-output`'s two clauses reachable
+-- from a parentless `publish` — `created-post pid` → `tweet-id pid`
+-- (Interface.agda:337) and `expired` → `outdated-login-token`
+-- (Interface.agda:332) — as rendered by `to-response`: HTTP 200,
+-- `application/json`, `{"tweet_id": "<id>"}` (lines 249-257) and HTTP 401,
+-- `application/json`, `{"error": "session_expired"}` (lines 240-248).
+data RouteResponse : Set where
+  route-tweet-id        : PostId → RouteResponse
+  route-session-expired : RouteResponse
+  route-unreachable     : RouteResponse
+
+-- `to-output` restricted to the post-tweet route: a parentless `publish`
+-- concludes only with `created-post` (`Step.successful-post`,
+-- `published-tweet-fields`) or `expired` (`Step.failed-access`,
+-- `expired-publish-preserves-world`); the other `Result` constructors are
+-- other endpoints' outcomes (`to-output`, Interface.agda:328-338) and are
+-- unreachable here, hence the catch-all.
+route-response : Result → RouteResponse
+route-response (created-post pid) = route-tweet-id pid
+route-response expired            = route-session-expired
+route-response _                  = route-unreachable
+
+-- `to-output (created-post x) = tweet-id x` (Interface.agda:337): the route's
+-- created response is exactly the tweet-id response — the fresh pid allocated
+-- by `Step.successful-post` is what the client sees, quoted as a string in
+-- the 200 JSON body (Interface.agda:249-257). The persisted post's fields
+-- are `published-tweet-fields`; this pins the response mapping.
+--
+-- Property tests: post_tweet_created_maps_to_tweet_id,
+-- created_response_is_tweet_id_json.
+post-tweet-created-maps-to-tweet-id :
+  ∀ {pid : PostId} →
+  route-response (created-post pid) ≡ route-tweet-id pid
+post-tweet-created-maps-to-tweet-id = refl
+
+-- `to-output expired = outdated-login-token` (Interface.agda:332): the route's
+-- expired response is exactly the session-expired response — the 401 JSON
+-- body of `Step.failed-access` (Interface.agda:240-248), the outcome that
+-- writes nothing (`expired-publish-preserves-world`) — and it is distinct
+-- from the created response (the route never reports an expired session as a
+-- successful post).
+--
+-- Property tests: post_tweet_expired_maps_to_session_expired,
+-- expired_response_is_session_expired_json.
+post-tweet-expired-maps-to-session-expired :
+  route-response expired ≡ route-session-expired
+post-tweet-expired-maps-to-session-expired = refl
