@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
 - [ ] Implement backend tweet summary serialization plus hydrated timeline or batch lookup endpoints with tests and ImplProofs.agda proofs
 - [ ] Update frontend timeline and reply rendering to consume returned tweet data instead of per-ID get-tweet requests
 - [ ] Add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
@@ -24,3 +23,4 @@
 - [ ] Add network integration tests covering the API endpoints
 - [ ] Configure nix run for the backend and frontend and verify flake packaging
 - [ ] Ensure cargo clippy passes without warnings and run cargo fmt
+- [ ] Define hydrated timeline / batch tweet lookup response contract in spec/Interface.agda
