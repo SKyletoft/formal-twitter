@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that the file `backend/src/schema.rs` exists in the repository worktree and is readable.
 - [ ] Open `backend/src/schema.rs` and read line 31 to confirm it contains the text `diesel::table! {`.
 - [ ] Determine the closing brace line number of the `diesel::table!` macro invocation that starts on line 31 of `backend/src/schema.rs`.
 - [ ] Identify the table name and primary key declared inside the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
@@ -200,3 +199,4 @@
 - [x] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` macro invocation spanning lines 31–40 begins.
 - [x] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter R, with its starting line number.
 - [x] Read lines 36–40 of backend/src/schema.rs in /home/u3836/git/formal-twitter.git/maki-loop-8 and report their contents
+- [x] Verify that the file `backend/src/schema.rs` exists in the repository worktree and is readable.
