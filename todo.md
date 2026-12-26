@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] List the contents of the directory /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src to see whether an entry named schema.rs is present
 - [ ] Run a file-existence test such as `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and record its exit status
 - [ ] Run `ls -la /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` to check whether any filesystem entry exists at that exact path
 - [ ] Report whether /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs exists and identify its entry type (regular file, directory, symlink, or absent)
@@ -240,3 +239,4 @@
 - [x] Report the exact verbatim text of line 33 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [x] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists in the filesystem and report whether it is missing.
 - [x] Check whether the directory /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src exists
+- [x] Check whether the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs exists
