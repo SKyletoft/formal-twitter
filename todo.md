@@ -244,6 +244,7 @@
 - [ ] Record and report the outcome of verifying that `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk.
 - [ ] Verify that the path `/home/u3836/git` exists on the filesystem
 - [ ] Verify that the path `/home/u3836/git/formal-twitter.git` exists on the filesystem
+- [ ] Verify that the path `/home/u3836/git/formal-twitter.git/maki-loop-8` exists on the filesystem
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
