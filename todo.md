@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Read lines 31–40 of backend/src/schema.rs in the current worktree
 - [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
 - [ ] Extract the table name token written between `diesel::table! {` and `(` inside the block on lines 31–40 of backend/src/schema.rs
 - [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
@@ -144,6 +143,7 @@
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter P, with its starting line number.
 - [ ] Read lines 31–40 of `backend/src/schema.rs` and report the table name declared inside the `diesel::table!` macro.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter Q, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sf", "Sg", "Sh", "Si", "Sj", "Sk", or "Sl", together with its starting line number.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
