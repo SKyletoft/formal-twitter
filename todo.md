@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that reading the first line of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` returns content without an error
 - [ ] Report the verbatim contents of lines 37–38 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Open `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading and confirm access is granted
 - [ ] Report the readable status of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` based on a filesystem permission check
@@ -244,6 +243,7 @@
 - [ ] Run test -d on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to determine if the path is a directory.
 - [ ] Run `command -v stat` in a shell and capture its output [needs to be split into smaller tasks]
 - [ ] Report the verbatim contents of lines 34–36 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
+- [ ] Run test -L on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to determine if the path is a symlink.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
