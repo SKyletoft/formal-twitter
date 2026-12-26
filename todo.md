@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for post persistence round-trips and newest-first post loading in the formal Twitter Rust backend.
 - [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for publish validation and transition behavior, covering valid sessions, expired or invalid sessions, malformed text, and optional parent posts.
 - [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that publishing a tweet prepends a fresh unique post ID to newest-first while preserving all existing post IDs in order.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
@@ -244,6 +243,7 @@
 - [ ] Add Diesel migration tests that run the new migrations against a temporary SQLite database and assert that all primary keys, foreign keys, CHECK constraints, and uniqueness constraints reject duplicate or invalid rows and that every down migration cleanly reverses its up migration.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `likes` table with `post_id INTEGER NOT NULL REFERENCES posts(id)`, `username TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (post_id, username)`, enforcing one like per user per post.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a `newest_first` ordering table with `position INTEGER NOT NULL UNIQUE`, `post_id INTEGER NOT NULL PRIMARY KEY REFERENCES posts(id)`, and an index on `position DESC`, persisting `World.newest-first` order.
+- [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
