@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Read line 33 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] Read line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] Run `stat --version` and print its full output [needs to be split into smaller tasks]
 - [ ] Report whether the first letter of the table name declared on line 32 of backend/src/schema.rs is `T`
@@ -244,6 +243,7 @@
 - [ ] Record the exact text of line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim, including leading and trailing whitespace and punctuation
 - [ ] Confirm whether the entire 10-line block at lines 31–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a syntactically complete `diesel::table!` invocation containing one table whose definition line ends with `(id)`.
 - [ ] Determine the exact total number of lines in `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
+- [ ] Read only line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
