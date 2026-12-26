@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Run `test -e /home` and report its exit status to determine whether `/home` exists.
 - [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
 - [ ] Run `ls -d /home` and capture its standard output [needs to be split into smaller tasks]
 - [ ] Run `ls -d /home` and capture its standard error output
@@ -244,6 +243,7 @@
 - [ ] Confirm the path `/home/u3836/git/formal-twitter.git/maki-loop-8` exists and is a directory
 - [ ] Report the metadata (entry type, permissions, size, owner, modification timestamp) of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` if an entry exists there
 - [ ] Run `ls -A /` to list all entries in the root directory. [needs to be split into smaller tasks]
+- [ ] Run `stat --version` in a terminal and capture its complete stdout output [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
