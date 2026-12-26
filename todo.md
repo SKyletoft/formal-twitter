@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Verify that the path `/home` exists on the filesystem
+- [ ] Use a file-existence check (e.g., `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`) to verify that the path exists as a regular file on disk.
+- [ ] List the contents of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/` to see whether `schema.rs` appears in the directory listing.
+- [ ] Use `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` to confirm the path exists on disk and inspect its file type, size, and permissions.
+- [ ] Confirm that the path `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is readable (e.g., `head -n 1` on it) to verify file accessibility.
+- [ ] Record and report the outcome of verifying that `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk.
 - [ ] Verify that the path `/home/u3836` exists on the filesystem
 - [ ] Verify that the path `/home/u3836/git` exists on the filesystem
 - [ ] Verify that the path `/home/u3836/git/formal-twitter.git` exists on the filesystem
