@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Extract only the first line from the output of `stat --version`
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Verify that `/home` can be traversed to by listing its contents without error [needs to be split into smaller tasks]
 - [ ] Verify that the path `/home` can be opened as a directory without error
@@ -244,6 +243,7 @@
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
+- [ ] State which `stat` implementation the `stat --version` output identifies
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
