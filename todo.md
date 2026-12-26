@@ -244,6 +244,7 @@
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/follow-user`, `POST /api/unfollow-user`, `POST /api/get-tweet`, `POST /api/global-timeline`, and `POST /api/private-timeline`
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/login`, `POST /api/signup`, and `POST /api/logout`
 - [ ] Add validation-order and failure-precedence tests, exact error-response mapping tests, and `Interface` `from-input`/`to-request`/`to-output` mapping tests with aligned `ImplProofs.agda` proofs
+- [ ] Add encode/decode round-trip unit tests, QuickCheck properties, and aligned `ImplProofs.agda` proofs for every request shape and for tweet summary JSON rendering/parsing, covering canonical wire forms, boundary token and text shapes, framing variants, and rejection of malformed payloads
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
