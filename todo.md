@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add Diesel SQLite schema declarations and a migration for backend follows, including composite uniqueness, foreign keys, and constraints matching World follow fields and invariants.
 - [ ] Implement SQLite loading and saving for posts and replies, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
 - [ ] Implement SQLite loading and saving for accounts and sessions, including default visibility, session statuses, used session IDs, and duplicate-username handling.
 - [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
@@ -244,6 +243,7 @@
 - [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that publishing a tweet prepends a fresh unique post ID to newest-first while preserving all existing post IDs in order.
 - [ ] Add a network integration test in `backend/tests` that authenticates a user, publishes tweets through `POST /api/post-tweet`, asserts returned TweetIds and persisted rows, and checks unauthenticated or expired-token rejection.
 - [ ] Add a network integration test in `backend/tests` that publishes multiple tweets over HTTP and verifies `POST /api/global-timeline` returns their TweetIds newest-first before and after restarting the server, adding the minimal global-timeline route needed for that verification.
+- [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
