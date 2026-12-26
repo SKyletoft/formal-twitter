@@ -11,17 +11,28 @@
 //! they add no spec functionality, and the outcomes exercised are already
 //! proved: `ImplProofs.post-tweet-created-maps-to-tweet-id` (valid session ⇒
 //! `{"tweet_id": …}`), `ImplProofs.post-tweet-expired-maps-to-session-expired`
-//! (no valid session ⇒ 401, writes nothing), and
+//! (no valid session ⇒ 401, writes nothing),
+//! `ImplProofs.private-timeline-valid-session-result-is-pipeline` (a valid
+//! session ⇒ the `get-personal-timeline` pipeline),
+//! `ImplProofs.private-timeline-returned-maps-to-timeline` (⇒
+//! `{"timeline": …}`),
+//! `ImplProofs.private-timeline-expired-maps-to-session-expired` (⇒ 401), and
 //! `ImplProofs.published-post-survives-restart` (a reentrant startup on the
 //! same database preserves the stored `World`). The matching QuickCheck
 //! properties are in `tests/properties.rs`.
 
 mod harness;
 
+use std::path::Path;
+
+use diesel::prelude::*;
+use formal_twitter::db::establish;
+use formal_twitter::schema::follows;
 use harness::{Server, seed_session};
 
 /// The spec's request content type (`Interface.agda:57`:
-/// `Content-Type: text/plain; charset=utf-8`).
+/// `Content-Type: text/plain; charset=utf-8`), shared by every `to-request`
+/// body, `private-timeline` included (`Interface.agda:166`).
 const POST_TWEET_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// The health check (`GET /`) answers a freshly started server with the
@@ -103,5 +114,85 @@ fn data_survives_restart() {
 		resp.body_str(),
 		"1",
 		"the published post survived the restart"
+	);
+}
+
+/// Seeds a `World.follows` self-row (`follows user user ≡ true`) for
+/// `username` directly via the database — the same single-writer pattern as
+/// [`seed_session`], called before the test's first HTTP request.
+///
+/// The personal timeline requires `follows-post-author` for every listed post
+/// (`spec/Twitter.agda:364`), so a user's own posts appear only with such a
+/// row; the harness's `seed_session` does not create one.
+fn seed_self_follow(db_path: &Path, username: &str) {
+	let mut conn = establish(db_path).expect("establish the database for seeding");
+	diesel::insert_into(follows::table)
+		.values((
+			follows::follower.eq(username),
+			follows::followee.eq(username),
+		))
+		.execute(&mut conn)
+		.expect("seed the self-follow");
+}
+
+/// `POST /api/private-timeline` over the network: a fresh world answers the
+/// empty timeline `{"timeline": []}`; after publishing a tweet through
+/// `POST /api/post-tweet`, the personal timeline lists the new post's id
+/// (newest-first); an unused session token answers 401
+/// `{"error": "session_expired"}`.
+///
+/// Spec content: `ImplProofs.private-timeline-valid-session-result-is-pipeline`
+/// (the `get-personal-timeline` pipeline over the seeded world, with the
+/// self-follow row making the user's own post readable),
+/// `ImplProofs.private-timeline-returned-maps-to-timeline` (the
+/// `{"timeline": …}` rendering, `show-tweets`'s bare ids), and
+/// `ImplProofs.private-timeline-expired-maps-to-session-expired` (401). The
+/// matching QuickCheck properties are in `tests/properties.rs`
+/// (`personal_timeline_matches_spec_pipeline`,
+/// `private_timeline_returned_maps_to_timeline_json`,
+/// `private_timeline_expired_maps_to_session_expired`).
+#[test]
+fn private_timeline_over_http() {
+	let server = Server::start();
+	seed_session(server.db_path(), "alice", 1, true);
+	seed_self_follow(server.db_path(), "alice");
+
+	// A fresh world: the empty timeline (`show-tweets [] = ""`,
+	// `Interface.agda:220`).
+	let resp = server.post("/api/private-timeline", POST_TWEET_CONTENT_TYPE, "1\n10\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session returns the personal timeline"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": []}",
+		"a fresh world has an empty timeline"
+	);
+
+	// Publish a tweet, then read it back through the personal timeline: the
+	// new post's id heads the list (`Step.successful-post` prepends it to
+	// `World.newest-first`, and the timeline reads that list newest-first).
+	let resp = server.post("/api/post-tweet", POST_TWEET_CONTENT_TYPE, "1\nhello\n");
+	assert_eq!(resp.status_code(), 200, "the tweet is published");
+	let resp = server.post("/api/private-timeline", POST_TWEET_CONTENT_TYPE, "1\n10\n");
+	assert_eq!(resp.status_code(), 200, "the timeline is served");
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [1]}",
+		"the published post is in the personal timeline (fresh db ⇒ pid 1)"
+	);
+
+	// An unused session token (sid 9 was never issued): 401, and the world is
+	// unchanged (`Step.failed-access` steps `before → before`).
+	let resp = server.post("/api/private-timeline", POST_TWEET_CONTENT_TYPE, "9\n10\n");
+	assert_eq!(resp.status_code(), 401, "an unused session has no access");
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"error\": \"session_expired\"}",
+		"the expired-session response"
 	);
 }

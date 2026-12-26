@@ -98,6 +98,16 @@ diesel::table! {
 
 diesel::joinable!(likes -> posts (post_id));
 
+// The personal-timeline query (`Step.get-personal-timeline`,
+// `posts.rs::read_personal_timeline`) joins `posts` to `follows` on
+// `posts.author = follows.followee` (`follows-post-author` / `can-read-post`'s
+// follows clause). There is deliberately no FK here (the spec permits following
+// nonexistent users, and `follows` has no FK on either side), so the join is
+// declared with an explicit `.on()` condition instead of `joinable!`, and this
+// `allow_tables_to_appear_in_same_query!` is the query-level permission Diesel
+// needs — it changes no schema or migration.
+diesel::allow_tables_to_appear_in_same_query!(posts, follows);
+
 // The `posts.parent_id → posts.id` self-reference is a foreign key in SQL but
 // has no `joinable!` declaration: diesel cannot generate a self-join
 // relationship for a table with itself, and no query needs to join `posts`

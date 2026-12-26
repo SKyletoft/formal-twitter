@@ -1,7 +1,9 @@
 open import Agda.Builtin.List
 open import Agda.Builtin.Maybe
+open import Agda.Builtin.Nat
 open import Agda.Builtin.Sigma
 open import Data.Empty                            using (⊥; ⊥-elim)
+open import Data.List                             using (take; filter; filterᵇ)
 open import Data.Product                          using (∃-syntax; proj₁; proj₂)
 open import Data.String                           using (String)
 open import Data.Unit                             using (tt)
@@ -879,27 +881,34 @@ publish-without-parent-adds-no-replies {sid = sid}
 --  is pinned by the unit tests in `src/api.rs` instead.
 --------------------------------------------------------------------------------
 
--- The route's response shapes, mirroring `to-output`'s two clauses reachable
--- from a parentless `publish` — `created-post pid` → `tweet-id pid`
--- (Interface.agda:337) and `expired` → `outdated-login-token`
+-- The routes' response shapes, mirroring `to-output`'s clauses reachable
+-- from the two implemented routes — `created-post pid` → `tweet-id pid`
+-- (Interface.agda:337), `returned-timeline xs` → `timeline xs`
+-- (Interface.agda:335), and `expired` → `outdated-login-token`
 -- (Interface.agda:332) — as rendered by `to-response`: HTTP 200,
--- `application/json`, `{"tweet_id": "<id>"}` (lines 249-257) and HTTP 401,
--- `application/json`, `{"error": "session_expired"}` (lines 240-248).
+-- `application/json`, `{"tweet_id": "<id>"}` (lines 249-257),
+-- `{"timeline": [...]}` with `show-tweets`'s bare ids (lines 219-222,
+-- 258-267), and HTTP 401, `{"error": "session_expired"}` (lines 240-248).
 data RouteResponse : Set where
   route-tweet-id        : PostId → RouteResponse
+  route-timeline        : List PostId → RouteResponse
   route-session-expired : RouteResponse
   route-unreachable     : RouteResponse
 
--- `to-output` restricted to the post-tweet route: a parentless `publish`
--- concludes only with `created-post` (`Step.successful-post`,
+-- `to-output` restricted to the two implemented routes: a parentless
+-- `publish` concludes only with `created-post` (`Step.successful-post`,
 -- `published-tweet-fields`) or `expired` (`Step.failed-access`,
--- `expired-publish-preserves-world`); the other `Result` constructors are
+-- `expired-publish-preserves-world`), and `read-personal-timeline` only
+-- with `returned-timeline` (`Step.get-personal-timeline`,
+-- `private-timeline-valid-session-result-is-pipeline`) or `expired`
+-- (`private-timeline-never-denied`); the other `Result` constructors are
 -- other endpoints' outcomes (`to-output`, Interface.agda:328-338) and are
 -- unreachable here, hence the catch-all.
 route-response : Result → RouteResponse
-route-response (created-post pid) = route-tweet-id pid
-route-response expired            = route-session-expired
-route-response _                  = route-unreachable
+route-response (created-post pid)      = route-tweet-id pid
+route-response (returned-timeline xs) = route-timeline xs
+route-response expired                = route-session-expired
+route-response _                      = route-unreachable
 
 -- `to-output (created-post x) = tweet-id x` (Interface.agda:337): the route's
 -- created response is exactly the tweet-id response — the fresh pid allocated
@@ -926,3 +935,121 @@ post-tweet-created-maps-to-tweet-id = refl
 post-tweet-expired-maps-to-session-expired :
   route-response expired ≡ route-session-expired
 post-tweet-expired-maps-to-session-expired = refl
+
+--------------------------------------------------------------------------------
+--  Wire layer of `POST /api/private-timeline` (spec/Interface.agda)
+--
+--  The route parses the `show tk ∷ show len ∷ []` body (Interface.agda:162-
+--  171), runs `read-personal-timeline` (`from-input`, line 347), and maps
+--  the outcome via the shared `route-response` above: `returned-timeline xs`
+--  → `route-timeline xs` (200 `{"timeline": [...]}`, `to-response`, lines
+--  258-267, with `show-tweets`'s bare-id rendering, lines 219-222) and
+--  `expired` → `route-session-expired` (401 `{"error": "session_expired"}`,
+--  lines 240-248). The Rust counterpart is `src/api.rs`
+--  (`private_timeline_response`, `private_timeline`) and
+--  `src/posts.rs` (`read_personal_timeline`); the QuickCheck properties are
+--  in `tests/properties.rs`.
+--
+--  Request parsing is deliberately not modeled: the API is "entirely
+--  unvalidated on purpose" (Interface.agda:33), so the parser has no spec
+--  function to state a theorem about. The string-level parse contract (the
+--  `show tk ∷ show len ∷ []` body, Interface.agda:162-171, framed by CRLF or
+--  LF) is pinned by the unit tests in `src/api.rs` instead.
+--------------------------------------------------------------------------------
+
+-- The only `Step` rules that conclude with `read-personal-timeline` are
+-- `get-personal-timeline` (a valid session ⇒ `returned-timeline` of the
+-- personal-timeline pipeline) and `failed-access` (no valid session ⇒
+-- `expired`): there is no `denied` rule for this command — every `denied`
+-- rule in the spec presupposes `ValidSession` and mentions other commands
+-- (and session-validation failures are always `expired`:
+-- `unused-session-has-no-witness` / `revoked-session-has-no-witness`).
+-- Inversion of the `Step` hypothesis; the route's two outcomes are exactly
+-- these two results.
+--
+-- Unit tests: route_private_timeline_returns_followed_authors_newest_first
+-- and route_private_timeline_expired_returns_401_and_writes_nothing in
+-- `src/api.rs` (the route's two outcomes; there is no 403 path).
+private-timeline-never-denied :
+  ∀ {before after : World} {sid : SessionId} {n : Nat} {result : Result} →
+  Step before (read-personal-timeline sid n) after result →
+  result ≡ expired ⊎ (∃[ xs ] result ≡ returned-timeline xs)
+private-timeline-never-denied (get-personal-timeline _) = inj₂ (_ , refl)
+private-timeline-never-denied (failed-access _)         = inj₁ refl
+
+-- The spec pipeline of `Step.get-personal-timeline`
+-- (spec/Twitter.agda:555-564), as a named helper:
+-- `take n ∘ filterᵇ (follows-post-author w user) ∘ filter (can-read-post w
+-- sid) ∘ World.newest-first`. Every listed post is live and its author is
+-- followed by `user` — the `follows` join of the Diesel query — and the list
+-- is newest-first (the derived `ORDER BY id DESC`).
+personal-pipeline : World → String → SessionId → Nat → List PostId
+personal-pipeline w user sid n =
+  take n
+    (filterᵇ (follows-post-author w user)
+      (filter (can-read-post w sid) (World.newest-first w)))
+
+-- With a `ValidSession` witness, the result of `read-personal-timeline` is
+-- exactly `returned-timeline` of the spec pipeline: inversion of
+-- `Step.get-personal-timeline` (the rule's own `ValidSession` witness is the
+-- conclusion's witness, and its pipeline term is `personal-pipeline` up to
+-- the definition of `_∘_`). The `failed-access` branch is contradictory —
+-- its hypothesis rules out the witness.
+--
+-- Property test: personal_timeline_matches_spec_pipeline (the reference
+-- implementation there is `personal-pipeline` over the generated world).
+private-timeline-valid-session-result-is-pipeline :
+  ∀ {before after : World} {sid : SessionId} {n : Nat} {result : Result} →
+  (∃[ acc ] ∃[ user ] ValidSession before sid acc user) →
+  Step before (read-personal-timeline sid n) after result →
+  ∃[ acc ] ∃[ user ]
+    ( ValidSession before sid acc user
+    ∧ result ≡ returned-timeline (personal-pipeline before user sid n) )
+private-timeline-valid-session-result-is-pipeline
+  (acc , user , vs)
+  (get-personal-timeline {acc = acc'} {user = user'} w) =
+  acc' , user' , ( w , refl )
+private-timeline-valid-session-result-is-pipeline
+  {sid = sid}
+  (acc , user , vs)
+  (failed-access novalid) =
+  ⊥-elim (novalid {sid} refl (acc , user , vs))
+
+-- Both rules for `read-personal-timeline` step `before → before`: the
+-- timeline read is pure — the query mutates no row, and the expired path
+-- reads nothing else. Matches the read-only property test.
+--
+-- Property test: private_timeline_preserves_world.
+private-timeline-preserves-world :
+  ∀ {before after : World} {sid : SessionId} {n : Nat} {result : Result} →
+  Step before (read-personal-timeline sid n) after result →
+  after ≡ before
+private-timeline-preserves-world (get-personal-timeline _) = refl
+private-timeline-preserves-world (failed-access _)         = refl
+
+-- `to-output (returned-timeline x) = timeline x` (Interface.agda:335): the
+-- route's returned response is exactly the timeline response — the 200 JSON
+-- body `{"timeline": [...]}` of `to-response (timeline xs)`
+-- (Interface.agda:258-267), with the ids rendered by `show-tweets`
+-- (Interface.agda:219-222: bare decimals, ", "-separated, no quotes). The
+-- pipeline behind the ids is
+-- `private-timeline-valid-session-result-is-pipeline`.
+--
+-- Property tests: private_timeline_returned_maps_to_timeline_json,
+-- timeline_response_is_timeline_json.
+private-timeline-returned-maps-to-timeline :
+  ∀ {xs : List PostId} →
+  route-response (returned-timeline xs) ≡ route-timeline xs
+private-timeline-returned-maps-to-timeline = refl
+
+-- `to-output expired = outdated-login-token` (Interface.agda:332), pinned
+-- for this route: the expired response is the 401 JSON body of
+-- `Step.failed-access` (Interface.agda:240-248), the outcome that writes
+-- nothing (`private-timeline-preserves-world`), and it is distinct from the
+-- returned-timeline response.
+--
+-- Property tests: private_timeline_expired_maps_to_session_expired,
+-- timeline_expired_response_is_session_expired_json.
+private-timeline-expired-maps-to-session-expired :
+  route-response expired ≡ route-session-expired
+private-timeline-expired-maps-to-session-expired = refl
