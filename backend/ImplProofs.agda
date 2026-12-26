@@ -7888,4 +7888,62 @@ schema-read-permission-confirmation-requires-successful-read
 schema-read-permission-confirmation-requires-successful-read
     (schema-read-permission-facts true true true) _ _ _ _ _ _ _ ()
 
+--------------------------------------------------------------------------------
+--                 EXACT SCHEMA PATH ENTRY EXISTENCE (LSTAT)                 --
+--------------------------------------------------------------------------------
+
+-- Models the `lstat` outcome for the Diesel schema source path. Any entry
+-- type counts as present; only `NotFound` is absent and every other error is
+-- propagated. This complements SchemaPathFacts, which only models regular-file
+-- resolution and missing paths for the Diesel schema source storing spec
+-- `Post` records (spec/Twitter.agda:47-56).
+
+data SchemaLstatOutcome : Set where
+  lstat-regular-file    : SchemaLstatOutcome
+  lstat-directory       : SchemaLstatOutcome
+  lstat-symlink         : SchemaLstatOutcome
+  lstat-dangling-symlink : SchemaLstatOutcome
+  lstat-not-found       : SchemaLstatOutcome
+  lstat-other-error     : SchemaLstatOutcome
+
+data SchemaEntryLookupResult : Set where
+  entry-present-result : SchemaEntryLookupResult
+  entry-absent-result  : SchemaEntryLookupResult
+  entry-error-result   : SchemaEntryLookupResult
+
+schema-entry-lookup-result : SchemaLstatOutcome → SchemaEntryLookupResult
+schema-entry-lookup-result lstat-regular-file = entry-present-result
+schema-entry-lookup-result lstat-directory = entry-present-result
+schema-entry-lookup-result lstat-symlink = entry-present-result
+schema-entry-lookup-result lstat-dangling-symlink = entry-present-result
+schema-entry-lookup-result lstat-not-found = entry-absent-result
+schema-entry-lookup-result lstat-other-error = entry-error-result
+
+-- Aligns with schema_entry_exists_at_reports_present_entries.
+schema-entry-exists-for-regular-file :
+  schema-entry-lookup-result lstat-regular-file ≡ entry-present-result
+schema-entry-exists-for-regular-file = refl
+
+schema-entry-exists-for-directory :
+  schema-entry-lookup-result lstat-directory ≡ entry-present-result
+schema-entry-exists-for-directory = refl
+
+schema-entry-exists-for-symlink :
+  schema-entry-lookup-result lstat-symlink ≡ entry-present-result
+schema-entry-exists-for-symlink = refl
+
+schema-entry-exists-for-dangling-symlink :
+  schema-entry-lookup-result lstat-dangling-symlink ≡ entry-present-result
+schema-entry-exists-for-dangling-symlink = refl
+
+-- Aligns with schema_entry_exists_at_reports_not_found_as_absent.
+schema-entry-absent-for-not-found :
+  schema-entry-lookup-result lstat-not-found ≡ entry-absent-result
+schema-entry-absent-for-not-found = refl
+
+-- Aligns with schema_entry_exists_at_propagates_other_errors.
+schema-entry-error-for-other-error :
+  schema-entry-lookup-result lstat-other-error ≡ entry-error-result
+schema-entry-error-for-other-error = refl
+
 

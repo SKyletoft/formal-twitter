@@ -296,6 +296,17 @@ pub fn schema_file_exists_at(path: &std::path::Path) -> bool {
 	std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
+/// Reports whether any filesystem entry exists at exactly `path`, using
+/// `std::fs::symlink_metadata` (`lstat`) semantics so regular files,
+/// directories, symlinks, and dangling symlinks all count as present.
+pub fn schema_entry_exists_at(path: &std::path::Path) -> std::io::Result<bool> {
+	match std::fs::symlink_metadata(path) {
+		Ok(_) => Ok(true),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+		Err(error) => Err(error),
+	}
+}
+
 /// Reports whether the Diesel schema source at `path` is missing.
 ///
 /// A dangling symlink or absent parent is missing; an existing non-regular
@@ -346,7 +357,7 @@ mod tests {
 	use super::{
 		SchemaFileFacts, SchemaReadPermissionFacts, identifier_before_first_paren_on_line,
 		line_above_first_diesel_table, line_above_replies_table,
-		lines_between_replies_and_preceding_table, schema_file_exists_at,
+		lines_between_replies_and_preceding_table, schema_entry_exists_at, schema_file_exists_at,
 		schema_file_has_read_permission_and_opens, schema_file_is_missing_at,
 		schema_file_is_regular_readable, schema_line_32_verbatim, schema_line_33_verbatim,
 		schema_line_verbatim, schema_lines_in_range, table_declaration_in_line_range,
@@ -1783,6 +1794,69 @@ mod tests {
 			.join("schema-missing.rs");
 		assert!(!schema_file_exists_at(&path));
 		assert!(schema_file_is_missing_at(&path));
+	}
+
+	fn unique_temp_entry_path(label: &str) -> std::path::PathBuf {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.expect("system clock must be after the Unix epoch")
+			.as_nanos();
+		std::env::temp_dir().join(format!(
+			"formal-twitter-{}-{}-{}",
+			std::process::id(),
+			nanos,
+			label
+		))
+	}
+
+	// Mirrors ImplProofs.schema-entry-exists-for-regular-file,
+	// schema-entry-exists-for-directory, schema-entry-exists-for-symlink, and
+	// schema-entry-exists-for-dangling-symlink: lstat succeeds for every entry
+	// type, including a dangling symlink, so all report `Ok(true)`.
+	#[test]
+	fn schema_entry_exists_at_reports_present_entries() {
+		let schema = backend_schema_file_path();
+		assert!(matches!(schema_entry_exists_at(&schema), Ok(true)));
+
+		let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+		assert!(directory.is_dir());
+		assert!(matches!(schema_entry_exists_at(directory), Ok(true)));
+
+		let dangling = unique_temp_entry_path("dangling-symlink");
+		std::os::unix::fs::symlink("/nonexistent/formal-twitter-target", &dangling)
+			.expect("dangling symlink must be creatable in the temp directory");
+		assert!(matches!(schema_entry_exists_at(&dangling), Ok(true)));
+		std::fs::remove_file(&dangling).expect("dangling symlink must be removable");
+
+		let target = backend_schema_file_path();
+		let link = unique_temp_entry_path("schema-symlink");
+		std::os::unix::fs::symlink(&target, &link)
+			.expect("symlink must be creatable in the temp directory");
+		assert!(matches!(schema_entry_exists_at(&link), Ok(true)));
+		std::fs::remove_file(&link).expect("symlink must be removable");
+	}
+
+	// Mirrors ImplProofs.schema-entry-absent-for-not-found: a `NotFound`
+	// `lstat` result maps to `Ok(false)`.
+	#[test]
+	fn schema_entry_exists_at_reports_not_found_as_absent() {
+		let missing = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("src")
+			.join("schema-missing-entry.rs");
+		assert!(matches!(schema_entry_exists_at(&missing), Ok(false)));
+	}
+
+	// Mirrors ImplProofs.schema-entry-error-for-other-error: errors other than
+	// `NotFound` are propagated unchanged instead of being reported absent.
+	#[test]
+	fn schema_entry_exists_at_propagates_other_errors() {
+		let invalid = Path::new("schema\0path");
+		let expected =
+			std::fs::symlink_metadata(invalid).expect_err("a path containing NUL must fail lstat");
+		assert_ne!(expected.kind(), std::io::ErrorKind::NotFound);
+		let actual =
+			schema_entry_exists_at(invalid).expect_err("non-NotFound errors must be propagated");
+		assert_eq!(actual.kind(), expected.kind());
 	}
 
 	fn actual_schema_read_permission_facts() -> SchemaReadPermissionFacts {

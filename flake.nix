@@ -31,9 +31,6 @@
 					src = ./backend;
 					nativeBuildInputs = [ pkgs.pkg-config ];
 					buildInputs = [ pkgs.sqlite ];
-					prePatch = ''
-						cp -r ${./frontend} ../frontend
-					'';
 					cargoLock.lockFile = "${src}/Cargo.lock";
 					postInstall = ''
 						cp -r ${./frontend} $out/frontend
