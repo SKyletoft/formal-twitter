@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Search all files under `backend/migrations` for a SQL table named `replies` and report any matching file paths.
 - [ ] Report the line number and full text of the line immediately above the first `diesel::table!` macro invocation in `backend/src/schema.rs`.
 - [ ] Read `backend/src/schema.rs` and locate the exact line where the `replies` Diesel `table!` definition begins
 - [ ] Insert a Rust `//` comment directly above the `replies` Diesel `table!` definition in `backend/src/schema.rs` stating that Diesel's schema does not represent the SQL `CHECK (parent_id <> child_id)` constraint
@@ -151,3 +150,4 @@
 - [x] Search `backend/src/schema.rs` for a `diesel::table!` invocation whose table name is `replies` and report whether one exists.
 - [x] Open `backend/src/schema.rs`, find the `diesel::table!` block for the `replies` table, and report the line number and full text of the line immediately preceding that block's opening line
 - [x] In backend/src/schema.rs, report the exact contents of the line immediately above the diesel::table! block for the replies table, or "none" if that block begins on line 1.
+- [x] In backend/src/schema.rs, state whether the diesel::table! block for the replies table is separated from a preceding diesel::table! block by at least one line, reporting "none" if there is no preceding block or no intervening line.
