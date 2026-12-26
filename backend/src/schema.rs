@@ -45,3 +45,43 @@ diesel::table! {
 		child_id -> Integer,
 	}
 }
+
+/// Reports the exact contents of the line immediately above the
+/// `diesel::table!` block for the `replies` table in `_schema_lines`, or `None`
+/// if that block begins on line 1.
+pub fn line_above_replies_table<'a>(schema_lines: &[&'a str]) -> Option<&'a str> {
+	let start = schema_lines
+		.iter()
+		.enumerate()
+		.find(|(idx, line)| {
+			if !line.trim_start().starts_with("diesel::table!") {
+				return false;
+			}
+			let rest = line.split_once('{').map_or("", |(_, rest)| rest);
+			rest.contains("replies")
+				|| schema_lines
+					.get(idx + 1)
+					.is_some_and(|next| next.trim_start().starts_with("replies"))
+		})
+		.map(|(idx, _)| idx)?;
+	if start == 0 {
+		None
+	} else {
+		Some(schema_lines[start - 1])
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::line_above_replies_table;
+
+	fn schema_lines() -> Vec<&'static str> {
+		include_str!("schema.rs").lines().collect()
+	}
+
+	// The line directly above the replies table block in schema.rs is blank.
+	#[test]
+	fn reports_blank_line_above_replies_table() {
+		assert_eq!(line_above_replies_table(&schema_lines()), Some(""));
+	}
+}
