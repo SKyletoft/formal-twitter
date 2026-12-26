@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Unit tests, property tests, and matching Agda proofs for visibility default, ordering, and persistence
+- [ ] Unit tests, QuickCheck property tests, and matching Agda proofs for visibility default: posts created via publish inherit `Account.default-visibility`, with a property test for arbitrary accounts/visibilities and a corresponding proof in `backend/ImplProofs.agda`.
+- [ ] Unit tests, QuickCheck property tests, and matching Agda proofs for post ordering: successive publishes yield fresh ascending ids such that `ORDER BY id DESC` reproduces the spec's prepend order, with a property test over arbitrary publish sequences and a corresponding proof in `backend/ImplProofs.agda`.
+- [ ] Unit tests, QuickCheck property tests, and matching Agda proofs for persistence: posts written before serving survive database re-establishment/restart (reentrant startup), with a property test over arbitrary stored worlds and a corresponding proof in `backend/ImplProofs.agda`.
 - [ ] Integration test covering publish, timeline order, and restart-persistence
 - [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
