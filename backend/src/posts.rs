@@ -225,6 +225,81 @@ pub fn read_personal_timeline(
 	Ok(TimelineOutcome::Returned { pids })
 }
 
+/// Implements `read-global-timeline msid n` (`spec/Twitter.agda:566-581`), the
+/// read-only query behind the global timeline. All three rules that conclude
+/// with `read-global-timeline` step `before → before`, so nothing is written:
+///
+/// - `Step.get-private-global-timeline` (line 566), for `Some sid` with a
+///   `ValidSession` witness: result
+///   `returned-timeline (take n ∘ filter (can-read-post before sid) ∘
+///   World.newest-first $ before)` — note there is **no**
+///   `follows-post-author` filter, unlike the personal timeline.
+/// - `Step.get-public-global-timeline` (line 576), for `nothing`: result
+///   `returned-timeline (take n ∘ filter (is-post-public before) ∘
+///   World.newest-first $ before)`.
+/// - `Step.failed-access` (line 462), for `Some sid` with no valid session:
+///   [`TimelineOutcome::Expired`], reading nothing else.
+///
+/// `can-read-post` (`spec/Twitter.agda:166-185`) holds for a post that exists,
+/// is `live`, and is either `everyone`-visible or `followers-only` with
+/// `follows user author`; `is-post-public` (`spec/Twitter.agda:340-348`) is the
+/// `everyone ∧ live` case alone. `World.newest-first` is derived as
+/// `ORDER BY id DESC` and `take n` as `LIMIT n`, exactly as in
+/// [`read_personal_timeline`].
+pub fn read_global_timeline(
+	conn: &mut SqliteConnection,
+	sid: Option<i64>,
+	n: i64,
+) -> QueryResult<TimelineOutcome> {
+	use crate::schema::follows;
+	use crate::sessions::{SessionOutcome, resolve_session};
+
+	// `Step.get-public-global-timeline` (`msid = nothing`): `is-post-public`
+	// selects live, `everyone`-visible posts, newest-first, truncated to `n`.
+	let Some(sid) = sid else {
+		let pids = posts::table
+			.filter(posts::status.eq(PostStatus::Live))
+			.filter(posts::visibility.eq(Visibility::Everyone))
+			.select(posts::id)
+			.order(posts::id.desc())
+			.limit(n)
+			.load::<i64>(conn)?;
+		return Ok(TimelineOutcome::Returned { pids });
+	};
+
+	// `Step.failed-access`: no valid session ⇒ result `expired`, world
+	// unchanged (`before → before`).
+	let SessionOutcome::Active { username, .. } = resolve_session(conn, sid)? else {
+		return Ok(TimelineOutcome::Expired);
+	};
+
+	// `Step.get-private-global-timeline`'s pipeline, as one read-only query:
+	// `World.newest-first` → `ORDER BY posts.id DESC`;
+	// `filter (can-read-post before sid)` → status `live` and (`everyone` ∨
+	// (`followers-only` ∧ `follows user author`)); `take n` → `LIMIT n`.
+	// The `EXISTS` subquery keeps the join out of the projection, so each post
+	// id appears at most once (`World.no-duplicate-posts`).
+	let pids = posts::table
+		.filter(posts::status.eq(PostStatus::Live))
+		.filter(
+			posts::visibility
+				.eq(Visibility::Everyone)
+				.or(posts::visibility
+					.eq(Visibility::FollowersOnly)
+					.and(diesel::dsl::exists(
+						follows::table
+							.filter(follows::follower.eq(username))
+							.filter(follows::followee.eq(posts::author)),
+					))),
+		)
+		.select(posts::id)
+		.order(posts::id.desc())
+		.limit(n)
+		.load::<i64>(conn)?;
+
+	Ok(TimelineOutcome::Returned { pids })
+}
+
 #[cfg(test)]
 mod tests {
 	use std::path::Path;

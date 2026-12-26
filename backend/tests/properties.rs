@@ -17,7 +17,8 @@ use rocket::http::{ContentType, Status};
 use formal_twitter::api::{post_tweet_response, private_timeline_response};
 use formal_twitter::db::{MIGRATIONS, establish};
 use formal_twitter::posts::{
-	Post, PostStatus, PublishOutcome, TimelineOutcome, publish, read_personal_timeline,
+	Post, PostStatus, PublishOutcome, TimelineOutcome, publish, read_global_timeline,
+	read_personal_timeline,
 };
 use formal_twitter::schema::{accounts, follows, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
@@ -2179,4 +2180,148 @@ fn private_timeline_expired_maps_to_session_expired(_: i64) -> TestResult {
 		"{\"error\": \"session_expired\"}".to_string(),
 	);
 	TestResult::from_bool(expired == expected && expired.0 != returned.0)
+}
+
+// ---------------------------------------------------------------------------
+// The global timeline: Step.get-private-global-timeline /
+// Step.get-public-global-timeline (spec/Twitter.agda:566-581)
+//
+// The properties below mirror the two global-timeline `Step` rules and the
+// purity of the read, with matching proofs in `ImplProofs.agda`
+// (`global-timeline-valid-session-result-is-pipeline`,
+// `global-timeline-anonymous-returned-is-pipeline`,
+// `global-timeline-preserves-world`). The production function they exercise is
+// `posts::read_global_timeline`.
+// ---------------------------------------------------------------------------
+
+/// The reference implementation of `Step.get-private-global-timeline`'s
+/// result (`spec/Twitter.agda:566-574`):
+/// `take n ∘ filter (can-read-post before sid) ∘ World.newest-first`, over the
+/// generated world. Unlike the personal timeline there is no
+/// `follows-post-author` filter: every live post the session user can read is
+/// listed — `everyone`-visible posts, plus `followers-only` posts whose author
+/// the session user follows.
+fn spec_global_timeline_private(
+	posts: &[(i64, String, Visibility, PostStatus)],
+	follows: &[(String, String)],
+	user: &str,
+	n: usize,
+) -> Vec<i64> {
+	let follows = |follower: &str, followee: &str| {
+		follows.iter().any(|(f, e)| f == follower && e == followee)
+	};
+	// World.newest-first: ids descending (the derived ORDER BY id DESC).
+	let mut newest_first: Vec<i64> = posts.iter().map(|(id, ..)| *id).collect();
+	newest_first.sort_unstable_by(|a, b| b.cmp(a));
+	newest_first
+		.into_iter()
+		.filter(|pid| {
+			let (_, author, visibility, status) = posts
+				.iter()
+				.find(|(id, ..)| id == pid)
+				.expect("post exists");
+			status == &PostStatus::Live
+				&& (*visibility == Visibility::Everyone
+					|| (*visibility == Visibility::FollowersOnly && follows(user, author)))
+		})
+		.take(n)
+		.collect()
+}
+
+/// Mirrors `ImplProofs.global-timeline-valid-session-result-is-pipeline` (the
+/// `forall` of `Step.get-private-global-timeline`): with a valid session,
+/// `read_global_timeline` returns `returned-timeline` of exactly
+/// `take n ∘ filter (can-read-post before sid) ∘ World.newest-first` — live
+/// posts readable by the session user (everyone-visible, or followers-only by
+/// followed authors), newest-first, truncated to `n`.
+#[quickcheck]
+fn global_timeline_private_matches_spec_pipeline(case: PersonalTimelineCase) -> TestResult {
+	let mut conn = mem();
+	seed_personal_timeline_case(&mut conn, &case);
+
+	let outcome = read_global_timeline(&mut conn, Some(case.sid), case.n as i64)
+		.expect("reading the global timeline must not error");
+	// A valid session concludes `returned-timeline`, never `expired`
+	// (`ImplProofs.global-timeline-valid-session-result-is-pipeline`).
+	let TimelineOutcome::Returned { pids } = outcome else {
+		return TestResult::failed();
+	};
+
+	TestResult::from_bool(
+		pids == spec_global_timeline_private(&case.posts, &case.follows, &case.user, case.n),
+	)
+}
+
+/// The reference implementation of `Step.get-public-global-timeline`'s result
+/// (`spec/Twitter.agda:576-581`):
+/// `take n ∘ filter (is-post-public before) ∘ World.newest-first` —
+/// `everyone`-visible live posts only (`is-post-public`,
+/// `spec/Twitter.agda:340-348`), newest-first, truncated to `n`.
+fn spec_global_timeline_public(
+	posts: &[(i64, String, Visibility, PostStatus)],
+	n: usize,
+) -> Vec<i64> {
+	// World.newest-first: ids descending (the derived ORDER BY id DESC).
+	let mut newest_first: Vec<i64> = posts.iter().map(|(id, ..)| *id).collect();
+	newest_first.sort_unstable_by(|a, b| b.cmp(a));
+	newest_first
+		.into_iter()
+		.filter(|pid| {
+			let (_, _, visibility, status) = posts
+				.iter()
+				.find(|(id, ..)| id == pid)
+				.expect("post exists");
+			status == &PostStatus::Live && *visibility == Visibility::Everyone
+		})
+		.take(n)
+		.collect()
+}
+
+/// Mirrors `ImplProofs.global-timeline-anonymous-returned-is-pipeline` (the
+/// `forall` of `Step.get-public-global-timeline`, stated conditionally): an
+/// anonymous read (`read_global_timeline` with no session) that concludes
+/// `returned-timeline` lists exactly `take n ∘ filter (is-post-public before)
+/// ∘ World.newest-first` — live `everyone`-visible posts, newest-first,
+/// truncated to `n`. The `expired` branch is not pinned: `Step.failed-access`
+/// is vacuously applicable to the anonymous command (`extract-sid` is
+/// `nothing`).
+#[quickcheck]
+fn global_timeline_public_matches_spec_pipeline(case: PersonalTimelineCase) -> TestResult {
+	let mut conn = mem();
+	seed_personal_timeline_case(&mut conn, &case);
+
+	let outcome = read_global_timeline(&mut conn, None, case.n as i64)
+		.expect("the anonymous global timeline read must not error");
+
+	TestResult::from_bool(match outcome {
+		TimelineOutcome::Returned { pids } => {
+			pids == spec_global_timeline_public(&case.posts, case.n)
+		}
+		TimelineOutcome::Expired => true,
+	})
+}
+
+/// Mirrors `ImplProofs.global-timeline-preserves-world`: every `Step` rule for
+/// `read-global-timeline` (`get-private-global-timeline`,
+/// `get-public-global-timeline`, `failed-access`) concludes
+/// `before → before`, so the global-timeline read is pure — the whole
+/// materialized `World` is identical before and after the call, for an
+/// anonymous, valid, and invalid session alike.
+#[quickcheck]
+fn global_timeline_preserves_world(case: PersonalTimelineCase) -> TestResult {
+	let mut conn = mem();
+	seed_personal_timeline_case(&mut conn, &case);
+
+	let before = world_view(&mut conn);
+	let _ = read_global_timeline(&mut conn, Some(case.sid), case.n as i64);
+	let _ = read_global_timeline(&mut conn, None, case.n as i64);
+	let after = world_view(&mut conn);
+
+	TestResult::from_bool(
+		after.posts == before.posts
+			&& after.newest_first == before.newest_first
+			&& after.accounts == before.accounts
+			&& after.sessions == before.sessions
+			&& after.follows == before.follows,
+	)
 }
