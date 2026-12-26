@@ -8,6 +8,9 @@
 //! account and an active session in a temporary database, publish a tweet over
 //! HTTP, then request that session's personal timeline and assert the new
 //! tweet's id is present.
+//! [`three_posts_appear_newest_first_in_personal_timeline`] is the multi-tweet
+//! variant: three published tweets come back from the personal timeline in
+//! `World.newest-first` order.
 //!
 //! Spec content: no new proofs. The personal timeline is
 //! `Step.get-personal-timeline` (`spec/Twitter.agda:555`), whose pipeline is
@@ -88,6 +91,73 @@ fn published_tweet_appears_in_personal_timeline() {
 	assert_eq!(
 		resp.body_str(),
 		"{\"timeline\": [1]}",
+		"reading the timeline leaves the world unchanged"
+	);
+}
+
+/// Three tweets are published over HTTP in sequence, and the session's personal
+/// timeline lists all three ids newest-first — `tweet-c`, `tweet-b`, `tweet-a`.
+///
+/// Same flow as [`published_tweet_appears_in_personal_timeline`], but with
+/// three posts, so the ordering of `World.newest-first` (`spec/Twitter.agda:70`)
+/// is actually observed: `Step.successful-post` (`spec/Twitter.agda:389`)
+/// prepends each new pid to `World.newest-first`, and
+/// `Step.get-personal-timeline` (`spec/Twitter.agda:555`) reads that list
+/// newest-first without reordering. The account and its self-follow are seeded
+/// first, so every post's author is followed by the session user
+/// (`follows-post-author`, `spec/Twitter.agda:364`).
+#[test]
+fn three_posts_appear_newest_first_in_personal_timeline() {
+	let server = Server::start();
+	seed_session(server.db_path(), "alice", 1, true);
+	seed_self_follow(server.db_path(), "alice");
+
+	// Publish three tweets, each a `to-request` body (`Interface.agda:53-58`):
+	// the session token line, then the text. Every one reports the id of the
+	// post it created (`ImplProofs.post-tweet-created-maps-to-tweet-id`), and a
+	// fresh database hands out the pids 1, 2, 3 in order, so the exact bodies
+	// are asserted rather than just "some id".
+	let tweets = ["1\ntweet-a\n", "1\ntweet-b\n", "1\ntweet-c\n"];
+	let expected_ids = ["1", "2", "3"];
+	for (body, tweet_id) in tweets.iter().zip(&expected_ids) {
+		let resp = server.post("/api/post-tweet", CONTENT_TYPE, body);
+		assert_eq!(resp.status_code(), 200, "a valid session creates the post");
+		assert_eq!(resp.header("content-type"), Some("application/json"));
+		assert_eq!(
+			resp.body_str(),
+			format!("{{\"tweet_id\": \"{tweet_id}\"}}"),
+			"the created post's id is reported (fresh db ⇒ successive pids)"
+		);
+	}
+
+	// Read the personal timeline: the request body is the token line plus the
+	// count (`Interface.agda:162-170`), and the response holds the
+	// `returned-timeline` ids of the pipeline's output
+	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`). All
+	// three tweets are readable (the self-follow makes their author the session
+	// user) and come back most-recent-first
+	// (`ImplProofs.private-timeline-returned-maps-to-timeline` renders the
+	// ids bare, in the order of `World.newest-first`).
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n10\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session returns the personal timeline"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2, 1]}",
+		"the three tweets are listed most-recent-first"
+	);
+
+	// Reading changed nothing (`ImplProofs.private-timeline-preserves-world`):
+	// the same timeline is served again.
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n10\n");
+	assert_eq!(resp.status_code(), 200, "the timeline is served again");
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2, 1]}",
 		"reading the timeline leaves the world unchanged"
 	);
 }
