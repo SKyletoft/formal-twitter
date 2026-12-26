@@ -1455,9 +1455,11 @@ fn expired_publish_preserves_world(case: ExpiredPublishCase) -> TestResult {
 }
 
 /// A generated sequence of publishes by one valid session: random texts,
-/// random default visibility for the account, and a random `split` index at
-/// which a restart may happen (the first `split` texts are published before
-/// the restart, the rest after — only the bootstrap test uses `split`).
+/// random default visibility for the account, a random set of pre-existing
+/// post ids — the world the first publish prepends *onto* — and a random
+/// `split` index at which a restart may happen (the first `split` texts are
+/// published before the restart, the rest after — only the bootstrap test uses
+/// `split`).
 #[derive(Clone, Debug)]
 struct SuccessivePublishCase {
 	username: String,
@@ -1465,6 +1467,7 @@ struct SuccessivePublishCase {
 	visibility: Visibility,
 	sid: i64,
 	texts: Vec<String>,
+	seeded_posts: Vec<i64>,
 	split: usize,
 }
 
@@ -1476,7 +1479,14 @@ impl Arbitrary for SuccessivePublishCase {
 		} else {
 			Visibility::FollowersOnly
 		};
-		let texts: Vec<String> = (0..(1 + usize::arbitrary(g) % 5))
+		// Distinct pre-existing ids (`World.post-at` of the before-world). They
+		// stay far below the `AUTOINCREMENT` range the allocator will use, so
+		// they are the *older* posts the sequence prepends in front of.
+		let mut seeded = BTreeSet::new();
+		while seeded.len() < usize::arbitrary(g) % 6 {
+			seeded.insert(1 + i64::arbitrary(g) % 100);
+		}
+		let texts: Vec<String> = (0..(1 + usize::arbitrary(g) % 8))
 			.map(|_| small_name(g))
 			.collect();
 		let split = usize::arbitrary(g) % (texts.len() + 1);
@@ -1486,25 +1496,53 @@ impl Arbitrary for SuccessivePublishCase {
 			visibility,
 			sid: 1,
 			texts,
+			seeded_posts: seeded.into_iter().collect(),
 			split,
 		}
 	}
 }
 
-/// Mirrors `ImplProofs.published-tweet-has-fresh-pid` and
-/// `ImplProofs.successive-publishes-allocate-distinct-pids`: every publish
-/// returns a pid that was absent before (`World.post-at before pid ≡ nothing`,
-/// `pid ∉ World.newest-first before` — `PostIsNew`), successive publishes
-/// never repeat a pid, every pid ends up with a stored post
-/// (`World.only-valid-posts`), and the derived `newest-first` is
-/// duplicate-free (`World.no-duplicate-posts`,
-/// `ImplProofs.publish-preserves-no-duplicate-posts`) and equals the reverse
-/// creation order (the spec's prepend).
+/// Seeds the pre-existing world (`World.post-at`, hence the derived
+/// `World.newest-first before`) with already-used ids, so a publish sequence
+/// prepends onto a non-empty `newest-first`.
+fn seed_prepopulated_world(conn: &mut SqliteConnection, seeded: &[i64]) {
+	for id in seeded {
+		seed_post_row(conn, *id);
+	}
+}
+
+/// Mirrors `ImplProofs.published-tweet-has-fresh-pid`,
+/// `ImplProofs.successive-publishes-allocate-distinct-pids` and the
+/// sequence lemmas `ImplProofs.chain-pids-distinct`,
+/// `ImplProofs.chain-newest-first`, and
+/// `ImplProofs.chain-newest-first-unique`, over an arbitrary publish sequence
+/// on an arbitrary (possibly non-empty) starting world:
+///
+/// - every publish returns a pid that was absent before
+///   (`World.post-at before pid ≡ nothing`, `pid ∉ World.newest-first before` —
+///   `PostIsNew`, `chain-pids-fresh-after`);
+/// - the pids ascend (`AUTOINCREMENT` never reuses or reorders an id — the
+///   allocator's guarantee, which the spec's `CreateNew` freshness does not
+///   state);
+/// - all pids are distinct (`chain-pids-distinct`) and every pid ends up with a
+///   stored post (`World.only-valid-posts`);
+/// - the derived `newest-first` (`SELECT id FROM posts ORDER BY id DESC`) is
+///   `prepend-all pids (newest-first before)` — the reversed publish pids
+///   followed by the pre-existing ids, descending (`chain-newest-first`) — and
+///   is duplicate-free (`World.no-duplicate-posts` over the whole sequence,
+///   `chain-newest-first-unique`).
 #[quickcheck]
 fn successive_publishes_allocate_fresh_pids(case: SuccessivePublishCase) -> TestResult {
 	let mut conn = mem();
 	seed_account_with_visibility(&mut conn, &case.username, &case.password, case.visibility);
 	seed_active_session(&mut conn, case.sid, &case.username);
+
+	// `World.newest-first before`: the pre-existing posts, newest id first.
+	let mut seeded_desc = case.seeded_posts.clone();
+	seeded_desc.sort_unstable();
+	seeded_desc.reverse();
+	seed_prepopulated_world(&mut conn, &case.seeded_posts);
+	let newest_before_all = newest_first(&mut conn);
 
 	let mut pids: Vec<i64> = Vec::with_capacity(case.texts.len());
 	for text in &case.texts {
@@ -1518,19 +1556,28 @@ fn successive_publishes_allocate_fresh_pids(case: SuccessivePublishCase) -> Test
 		if newest_before.contains(&pid) || pids.contains(&pid) {
 			return TestResult::failed();
 		}
+		// Ascending: strictly newer than every pid allocated so far.
+		if pids.last().is_some_and(|previous| pid <= *previous) {
+			return TestResult::failed();
+		}
 		pids.push(pid);
 	}
 
-	let expected_newest_first: Vec<i64> = pids.iter().rev().cloned().collect();
+	// `chain-newest-first`: `prepend-all pids (newest-first before)`.
+	let mut expected_newest_first = pids.iter().rev().cloned().collect::<Vec<i64>>();
+	expected_newest_first.extend_from_slice(&seeded_desc);
 	let all_stored = pids
 		.iter()
 		.all(|pid| published_post(&mut conn, *pid).is_some());
+	let newest = newest_first(&mut conn);
 	TestResult::from_bool(
-		unique_i64(&pids)
+		unique_i64(&case.seeded_posts)
+			&& newest_before_all == seeded_desc
+			&& unique_i64(&pids)
 			&& pids.len() == case.texts.len()
 			&& all_stored
-			&& unique_i64(&newest_first(&mut conn))
-			&& newest_first(&mut conn) == expected_newest_first,
+			&& unique_i64(&newest)
+			&& newest == expected_newest_first,
 	)
 }
 
@@ -1650,40 +1697,50 @@ fn bootstrap_persists_published_post(case: PublishTweetCase) -> TestResult {
 	)
 }
 
-/// Mirrors `ImplProofs.successive-publishes-allocate-distinct-pids` and
+/// Mirrors `ImplProofs.chain-pids-distinct`,
+/// `ImplProofs.successive-publishes-allocate-distinct-pids` and
 /// `ImplProofs.published-tweet-has-fresh-pid`, applied across a reentrant
 /// restart: the pid allocator state is part of the persistent database, so
-/// publishes before and after a restart all receive fresh, distinct pids —
-/// a pid allocated after the restart is absent from the stored world
+/// publishes before and after a restart all receive fresh, distinct, ascending
+/// pids — a pid allocated after the restart is absent from the stored world
 /// (`World.post-at before pid ≡ nothing`, `pid ∉ World.newest-first before`)
 /// exactly as one allocated before it. The restart itself is the
 /// `migration-preserves-post-invariants` preservation lemma (the stored world,
-/// including the account and session, is unchanged).
+/// including the account, session, and the pre-existing posts, is unchanged).
 #[quickcheck]
 fn fresh_pid_allocation_survives_restart(case: SuccessivePublishCase) -> TestResult {
 	let path = unique_temp_db("bootstrap-fresh-pid");
 
-	// First lifetime: seed the account/session and publish the first `split` texts.
+	// First lifetime: seed the account/session and the pre-existing world, and
+	// publish the first `split` texts.
 	let db = bootstrap(&path).expect("first bootstrap");
 	let mut pids: Vec<i64> = Vec::with_capacity(case.texts.len());
 	{
 		let mut conn = db.lock().expect("lock managed connection");
 		seed_account_with_visibility(&mut conn, &case.username, &case.password, case.visibility);
 		seed_active_session(&mut conn, case.sid, &case.username);
+		seed_prepopulated_world(&mut conn, &case.seeded_posts);
 		for text in &case.texts[..case.split] {
 			let outcome = publish(&mut conn, case.sid, text)
 				.expect("publishing with a valid session must not error");
 			let PublishOutcome::Created { pid } = outcome else {
 				return TestResult::failed();
 			};
+			if case.seeded_posts.contains(&pid)
+				|| pids.contains(&pid)
+				|| pids.last().is_some_and(|previous| pid <= *previous)
+			{
+				return TestResult::failed();
+			}
 			pids.push(pid);
 		}
 	}
 	drop(db);
 
 	// Restart: the allocator state persists, so the remaining publishes still
-	// receive fresh pids — absent from the (persisted) derived newest-first —
-	// and distinct from every pid allocated before the restart.
+	// receive fresh, ascending pids — absent from the (persisted) derived
+	// newest-first, and above the pre-existing ids — and distinct from every pid
+	// allocated before the restart.
 	let db2 = bootstrap(&path).expect("bootstrap from an existing database");
 	{
 		let mut conn = db2.lock().expect("lock managed connection");
@@ -1694,7 +1751,10 @@ fn fresh_pid_allocation_survives_restart(case: SuccessivePublishCase) -> TestRes
 			let PublishOutcome::Created { pid } = outcome else {
 				return TestResult::failed();
 			};
-			if newest_before.contains(&pid) || pids.contains(&pid) {
+			if newest_before.contains(&pid)
+				|| pids.contains(&pid)
+				|| pids.last().is_some_and(|previous| pid <= *previous)
+			{
 				return TestResult::failed();
 			}
 			pids.push(pid);

@@ -32,8 +32,13 @@
 //! `ImplProofs.published-tweet-visibility-determined-by-account`,
 //! `ImplProofs.published-tweet-has-fresh-pid`,
 //! `ImplProofs.successive-publishes-allocate-distinct-pids`,
-//! `ImplProofs.expired-publish-preserves-world`, and (already existing)
-//! `ImplProofs.publish-preserves-no-duplicate-posts`.
+//! `ImplProofs.expired-publish-preserves-world`,
+//! `ImplProofs.publish-preserves-no-duplicate-posts`, and — for an arbitrary
+//! publish sequence — `ImplProofs.chain-pids-distinct` (every pid is fresh),
+//! `ImplProofs.chain-newest-first` (the derived `ORDER BY id DESC` list is the
+//! fold of the spec's prepend clause), and
+//! `ImplProofs.chain-newest-first-unique` (`World.no-duplicate-posts` survives
+//! the whole sequence).
 
 use diesel::prelude::*;
 use diesel::sql_types::Text;
@@ -175,6 +180,28 @@ mod tests {
 			.expect("seed account");
 	}
 
+	/// Seed one post under an explicit id: a post that is already in
+	/// `World.post-at` (and hence in `World.newest-first`) before any publish.
+	fn seed_post(conn: &mut SqliteConnection, id: i64) {
+		diesel::insert_into(posts::table)
+			.values((
+				posts::id.eq(id),
+				posts::author.eq("bob"),
+				posts::text.eq("pre-existing"),
+				posts::visibility.eq(Visibility::Everyone),
+				posts::status.eq(PostStatus::Live),
+				posts::parent_id.eq(None::<i64>),
+			))
+			.execute(conn)
+			.expect("seed post");
+	}
+
+	/// `World.no-duplicate-posts` on an id list: no id occurs twice.
+	fn unique(xs: &[i64]) -> bool {
+		let mut seen = std::collections::BTreeSet::new();
+		xs.iter().all(|x| seen.insert(*x))
+	}
+
 	fn all_posts(conn: &mut SqliteConnection) -> Vec<Post> {
 		posts::table
 			.order(posts::id.asc())
@@ -190,7 +217,18 @@ mod tests {
 			.expect("load post")
 	}
 
-	/// The derived `World.newest-first`: `SELECT id FROM posts ORDER BY id DESC`.
+	/// The derived `World.newest-first` of `spec/Twitter.agda`: the ids of all
+	/// stored posts, newest first — `SELECT id FROM posts ORDER BY id DESC`.
+	///
+	/// `World.newest-first` is a component of the spec's `World` record, mutated
+	/// by `Step.successful-post` (`pid ∷ World.newest-first before ≡
+	/// World.newest-first after`) and read by the timeline rules. Reading it
+	/// back in id-descending order is what reproduces the spec's prepend order
+	/// over a sequence: `ImplProofs.chain-newest-first` states the fold,
+	/// `ImplProofs.chain-newest-first-unique` that the list stays
+	/// duplicate-free. Posts are never removed (`reap-tombstones` is commented
+	/// out in the spec and `delete` only flips `status`), so no filter belongs
+	/// here.
 	fn newest_first(conn: &mut SqliteConnection) -> Vec<i64> {
 		posts::table
 			.select(posts::id)
@@ -383,13 +421,14 @@ mod tests {
 		);
 	}
 
-	/// Mirrors `ImplProofs.published-tweet-has-fresh-pid` and
-	/// `ImplProofs.successive-publishes-allocate-distinct-pids` (and, for the
-	/// duplicate-free final list, the existing
-	/// `ImplProofs.publish-preserves-no-duplicate-posts`): successive publishes
-	/// get distinct, increasing pids, each post is stored (`PostIsNew`), and
-	/// the derived `newest-first` (`ORDER BY id DESC`) reproduces the spec's
-	/// prepend order.
+	/// Mirrors `ImplProofs.published-tweet-has-fresh-pid`,
+	/// `ImplProofs.successive-publishes-allocate-distinct-pids`, and the
+	/// sequence lemmas `ImplProofs.chain-pids-distinct` /
+	/// `ImplProofs.chain-newest-first`: successive publishes get fresh,
+	/// strictly ascending pids, each post is stored (`PostIsNew`), and the
+	/// derived `newest-first` (`ORDER BY id DESC`) reproduces the spec's
+	/// prepend order (`pidₙ₋₁ ∷ … ∷ pid₀`), read back with
+	/// `SELECT id FROM posts ORDER BY id DESC`.
 	#[test]
 	fn successive_publishes_get_fresh_ids() {
 		let mut conn = mem();
@@ -403,6 +442,13 @@ mod tests {
 				panic!("a valid session must create a post")
 			};
 			assert!(!pids.contains(&pid), "pids must be distinct");
+			if let Some(previous) = pids.last() {
+				assert!(
+					pid > *previous,
+					"the AUTOINCREMENT allocator hands out ascending ids \
+					 (newest-first is ORDER BY id DESC)"
+				);
+			}
 			pids.push(pid);
 		}
 		let expected_newest_first: Vec<i64> = pids.iter().rev().cloned().collect();
@@ -417,6 +463,59 @@ mod tests {
 				"every pid must have a stored post"
 			);
 		}
+	}
+
+	/// The sequence version of the ordering, on a non-empty world: publishing
+	/// onto a `newest-first` that already holds posts folds the spec's prepend
+	/// clause over the whole sequence
+	/// (`ImplProofs.chain-newest-first`:
+	/// `newest-first after ≡ prepend-all pids (newest-first before)`), and the
+	/// list stays duplicate-free (`ImplProofs.chain-newest-first-unique`, i.e.
+	/// `World.no-duplicate-posts` survives n prepends). The pre-existing posts
+	/// have older (smaller) ids, so `ORDER BY id DESC` lists them after the
+	/// freshly published ones, in descending id order.
+	#[test]
+	fn successive_publishes_prepend_onto_existing_world() {
+		let mut conn = mem();
+		register(&mut conn, "alice", "secret").expect("register alice");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+
+		// A pre-existing world: three posts with explicit (older) ids.
+		for id in [4, 2, 9] {
+			seed_post(&mut conn, id);
+		}
+		let seeded = newest_first(&mut conn);
+		assert_eq!(seeded, vec![9, 4, 2], "ORDER BY id DESC over the seed");
+
+		let mut pids = Vec::new();
+		for text in ["a", "b", "c", "d"] {
+			let PublishOutcome::Created { pid } = publish(&mut conn, 1, text).expect("publish")
+			else {
+				panic!("a valid session must create a post")
+			};
+			assert!(
+				!seeded.contains(&pid) && !pids.contains(&pid),
+				"every pid must be fresh (PostIsNew.was-absent)"
+			);
+			assert!(
+				pid > *seeded.iter().max().expect("seeded world is non-empty"),
+				"the allocator never reuses or reorders an existing id"
+			);
+			if let Some(previous) = pids.last() {
+				assert!(pid > *previous, "pids ascend with each publish");
+			}
+			pids.push(pid);
+		}
+
+		// `prepend-all pids (newest-first before)`.
+		let mut expected = pids.iter().rev().cloned().collect::<Vec<i64>>();
+		expected.extend_from_slice(&seeded);
+		let newest = newest_first(&mut conn);
+		assert_eq!(newest, expected, "the spec's prepend fold");
+		assert!(
+			unique(&newest),
+			"newest-first stays duplicate-free over the whole sequence"
+		);
 	}
 
 	/// The program must be reentrant: a post published on a persistent
