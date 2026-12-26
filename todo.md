@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Integration test covering publish, timeline order, and restart-persistence
+- [ ] Integration test: publishing a tweet via the API makes it appear on the poster's timeline
+- [ ] Integration test: timeline endpoint returns tweets in most-recent-first order across multiple publishes
+- [ ] Integration test: published tweets and timelines are fully persisted and still served correctly after restarting the server against the same database
 - [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
 - [ ] Unit tests and QuickCheck property tests for `publish`
