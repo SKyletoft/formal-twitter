@@ -3151,3 +3151,148 @@ fn read_post_denied_for_unfollowed_followers_only_instance() {
 		read_post(&mut conn, Some(fixture.sid), 1).expect("reading a post must not error");
 	assert_eq!(outcome, PostReadOutcome::Denied);
 }
+
+// ---------------------------------------------------------------------------
+// The pure timeline-model helpers: `World.newest-first` ordering
+// (`spec/Twitter.agda:70`), alongside `model_can_read_post` above
+// ---------------------------------------------------------------------------
+
+/// Pure model of the spec's ordering on `World.newest-first`
+/// (`spec/Twitter.agda:70`): the fixture posts sorted newest-first, i.e. by
+/// descending creation order. The spec's `Post` carries no timestamp, so
+/// creation order is the ascending post id (fresh, never-reused
+/// `AUTOINCREMENT` ids), and the `Step.successful-post` prepend fold
+/// (`pid ∷ World.newest-first before ≡ World.newest-first after`,
+/// `spec/Twitter.agda:385-397`) reads as descending id — the derived
+/// `ORDER BY id DESC` of `src/posts.rs`. The order depends only on the id,
+/// never on visibility, status, or author, and the output is duplicate-free
+/// for the unique-id fixtures of a valid `World`
+/// (`World.no-duplicate-posts`, `spec/Twitter.agda:106-107`).
+/// Mirrored by `ImplProofs.chain-newest-first-reversed-creation-order`.
+fn model_newest_first(posts: &[(i64, String, Visibility, PostStatus)]) -> Vec<i64> {
+	let mut ids: Vec<i64> = posts.iter().map(|(id, ..)| *id).collect();
+	ids.sort_unstable_by(|a, b| b.cmp(a));
+	ids
+}
+
+/// Hand-built fixture for `model_newest_first`: scrambled ids with deliberately
+/// varied authors, visibilities and statuses. Asserts the exact newest-first
+/// order, that it is strictly decreasing and duplicate-free, that nothing is
+/// lost or invented, that the order is field-independent (the same ids with
+/// permuted other fields sort identically), and that it agrees with the spec's
+/// prepend fold computed the other way: inserting the ids at the head in
+/// ascending creation order (`Step.successful-post`'s `pid ∷ newest-first`)
+/// yields the same list — the Rust counterpart of
+/// `ImplProofs.chain-newest-first-reversed-creation-order`.
+#[test]
+fn model_newest_first_sorts_hand_built_fixture_newest_first() {
+	let posts = [
+		(5, "ana".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			2,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Deleted,
+		),
+		(
+			9,
+			"carol".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+		(
+			1,
+			"ana".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+	];
+	let ordered = model_newest_first(&posts);
+	assert_eq!(ordered, vec![9, 5, 2, 1]);
+	// Strictly decreasing: the derived `ORDER BY id DESC` order.
+	assert!(ordered.windows(2).all(|w| w[0] > w[1]));
+	// Duplicate-free (`World.no-duplicate-posts`).
+	assert!(unique_i64(&ordered));
+	// The sort is a faithful permutation of the input: same length and every
+	// input id present, so nothing is lost or invented — the ordering only
+	// rearranges the fixture's ids, never dropping or fabricating one.
+	assert_eq!(ordered.len(), posts.len());
+	for (id, ..) in &posts {
+		assert!(
+			ordered.contains(id),
+			"input id {id} must appear in the ordering"
+		);
+	}
+
+	// Field-independence: the same ids with permuted authors, visibilities and
+	// statuses sort identically — the order depends only on creation order
+	// (the id), never on the other fields.
+	let permuted = [
+		(
+			9,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Deleted,
+		),
+		(
+			1,
+			"carol".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+		(
+			5,
+			"ana".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(
+			2,
+			"ana".to_string(),
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		),
+	];
+	assert_eq!(model_newest_first(&permuted), ordered);
+
+	// The spec's prepend fold computed the other way: inserting each id at the
+	// head in ascending creation order (1, 2, 5, 9) — the fold of
+	// `Step.successful-post`'s `pid ∷ World.newest-first before ≡
+	// World.newest-first after` — yields the same list.
+	let mut prepend_fold: Vec<i64> = Vec::new();
+	for id in [1, 2, 5, 9] {
+		prepend_fold.insert(0, id);
+	}
+	assert_eq!(
+		prepend_fold, ordered,
+		"the prepend fold must equal the sorted order"
+	);
+}
+
+/// Boundaries of `model_newest_first`: the empty fixture sorts to the empty
+/// list (the empty `World.newest-first` of a world with no posts), a single
+/// post sorts to a singleton (`Step.successful-post`'s prepend onto `[]`), and
+/// an already-descending fixture is unchanged — the sort is total and
+/// deterministic. Mirrored by
+/// `ImplProofs.chain-newest-first-reversed-creation-order` at the empty and
+/// singleton chains.
+#[test]
+fn model_newest_first_boundaries_are_empty_and_single() {
+	let empty: [(i64, String, Visibility, PostStatus); 0] = [];
+	assert_eq!(model_newest_first(&empty), Vec::<i64>::new());
+
+	let single = [(7, "ana".to_string(), Visibility::Everyone, PostStatus::Live)];
+	assert_eq!(model_newest_first(&single), vec![7]);
+
+	let already_descending = [
+		(6, "ana".to_string(), Visibility::Everyone, PostStatus::Live),
+		(4, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			2,
+			"carol".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+	];
+	assert_eq!(model_newest_first(&already_descending), vec![6, 4, 2]);
+}

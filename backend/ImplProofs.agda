@@ -800,6 +800,43 @@ chain-newest-first-unique {before = before} {after} {pid ∷ _} {txt ∷ _}
           (fresh-pid-not-in-newest-first {before} {pid} (PostIsNew.was-absent pin))
           uq))
 
+-- Helper for `chain-newest-first-reversed-creation-order`: `rev-go acc pids`
+-- prepends `pids` (in creation order) onto `acc`, newest first.
+rev-go : List PostId → List PostId → List PostId
+rev-go acc []       = acc
+rev-go acc (x ∷ xs) = rev-go (x ∷ acc) xs
+
+-- The fold of the prepend clause equals the reversal: prepending a
+-- creation-order list onto any accumulator yields that list reversed.
+prepend-all-rev :
+  ∀ (pids acc : List PostId) →
+  prepend-all pids acc ≡ rev-go acc pids
+prepend-all-rev []           acc = refl
+prepend-all-rev (pid ∷ pids) acc = prepend-all-rev pids (pid ∷ acc)
+
+-- The spec content of `model_newest_first` (tests/properties.rs): publishing a
+-- fixture's posts in creation order onto an empty `newest-first` — the
+-- `Step.successful-post` prepend fold (`pid ∷ World.newest-first before ≡
+-- World.newest-first after`, spec/Twitter.agda:385-397) over the whole chain —
+-- leaves `newest-first` equal to the creation-order ids reversed, i.e. newest
+-- first. Since creation order is the ascending, never-reused `AUTOINCREMENT` id
+-- (the allocator's guarantee above), that reversal is exactly the descending-id
+-- list the helper sorts the fixture into.
+--
+-- Unit tests: model_newest_first_sorts_hand_built_fixture_newest_first (the
+-- prepend-fold agreement over the hand-built fixture, plus the strictly
+-- decreasing and duplicate-free shape),
+-- model_newest_first_boundaries_are_empty_and_single (the empty and singleton
+-- chains).
+chain-newest-first-reversed-creation-order :
+  ∀ {before after : World} {pids : List PostId} {txts : List String} →
+  PublishChain before pids txts after →
+  World.newest-first before ≡ [] →
+  World.newest-first after ≡ rev-go [] pids
+chain-newest-first-reversed-creation-order {before} {after} {pids} {txts} chain empty =
+  trans (chain-newest-first chain)
+        (trans (cong (prepend-all pids) empty) (prepend-all-rev pids []))
+
 -- `Step.failed-access` applied to `publish`: a publish whose sid has no
 -- valid session steps `before → before` with result `expired`, so the
 -- `Expired` path writes nothing — the property test checks the `posts` table
