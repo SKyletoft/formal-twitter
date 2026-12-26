@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with G–L, with its starting line number.
+- [ ] In backend/src/schema.rs, locate the diesel::table! block for the table named replies and record the line number where it begins.
+- [ ] In backend/src/schema.rs, report the exact contents of the line immediately above the diesel::table! block for the replies table, or "none" if that block begins on line 1.
+- [ ] In backend/src/schema.rs, determine whether the diesel::table! block for the replies table has an intervening line above it, reporting "none" if it starts on line 1 or directly follows another block with no line between them.
+- [ ] In backend/src/schema.rs, state whether the diesel::table! block for the replies table is separated from a preceding diesel::table! block by at least one line, reporting "none" if there is no preceding block or no intervening line.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with M–R, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with S–Z, with its starting line number.
 - [ ] Search all files under `backend/migrations` for a SQL table named `replies` and report any matching file paths.
