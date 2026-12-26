@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add automated performance benchmarks and repeated-request timing for timeline endpoints and frontend hydration under the Nix devShell
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/login`, `POST /api/signup`, and `POST /api/logout`
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/post-reply`, `POST /api/delete-tweet`, `POST /api/like-tweet`, and `POST /api/unlike-tweet`
 - [ ] Add validation-order and failure-precedence tests, exact error-response mapping tests, and `Interface` `from-input`/`to-request`/`to-output` mapping tests with aligned `ImplProofs.agda` proofs
@@ -244,6 +243,7 @@
 - [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [ ] Add optional timeline hydration on the backend: response serialization with an optional `tweets` map, `hydrate` support on timeline endpoints, and a batch tweet lookup endpoint, with tests and aligned `ImplProofs.agda` proofs
 - [ ] Configure `nix run` for the backend and frontend and verify flake packaging
+- [ ] Update frontend timeline and reply rendering to consume hydrated tweet data instead of per-ID get-tweet requests, cache rendered tweet data across re-renders and reply expansion, replace `parseResponse`'s quote substitution and regex fallback with proper JSON parsing, and add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
