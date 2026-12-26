@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add unit tests in the Rust backend for loading and saving reply references, including multiple replies to one post and rejection of duplicate, self-referential, or missing-post reply rows.
 - [ ] Implement a SQLite post-store round-trip operation that saves posts with authors, text, visibility, deletion status, parent links, reply references, and used post IDs into one database connection and reloads an equivalent post map and used-ID set.
 - [ ] Add unit tests in the Rust backend for loading and saving individual posts, covering every `Post` field and both live and deleted statuses.
 - [ ] Add unit tests in the Rust backend for loading and saving parent links, including posts with no parent, posts with a valid parent, and rows with missing parent references.
@@ -244,6 +243,7 @@
 - [ ] Implement a SQLite post loader in the Rust backend that reads every `posts` row and returns `Post` values containing author, text, visibility, and live/deleted status, reporting malformed stored values as errors.
 - [ ] Implement SQLite loading of `posts.parent_id` into `Post.parent` as an optional post identifier and report references to missing parent posts as corruption errors.
 - [ ] Implement SQLite saving of the complete `used_post_ids` set, inserting missing identifiers and deleting identifiers no longer present while preserving existing post rows.
+- [ ] Implement SQLite saving of reply relationships by replacing the persisted `replies` rows for a post's reply list while preserving uniqueness and rejecting self-replies or duplicate children.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
