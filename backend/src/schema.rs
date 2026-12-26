@@ -71,6 +71,20 @@ pub fn line_above_replies_table<'a>(schema_lines: &[&'a str]) -> Option<&'a str>
 	}
 }
 
+/// Reports the 1-based line number and full text of the line immediately above
+/// the first `diesel::table!` invocation in `_schema_lines`, or `None` if there
+/// is no such invocation or it begins on line 1.
+pub fn line_above_first_diesel_table<'a>(schema_lines: &'a [&'a str]) -> Option<(usize, &'a str)> {
+	let start = schema_lines
+		.iter()
+		.position(|line| line.trim_start().starts_with("diesel::table!"))?;
+	if start == 0 {
+		None
+	} else {
+		Some((start, schema_lines[start - 1]))
+	}
+}
+
 /// Reports the lines strictly between the `diesel::table!` block for the
 /// `replies` table and the nearest preceding `diesel::table!` block in
 /// `_schema_lines`, or `None` (`"none"`) if there is no preceding table block
@@ -158,7 +172,10 @@ mod tests {
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
-	use super::{line_above_replies_table, lines_between_replies_and_preceding_table};
+	use super::{
+		line_above_first_diesel_table, line_above_replies_table,
+		lines_between_replies_and_preceding_table,
+	};
 
 	fn schema_lines() -> Vec<&'static str> {
 		include_str!("schema.rs").lines().collect()
@@ -456,6 +473,57 @@ mod tests {
 		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
 			empty_shrinker()
 		}
+	}
+
+	// The first diesel::table! invocation in schema.rs begins on line 6, so the
+	// line immediately above it is line 5.
+	#[test]
+	fn reports_line_number_and_text_above_first_diesel_table_in_real_schema() {
+		assert_eq!(
+			line_above_first_diesel_table(&schema_lines()),
+			Some((5, "// exact spellings 'everyone' and 'followers_only'."))
+		);
+	}
+
+	// A schema with no diesel::table! invocation has no preceding line to
+	// report.
+	#[test]
+	fn reports_none_when_no_diesel_table_invocation_exists() {
+		let lines = ["// comment", "pub fn main() {}"];
+		assert_eq!(line_above_first_diesel_table(&lines), None);
+	}
+
+	// If the first diesel::table! invocation is on line 1, there is no line
+	// above it.
+	#[test]
+	fn reports_none_when_first_diesel_table_is_on_line_one() {
+		let lines = ["diesel::table! {", "\tposts (id) {", "\t}", "}"];
+		assert_eq!(line_above_first_diesel_table(&lines), None);
+	}
+
+	// The report refers to the first invocation, not a later one, and ignores
+	// commented-out macro text.
+	#[test]
+	fn reports_line_above_first_diesel_table_not_later_invocations() {
+		let lines = [
+			"// diesel::table! {",
+			"// first line above",
+			"diesel::table! {",
+			"\tfirst (id) {",
+			"\t\tid -> Integer,",
+			"\t}",
+			"}",
+			"// between",
+			"diesel::table! {",
+			"\tsecond (id) {",
+			"\t\tid -> Integer,",
+			"\t}",
+			"}",
+		];
+		assert_eq!(
+			line_above_first_diesel_table(&lines),
+			Some((2, "// first line above"))
+		);
 	}
 
 	// The line directly above the replies table block in schema.rs is blank.
