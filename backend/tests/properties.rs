@@ -3303,3 +3303,231 @@ fn model_newest_first_boundaries_are_empty_and_single() {
 	];
 	assert_eq!(model_newest_first(&already_descending), vec![6, 4, 2]);
 }
+
+// ---------------------------------------------------------------------------
+// The pure timeline-model helpers: `take n` of the personal-timeline pipeline
+// (`spec/Twitter.agda:555-564`), composing `model_newest_first` and
+// `model_can_read_post` above
+// ---------------------------------------------------------------------------
+
+/// Pure model of `Step.get-personal-timeline`'s result list
+/// (`spec/Twitter.agda:555-564`): `take n ∘ filterᵇ (follows-post-author
+/// before user) ∘ filter (can-read-post before sid) ∘ World.newest-first`,
+/// applied right-to-left over the fixture — the posts ordered newest-first via
+/// `model_newest_first`, filtered by `model_can_read_post` (which already
+/// requires `status == live` and the `can-read-post` visibility and follow
+/// condition, `spec/Twitter.agda:283-338`), then by the session user following
+/// the post's author (`follows-post-author`, `spec/Twitter.agda:364-367` — a
+/// missing post is not followed), and finally truncated with `take n`: exactly
+/// `min(n, count)` entries. No database access — the fixture is the `World`.
+/// Mirrored by `ImplProofs.private-timeline-valid-session-result-is-pipeline`,
+/// `personal-pipeline-take-zero`, `personal-pipeline-take-beyond`, and
+/// `take-of-length-or-more`.
+fn model_take_n_personal_timeline(
+	posts: &[(i64, String, Visibility, PostStatus)],
+	follows: &[(String, String)],
+	user: &str,
+	n: usize,
+) -> Vec<i64> {
+	model_newest_first(posts)
+		.into_iter()
+		.filter(|pid| model_can_read_post(posts, follows, user, *pid))
+		.filter(|pid| {
+			posts
+				.iter()
+				.find(|(id, ..)| id == pid)
+				.is_some_and(|(_, author, _, _)| {
+					follows.iter().any(|(f, e)| f == user && e == author)
+				})
+		})
+		.take(n)
+		.collect()
+}
+
+/// The `n = 0` boundary of `model_take_n_personal_timeline`: `take 0` of the
+/// spec pipeline (`spec/Twitter.agda:560`) is the empty timeline, no matter how
+/// many readable, followed, live posts the world holds. The fixture holds two
+/// of them — the untruncated read returns both, so the empty result is not
+/// vacuous — plus one deleted post that no `n` can admit. Mirrors
+/// `ImplProofs.personal-pipeline-take-zero` and
+/// `ImplProofs.personal-timeline-take-zero-any-session`.
+#[test]
+fn model_take_n_personal_timeline_take_zero_returns_empty_list() {
+	let posts = [
+		(3, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			2,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(
+			1,
+			"bo".to_string(),
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		),
+	];
+	// `ana` follows `bo`.
+	let follows = [("ana".to_string(), "bo".to_string())];
+	// `take 0`: the empty timeline.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", 0),
+		Vec::<i64>::new()
+	);
+	// Not vacuous: the same fixture untruncated returns both readable, followed
+	// posts, newest-first.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", usize::MAX),
+		vec![3, 2]
+	);
+}
+
+/// The `take n` boundaries at and beyond the readable count of
+/// `model_take_n_personal_timeline`: `n` exactly equal to the count keeps the
+/// whole filtered newest-first list, and `n` beyond it keeps the identical,
+/// untruncated list (`take-of-length-or-more`: `length xs ≤ n → take n xs ≡
+/// xs`, applied at `spec/Twitter.agda:560`), while `n` one below the count
+/// drops exactly the oldest id — the truncation is tight and newest-first. The
+/// fixture interleaves a deleted post, so the readable count (4) is below the
+/// post count (5). Mirrors `ImplProofs.take-of-length-or-more`,
+/// `personal-pipeline-take-beyond`, and
+/// `personal-timeline-take-beyond-any-session`.
+#[test]
+fn model_take_n_personal_timeline_keep_whole_list_at_and_beyond_count() {
+	let posts = [
+		(5, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			4,
+			"carol".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+		(
+			3,
+			"bo".to_string(),
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		),
+		(
+			2,
+			"carol".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(
+			1,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+	];
+	// `ana` follows both `bo` and `carol`.
+	let follows = [
+		("ana".to_string(), "bo".to_string()),
+		("ana".to_string(), "carol".to_string()),
+	];
+	// Readable, followed, live: ids 5, 4, 2, 1 — count 4; id 3 is deleted, so
+	// the count is below the post count.
+	let count = 4usize;
+	// `n` exactly equal to the readable count: the whole filtered list.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", count),
+		vec![5, 4, 2, 1]
+	);
+	// `n` beyond the readable count: the identical, untruncated list.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", count + 2),
+		vec![5, 4, 2, 1]
+	);
+	// One below the count: exactly the oldest id (1) drops — the truncation is
+	// tight, keeping the newest first.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", count - 1),
+		vec![5, 4, 2]
+	);
+}
+
+/// Mixed visibility/status/filter fixture for `model_take_n_personal_timeline`:
+/// the session user `ana` follows `bo` but not `carol`, and there is no
+/// self-follow, so every branch of the two filter stages and of
+/// `can-read-post` occurs (`spec/Twitter.agda:283-338,364-367,560-563`):
+///
+/// - id 7 (`ana`, `everyone`, `live`): readable (`can-read-post-everyone-live`)
+///   but excluded by `follows-post-author` — no self-follow;
+/// - id 6 (`bo`, `followers-only`, `deleted`) and id 3 (`bo`, `everyone`,
+///   `deleted`): deleted, hence unreadable (`not-can-read-post-deleted`), no
+///   matter that `bo` is followed;
+/// - id 5 (`carol`, `everyone`, `live`): readable, but `ana` does not follow
+///   `carol`, so excluded by `follows-post-author`;
+/// - id 4 (`bo`, `followers-only`, `live`): readable
+///   (`can-read-post-followers-only-followed`) and followed — kept;
+/// - id 2 (`carol`, `followers-only`, `live`): unreadable
+///   (`not-can-read-post-unfollowed-followers-only`).
+///
+/// The filtered newest-first list is `[4, 1]`
+/// (`chain-newest-first-reversed-creation-order`), asserted exactly at `n = 0`,
+/// `n = 1` (below the count), `n = 2` (exactly the count) and `n = 4` (beyond
+/// it). Ids 7 and 5 pin that the two filter stages are independent — readable
+/// yet excluded by the follow filter — while id 2 fails readability itself.
+/// Mirrors `ImplProofs.private-timeline-valid-session-result-is-pipeline` with
+/// the branch lemmas above and `follows-post-author-true`.
+#[test]
+fn model_take_n_personal_timeline_mixed_fixture_exact_ids() {
+	let posts = [
+		(7, "ana".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			6,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Deleted,
+		),
+		(
+			5,
+			"carol".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+		(
+			4,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(
+			3,
+			"bo".to_string(),
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		),
+		(
+			2,
+			"carol".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(1, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
+	];
+	// `ana` follows `bo` only — not `carol`, and no self-follow.
+	let follows = [("ana".to_string(), "bo".to_string())];
+	// `take 0`: the empty timeline.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", 0),
+		Vec::<i64>::new()
+	);
+	// Below the count: only the newest kept post.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", 1),
+		vec![4]
+	);
+	// Exactly the readable count: the whole filtered list.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", 2),
+		vec![4, 1]
+	);
+	// Beyond the count: the identical, untruncated list, duplicate-free
+	// (`World.no-duplicate-posts`).
+	let beyond = model_take_n_personal_timeline(&posts, &follows, "ana", 4);
+	assert_eq!(beyond, vec![4, 1]);
+	assert!(unique_i64(&beyond));
+}
