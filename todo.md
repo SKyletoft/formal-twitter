@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Unit tests, QuickCheck property tests, and matching Agda proofs for visibility default: posts created via publish inherit `Account.default-visibility`, with a property test for arbitrary accounts/visibilities and a corresponding proof in `backend/ImplProofs.agda`.
 - [ ] Unit tests, QuickCheck property tests, and matching Agda proofs for post ordering: successive publishes yield fresh ascending ids such that `ORDER BY id DESC` reproduces the spec's prepend order, with a property test over arbitrary publish sequences and a corresponding proof in `backend/ImplProofs.agda`.
 - [ ] Unit tests, QuickCheck property tests, and matching Agda proofs for persistence: posts written before serving survive database re-establishment/restart (reentrant startup), with a property test over arbitrary stored worlds and a corresponding proof in `backend/ImplProofs.agda`.
 - [ ] Integration test covering publish, timeline order, and restart-persistence
@@ -39,3 +38,4 @@
 - [x] Bootstrap Rocket in `main.rs`: managed persistent SQLite state via `db::establish`, reentrant startup, request guard/rosette for DB access
 - [x] Wire `POST /api/post-tweet` route per `Interface.agda` (parse token+text body; `created-post` → `{"tweet_id": "<id>"}`; expired session → 401 `{"error": "session_expired"}`) — currently only `GET /` exists, so the test has no endpoint to hit
 - [x] QuickCheck property test for publish-without-parent with matching proof in `ImplProofs.agda`
+- [x] Unit tests, QuickCheck property tests, and matching Agda proofs for visibility default: posts created via publish inherit `Account.default-visibility`, with a property test for arbitrary accounts/visibilities and a corresponding proof in `backend/ImplProofs.agda`.
