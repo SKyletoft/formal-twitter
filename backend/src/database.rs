@@ -79,6 +79,70 @@ impl Database {
 	}
 }
 
+/// Every SQL migration file under `backend/migrations`, embedded at compile
+/// time as `(path relative to migrations/, contents)` pairs. The paths are
+/// sorted lexicographically and cover both `down.sql` and `up.sql` for each
+/// migration directory.
+const MIGRATION_FILES: &[(&str, &str)] = &[
+	(
+		"20261226000000_create_accounts/down.sql",
+		include_str!("../migrations/20261226000000_create_accounts/down.sql"),
+	),
+	(
+		"20261226000000_create_accounts/up.sql",
+		include_str!("../migrations/20261226000000_create_accounts/up.sql"),
+	),
+	(
+		"20261226000001_strict_accounts/down.sql",
+		include_str!("../migrations/20261226000001_strict_accounts/down.sql"),
+	),
+	(
+		"20261226000001_strict_accounts/up.sql",
+		include_str!("../migrations/20261226000001_strict_accounts/up.sql"),
+	),
+	(
+		"20261226000002_post_order/down.sql",
+		include_str!("../migrations/20261226000002_post_order/down.sql"),
+	),
+	(
+		"20261226000002_post_order/up.sql",
+		include_str!("../migrations/20261226000002_post_order/up.sql"),
+	),
+	(
+		"20261226000003_create_posts/down.sql",
+		include_str!("../migrations/20261226000003_create_posts/down.sql"),
+	),
+	(
+		"20261226000003_create_posts/up.sql",
+		include_str!("../migrations/20261226000003_create_posts/up.sql"),
+	),
+	(
+		"20261226000004_create_used_post_ids/down.sql",
+		include_str!("../migrations/20261226000004_create_used_post_ids/down.sql"),
+	),
+	(
+		"20261226000004_create_used_post_ids/up.sql",
+		include_str!("../migrations/20261226000004_create_used_post_ids/up.sql"),
+	),
+	(
+		"20261226000005_create_replies/down.sql",
+		include_str!("../migrations/20261226000005_create_replies/down.sql"),
+	),
+	(
+		"20261226000005_create_replies/up.sql",
+		include_str!("../migrations/20261226000005_create_replies/up.sql"),
+	),
+];
+
+/// Lists every SQL migration file path under `backend/migrations`, relative to
+/// that directory and sorted lexicographically.
+pub fn migration_file_paths() -> Vec<String> {
+	MIGRATION_FILES
+		.iter()
+		.map(|(path, _)| (*path).to_owned())
+		.collect()
+}
+
 /// Opens a raw connection with the backend's PRAGMAs and migrations applied.
 pub fn open_connection(path: impl AsRef<Path>) -> Result<SqliteConnection, DatabaseError> {
 	let path = path.as_ref();
@@ -520,6 +584,31 @@ mod tests {
 		} else {
 			PostStatus::Deleted
 		}
+	}
+
+	// Mirrors ImplProofs.migration-file-paths-match-expected-listing: the
+	// compile-time embedded migration listing contains both SQL scripts for
+	// every migration directory, relative to backend/migrations and sorted.
+	#[test]
+	fn migration_file_paths_lists_every_sql_migration_file() {
+		let expected: Vec<String> = [
+			"20261226000000_create_accounts/down.sql",
+			"20261226000000_create_accounts/up.sql",
+			"20261226000001_strict_accounts/down.sql",
+			"20261226000001_strict_accounts/up.sql",
+			"20261226000002_post_order/down.sql",
+			"20261226000002_post_order/up.sql",
+			"20261226000003_create_posts/down.sql",
+			"20261226000003_create_posts/up.sql",
+			"20261226000004_create_used_post_ids/down.sql",
+			"20261226000004_create_used_post_ids/up.sql",
+			"20261226000005_create_replies/down.sql",
+			"20261226000005_create_replies/up.sql",
+		]
+		.iter()
+		.map(|path| (*path).to_owned())
+		.collect();
+		assert_eq!(super::migration_file_paths(), expected);
 	}
 
 	// SQLite schema tests for the posts migration are storage-level; their

@@ -1,7 +1,7 @@
 open import Agda.Builtin.Bool                       using (Bool; true; false)
 open import Agda.Builtin.Maybe                      using (Maybe; just; nothing)
 open import Agda.Builtin.Nat                        using (Nat)
-open import Agda.Builtin.String                     using (String)
+open import Agda.Builtin.String                     using (String; primStringAppend)
 
 open import Data.Empty                              using (⊥; ⊥-elim)
 open import Data.Nat.Base                           using (zero; suc; _≤_; z≤n; s≤s)
@@ -6625,3 +6625,53 @@ reply-constraints-reject-invalid-rows r rows valid =
   , (λ p q c mem1 mem2 →
       uniq-children-parent-unique rows
         (ReplyRowsValid.unique-children valid) p q c mem1 mem2)
+
+--------------------------------------------------------------------------------
+--                       MIGRATION FILE LISTING (STORAGE)                     --
+--------------------------------------------------------------------------------
+
+-- Mirror of backend/src/database.rs's compile-time MIGRATION_FILES table.
+-- Every migration directory contributes its `down.sql` and `up.sql` scripts,
+-- in that lexicographic order, and every path is relative to
+-- `backend/migrations`. Interface._++_ is postulated, so the concrete path
+-- construction uses the computing builtin string append.
+infixr 6 _++ₛ_
+_++ₛ_ : String → String → String
+_++ₛ_ = primStringAppend
+
+migration-file-paths : List String → List String
+migration-file-paths [] = []
+migration-file-paths (dir ∷ dirs) =
+  (dir ++ₛ "/down.sql") ∷ (dir ++ₛ "/up.sql") ∷ migration-file-paths dirs
+
+migration-directories : List String
+migration-directories =
+  "20261226000000_create_accounts" ∷
+  "20261226000001_strict_accounts" ∷
+  "20261226000002_post_order" ∷
+  "20261226000003_create_posts" ∷
+  "20261226000004_create_used_post_ids" ∷
+  "20261226000005_create_replies" ∷ []
+
+expected-migration-file-paths : List String
+expected-migration-file-paths =
+  "20261226000000_create_accounts/down.sql" ∷
+  "20261226000000_create_accounts/up.sql" ∷
+  "20261226000001_strict_accounts/down.sql" ∷
+  "20261226000001_strict_accounts/up.sql" ∷
+  "20261226000002_post_order/down.sql" ∷
+  "20261226000002_post_order/up.sql" ∷
+  "20261226000003_create_posts/down.sql" ∷
+  "20261226000003_create_posts/up.sql" ∷
+  "20261226000004_create_used_post_ids/down.sql" ∷
+  "20261226000004_create_used_post_ids/up.sql" ∷
+  "20261226000005_create_replies/down.sql" ∷
+  "20261226000005_create_replies/up.sql" ∷ []
+
+-- Aligns with migration_file_paths_lists_every_sql_migration_file. The
+-- embedded migration listing contains exactly the 12 expected SQL migration
+-- file paths: both scripts for each of the six migration directories, relative
+-- to backend/migrations and in sorted order.
+migration-file-paths-match-expected-listing :
+  migration-file-paths migration-directories ≡ expected-migration-file-paths
+migration-file-paths-match-expected-listing = refl
