@@ -29,6 +29,11 @@
 //! outcomes) and `published-post-survives-restart` (reentrant startup
 //! preserves the stored `World`).
 
+// Every test binary includes this module but uses only part of it (e.g. the
+// timeline tests never restart the server), so items unused in a given binary
+// are expected; clippy's dead_code lint fires on that subset.
+#![allow(dead_code)]
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
