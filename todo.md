@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, add a Rust `//` comment directly above the `replies` Diesel `table!` definition noting that Diesel's schema does not represent the SQL `CHECK (parent_id <> child_id)` constraint.
+- [ ] Check whether `backend/src/schema.rs` defines a Diesel table named `replies`, and if so report its columns and types
+- [ ] Check whether `backend/migrations/` contains a migration directory for creating the `replies` table; if present, report its full directory name
+- [ ] Inspect and report the contents of the `up.sql` file in the `backend/migrations/` migration that creates the `replies` table
+- [ ] Inspect and report the contents of the `down.sql` file in the `backend/migrations/` migration that creates the `replies` table
+- [ ] List every constraint clause written in the `replies` table migration SQL, including primary key, foreign key, unique, and check constraints
+- [ ] Determine whether any `replies` table or `replies` migration is absent from the repository and report the missing artifact
 - [ ] In `backend/src/schema.rs`, verify the new `replies` table comment explicitly names `CHECK (parent_id <> child_id)` and references both `parent_id` and `child_id`.
 - [ ] In `backend/src/schema.rs`, confirm the new comment on the `replies` table does not modify any column, primary key, or foreign key declarations in the `table!` block.
 - [ ] Run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in the Nix devShell after updating `backend/src/schema.rs` to confirm the comment change is clean.
