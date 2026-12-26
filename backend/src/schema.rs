@@ -333,42 +333,6 @@ pub fn schema_file_has_read_permission_and_opens(facts: SchemaReadPermissionFact
 	facts.has_read_permission && facts.opens_for_reading && facts.reads_without_error
 }
 
-/// Filesystem facts used to report whether the backend source directory exists
-/// as a directory containing the Diesel schema source for spec `Post` records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackendSrcDirectoryFacts {
-	pub exists: bool,
-	pub is_directory: bool,
-}
-
-/// Reports whether `facts` show that the backend source directory exists and
-/// is a directory holding the Diesel schema source for spec `Post` records.
-pub fn backend_src_directory_exists(facts: BackendSrcDirectoryFacts) -> bool {
-	facts.exists && facts.is_directory
-}
-
-/// Directory entry names observed for the backend source directory, used to
-/// report whether an entry named `schema.rs` is present.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendSrcListingFacts {
-	pub entries: Vec<String>,
-}
-
-/// Lists the entry names directly inside the directory at `path`.
-pub fn list_directory_entry_names(path: &std::path::Path) -> std::io::Result<Vec<String>> {
-	let mut names = Vec::new();
-	for entry in std::fs::read_dir(path)? {
-		names.push(entry?.file_name().to_string_lossy().into_owned());
-	}
-	names.sort();
-	Ok(names)
-}
-
-/// Reports whether `facts` list an entry named exactly `schema.rs`.
-pub fn backend_src_listing_contains_schema_rs(facts: &BackendSrcListingFacts) -> bool {
-	facts.entries.iter().any(|entry| entry == "schema.rs")
-}
-
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
@@ -380,15 +344,12 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		BackendSrcDirectoryFacts, BackendSrcListingFacts, SchemaFileFacts,
-		SchemaReadPermissionFacts, backend_src_directory_exists,
-		backend_src_listing_contains_schema_rs, identifier_before_first_paren_on_line,
+		SchemaFileFacts, SchemaReadPermissionFacts, identifier_before_first_paren_on_line,
 		line_above_first_diesel_table, line_above_replies_table,
-		lines_between_replies_and_preceding_table, list_directory_entry_names,
-		schema_file_exists_at, schema_file_has_read_permission_and_opens,
-		schema_file_is_missing_at, schema_file_is_regular_readable, schema_line_32_verbatim,
-		schema_line_33_verbatim, schema_line_verbatim, schema_lines_in_range,
-		table_declaration_in_line_range,
+		lines_between_replies_and_preceding_table, schema_file_exists_at,
+		schema_file_has_read_permission_and_opens, schema_file_is_missing_at,
+		schema_file_is_regular_readable, schema_line_32_verbatim, schema_line_33_verbatim,
+		schema_line_verbatim, schema_lines_in_range, table_declaration_in_line_range,
 	};
 	use crate::database::Database;
 	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
@@ -1798,27 +1759,30 @@ mod tests {
 		facts.is_regular_file || !schema_file_is_regular_readable(facts)
 	}
 
-	const EXACT_SCHEMA_PATH: &str =
-		"/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs";
-
-	// Checks the task's exact absolute path reports the schema source present
-	// and not missing.
-	#[test]
-	fn reports_exact_absolute_schema_path_present_and_not_missing() {
-		let path = Path::new(EXACT_SCHEMA_PATH);
-		assert!(path.is_file(), "exact schema path must be a regular file");
-		assert!(schema_file_exists_at(path));
-		assert!(!schema_file_is_missing_at(path));
+	fn backend_schema_file_path() -> std::path::PathBuf {
+		Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("src")
+			.join("schema.rs")
 	}
 
-	// Reports an absent absolute schema path as missing.
+	// Checks the backend schema source path reports the file present and not
+	// missing.
+	#[test]
+	fn reports_exact_absolute_schema_path_present_and_not_missing() {
+		let path = backend_schema_file_path();
+		assert!(path.is_file(), "schema path must be a regular file");
+		assert!(schema_file_exists_at(&path));
+		assert!(!schema_file_is_missing_at(&path));
+	}
+
+	// Reports an absent sibling schema path as missing.
 	#[test]
 	fn reports_absent_absolute_schema_path_as_missing() {
-		let path = Path::new(
-			"/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema-missing.rs",
-		);
-		assert!(!schema_file_exists_at(path));
-		assert!(schema_file_is_missing_at(path));
+		let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("src")
+			.join("schema-missing.rs");
+		assert!(!schema_file_exists_at(&path));
+		assert!(schema_file_is_missing_at(&path));
 	}
 
 	fn actual_schema_read_permission_facts() -> SchemaReadPermissionFacts {
@@ -1943,242 +1907,5 @@ mod tests {
 		facts: SchemaReadPermissionFacts,
 	) -> bool {
 		facts.reads_without_error || !schema_file_has_read_permission_and_opens(facts)
-	}
-
-	fn actual_backend_src_directory_facts() -> BackendSrcDirectoryFacts {
-		let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-		let metadata =
-			std::fs::metadata(&path).expect("backend src directory metadata must be readable");
-		BackendSrcDirectoryFacts {
-			exists: true,
-			is_directory: metadata.is_dir(),
-		}
-	}
-
-	impl Arbitrary for BackendSrcDirectoryFacts {
-		fn arbitrary(g: &mut Gen) -> Self {
-			Self {
-				exists: bool::arbitrary(g),
-				is_directory: bool::arbitrary(g),
-			}
-		}
-
-		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
-			empty_shrinker()
-		}
-	}
-
-	fn expected_backend_src_directory_existence(facts: BackendSrcDirectoryFacts) -> bool {
-		facts.exists && facts.is_directory
-	}
-
-	// Mirrors ImplProofs.real-backend-src-directory-exists-matches-spec-post-table:
-	// the real backend/src directory exists and is a directory holding the
-	// Diesel schema source for spec Post records (spec/Twitter.agda:47-56).
-	#[test]
-	fn confirms_real_backend_src_directory_exists() {
-		let facts = actual_backend_src_directory_facts();
-		assert_eq!(
-			facts,
-			BackendSrcDirectoryFacts {
-				exists: true,
-				is_directory: true,
-			}
-		);
-		assert!(backend_src_directory_exists(facts));
-	}
-
-	// Mirrors ImplProofs.backend-src-directory-rejected-facts-match-spec-post-table:
-	// missing and non-directory backend source facts are not confirmed for the
-	// directory holding spec Post table storage.
-	#[test]
-	fn rejects_missing_and_non_directory_backend_src_facts() {
-		let rejected = [
-			BackendSrcDirectoryFacts {
-				exists: false,
-				is_directory: true,
-			},
-			BackendSrcDirectoryFacts {
-				exists: true,
-				is_directory: false,
-			},
-		];
-		for facts in rejected {
-			assert!(!backend_src_directory_exists(facts));
-		}
-	}
-
-	// Mirrors ImplProofs.backend-src-directory-existence-matches-spec-post-table:
-	// existence holds exactly when the backend source entry exists and is a
-	// directory for spec Post table storage.
-	#[quickcheck]
-	fn prop_backend_src_directory_existence_matches_facts(facts: BackendSrcDirectoryFacts) -> bool {
-		backend_src_directory_exists(facts) == expected_backend_src_directory_existence(facts)
-	}
-
-	// Mirrors ImplProofs.backend-src-directory-existence-requires-exists: absent
-	// backend source facts are never confirmed for the directory holding spec
-	// Post table storage.
-	#[quickcheck]
-	fn prop_backend_src_directory_existence_requires_exists(
-		facts: BackendSrcDirectoryFacts,
-	) -> bool {
-		facts.exists || !backend_src_directory_exists(facts)
-	}
-
-	// Mirrors ImplProofs.backend-src-directory-existence-requires-directory:
-	// non-directory backend source facts are never confirmed for the directory
-	// holding spec Post table storage.
-	#[quickcheck]
-	fn prop_backend_src_directory_existence_requires_directory(
-		facts: BackendSrcDirectoryFacts,
-	) -> bool {
-		facts.is_directory || !backend_src_directory_exists(facts)
-	}
-
-	fn backend_src_path() -> std::path::PathBuf {
-		Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-	}
-
-	fn actual_backend_src_listing_facts() -> BackendSrcListingFacts {
-		let entries = list_directory_entry_names(&backend_src_path())
-			.expect("backend src directory must be listable");
-		BackendSrcListingFacts { entries }
-	}
-
-	fn generated_listing_entry(g: &mut Gen) -> String {
-		const LOOKALIKES: [&str; 6] = [
-			"schema.rs.bak",
-			"xschema.rs",
-			"schema_rs",
-			"schema",
-			"accounts.rs",
-			"lib.rs",
-		];
-		if bool::arbitrary(g) {
-			"schema.rs".to_owned()
-		} else {
-			(*g.choose(&LOOKALIKES)
-				.expect("listing lookalikes are non-empty"))
-			.to_owned()
-		}
-	}
-
-	fn generated_listing_entries(g: &mut Gen) -> Vec<String> {
-		let length = usize::arbitrary(g) % 6;
-		(0..length).map(|_| generated_listing_entry(g)).collect()
-	}
-
-	impl Arbitrary for BackendSrcListingFacts {
-		fn arbitrary(g: &mut Gen) -> Self {
-			Self {
-				entries: generated_listing_entries(g),
-			}
-		}
-
-		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
-			empty_shrinker()
-		}
-	}
-
-	#[derive(Debug, Clone)]
-	struct GeneratedListingSplitCase {
-		left: Vec<String>,
-		right: Vec<String>,
-	}
-
-	impl Arbitrary for GeneratedListingSplitCase {
-		fn arbitrary(g: &mut Gen) -> Self {
-			Self {
-				left: generated_listing_entries(g),
-				right: generated_listing_entries(g),
-			}
-		}
-
-		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
-			empty_shrinker()
-		}
-	}
-
-	// Mirrors ImplProofs.real-backend-src-listing-contains-schema-rs-matches-spec-post-table:
-	// the real backend source directory listing includes an entry named
-	// schema.rs, the Diesel schema source storing spec Post records
-	// (spec/Twitter.agda:47-56).
-	#[test]
-	fn lists_backend_src_directory_and_reports_schema_rs_present() {
-		let facts = actual_backend_src_listing_facts();
-		assert!(facts.entries.iter().any(|entry| entry == "schema.rs"));
-		assert!(backend_src_listing_contains_schema_rs(&facts));
-	}
-
-	// Mirrors ImplProofs.backend-src-listing-without-schema-rs-matches-spec-post-table:
-	// a listing without an exact schema.rs entry is reported absent for the
-	// Diesel schema source of spec Post records (spec/Twitter.agda:47-56).
-	#[test]
-	fn reports_schema_rs_absent_when_listing_lacks_entry() {
-		let facts = BackendSrcListingFacts {
-			entries: vec![
-				"accounts.rs".to_owned(),
-				"main.rs".to_owned(),
-				"lib.rs".to_owned(),
-			],
-		};
-		assert!(!backend_src_listing_contains_schema_rs(&facts));
-	}
-
-	// Mirrors ImplProofs.backend-src-listing-with-schema-rs-matches-spec-post-table:
-	// a listing with an exact schema.rs entry is reported present for the
-	// Diesel schema source of spec Post records (spec/Twitter.agda:47-56).
-	#[test]
-	fn reports_schema_rs_present_when_listing_contains_entry() {
-		let facts = BackendSrcListingFacts {
-			entries: vec![
-				"accounts.rs".to_owned(),
-				"schema.rs".to_owned(),
-				"main.rs".to_owned(),
-			],
-		};
-		assert!(backend_src_listing_contains_schema_rs(&facts));
-	}
-
-	// Mirrors ImplProofs.backend-src-listing-schema-rs-iff-member: listing
-	// contains schema.rs exactly when an entry equals schema.rs, tying that
-	// Diesel schema source presence to spec Post storage (spec/Twitter.agda:47-56).
-	#[quickcheck]
-	fn prop_backend_src_listing_contains_schema_rs_iff_member(
-		facts: BackendSrcListingFacts,
-	) -> bool {
-		backend_src_listing_contains_schema_rs(&facts)
-			== facts.entries.iter().any(|entry| entry == "schema.rs")
-	}
-
-	// Mirrors ImplProofs.backend-src-listing-schema-rs-over-split: presence of
-	// the schema.rs Diesel schema source for spec Post records over a split
-	// listing equals presence in either part (spec/Twitter.agda:47-56).
-	#[quickcheck]
-	fn prop_backend_src_listing_contains_schema_rs_split_equals_either_part(
-		case: GeneratedListingSplitCase,
-	) -> bool {
-		let combined_entries = [case.left.clone(), case.right.clone()].concat();
-		let combined = backend_src_listing_contains_schema_rs(&BackendSrcListingFacts {
-			entries: combined_entries,
-		});
-		let in_either =
-			backend_src_listing_contains_schema_rs(&BackendSrcListingFacts { entries: case.left })
-				|| backend_src_listing_contains_schema_rs(&BackendSrcListingFacts {
-					entries: case.right,
-				});
-		combined == in_either
-	}
-
-	// Mirrors ImplProofs.backend-src-listing-lookalikes-not-reported: any entry
-	// name other than exactly schema.rs is not reported as the Diesel schema
-	// source for spec Post records (spec/Twitter.agda:47-56).
-	#[quickcheck]
-	fn prop_backend_src_listing_rejects_lookalike_entry_names(entry: String) -> bool {
-		entry == "schema.rs"
-			|| !backend_src_listing_contains_schema_rs(&BackendSrcListingFacts {
-				entries: vec![entry],
-			})
 	}
 }
