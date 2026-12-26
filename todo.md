@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add unit and integration tests covering `World` invariant validation, SQLite migration/idempotency, persistence round-trips, and reentrant startup from an existing database.
 - [ ] Implement reconstruction of a complete `World` from SQLite, including newest-first post ordering and validation against all `World` invariants.
 - [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
 - [ ] Implement transactional full-`World` persistence to SQLite so writes are atomic and preserve invariants across accounts, sessions, posts, replies, likes, follows, used IDs, and newest-first ordering.
@@ -244,6 +243,7 @@
 - [ ] Add Diesel SQLite schema declarations and a migration for backend likes, including composite uniqueness, foreign keys, and constraints matching World like fields and invariants.
 - [ ] Add a network integration test in `backend/tests` that publishes multiple tweets over HTTP and verifies `POST /api/global-timeline` returns their TweetIds newest-first before and after restarting the server, adding the minimal global-timeline route needed for that verification.
 - [ ] Implement SQLite loading and saving for accounts and sessions, including default visibility, session statuses, used session IDs, and duplicate-username handling.
+- [ ] Add Diesel SQLite schema declarations and a migration for backend follows, including composite uniqueness, foreign keys, and constraints matching World follow fields and invariants.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
