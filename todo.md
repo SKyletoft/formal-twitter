@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Determine whether `stat --version` output contains "GNU coreutils"
@@ -244,6 +243,7 @@
 - [ ] Run `stat --version` in a terminal and capture its complete stdout output [needs to be split into smaller tasks]
 - [ ] Run `ls -d /home` and capture its exit code [needs to be split into smaller tasks]
 - [ ] Run `test -e /home` and report its exit status to determine whether `/home` exists.
+- [ ] Run `ls -d /home` and capture its standard output [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
