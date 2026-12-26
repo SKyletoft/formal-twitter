@@ -244,6 +244,7 @@
 - [ ] Add an auth-aware frontend timeline selector for public, authenticated-global, and private timelines; wire timeline fetching with auth enforcement; reset or fall back on login, logout, and session expiry; add tests for auth-dependent selection and defaults
 - [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [ ] Add automated performance benchmarks and repeated-request timing for timeline endpoints and frontend hydration under the Nix devShell
+- [ ] Update frontend timeline and reply rendering to consume hydrated tweet data instead of per-ID get-tweet requests, cache rendered tweet data across re-renders and reply expansion, replace `parseResponse`'s quote substitution and regex fallback with proper JSON parsing, and add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
