@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `likes` table with `post_id INTEGER NOT NULL REFERENCES posts(id)`, `username TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (post_id, username)`, enforcing one like per user per post.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a `newest_first` ordering table with `position INTEGER NOT NULL UNIQUE`, `post_id INTEGER NOT NULL PRIMARY KEY REFERENCES posts(id)`, and an index on `position DESC`, persisting `World.newest-first` order.
 - [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
 - [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that a published post persists and reloads with the exact author, text, default visibility, live status, empty likes and replies, and parent ID.
@@ -244,6 +243,7 @@
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/down.sql` containing a single statement that drops the `accounts` table (`DROP TABLE IF EXISTS accounts;`)
 - [ ] Add unit tests in the Rust backend for loading and saving used post IDs, including empty sets, multiple identifiers, duplicate rejection, and round-trip preservation.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `follows` table with `follower TEXT NOT NULL REFERENCES accounts(username)`, `followee TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (follower, followee)`, enforcing unique follow relationships.
+- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`, enforcing one parent per reply and no duplicate replies.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
