@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Read only line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] List all column definitions (name and type) contained in the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
 - [ ] Determine the exact total number of lines in `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Confirm whether the entire 10-line block at lines 31–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a syntactically complete `diesel::table!` invocation containing one table whose definition line ends with `(id)`.
@@ -244,6 +243,7 @@
 - [ ] Identify the table name and primary key declared inside the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
 - [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the token on line 32 that comes after `diesel::table! {` on line 31 and before `(` on line 32.
 - [ ] Determine the closing brace line number of the `diesel::table!` macro invocation that starts on line 31 of `backend/src/schema.rs`.
+- [ ] Check whether line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` opens a `diesel::table! {` macro invocation.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
