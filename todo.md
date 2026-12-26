@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, add a comment immediately above the `diesel::table!` macro for the `replies` table stating that Diesel does not represent the `CHECK (parent_id <> child_id)` constraint.
 - [ ] Verify `backend/src/schema.rs` has both required statements in the comment immediately above the `replies` `diesel::table!` macro and that no unrelated changes were made.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's foreign keys to `posts(id)` and that the `replies` migration is authoritative.
 - [ ] In the Nix devShell, run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` and confirm both pass for the backend.
@@ -244,6 +243,7 @@
 - [ ] In `backend/src/schema.rs`, confirm the new comment on the `replies` table does not modify any column, primary key, or foreign key declarations in the `table!` block.
 - [ ] Run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in the Nix devShell after updating `backend/src/schema.rs` to confirm the comment change is clean.
 - [ ] In `backend/src/schema.rs`, ensure the comment immediately above the `diesel::table!` macro for the `replies` table states that the `replies` migration is authoritative for `CHECK (parent_id <> child_id)`.
+- [ ] In `backend/src/schema.rs`, add a comment on the `replies` table documenting that the `replies` migration is authoritative for the `CHECK (parent_id <> child_id)` constraint.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
