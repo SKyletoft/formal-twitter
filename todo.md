@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement tweet reading in the formal Twitter Rust backend so public and followers-only visibility plus live/deleted status checks are enforced, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement login in the Rust backend to validate credentials and issue a session.
 - [ ] Implement reply publishing in the formal Twitter Rust backend so replies inherit their parent tweet's visibility and are returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Verify and complete request/response encoding and all `Action`/`Command`/`Result` mappings from `spec/Interface.agda`; document a spec-derived request-field reference table for every endpoint and add unit tests asserting parsed fields, ordering, and framing match the spec
@@ -244,6 +243,7 @@
 - [ ] Add unit and integration tests covering `World` invariant validation, SQLite migration/idempotency, persistence round-trips, and reentrant startup from an existing database.
 - [ ] Implement reconstruction of a complete `World` from SQLite, including newest-first post ordering and validation against all `World` invariants.
 - [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
+- [ ] Implement idempotent database initialization and reentrant startup from an existing SQLite database, ensuring migrations run safely on an existing persistent database and that domain state reloads correctly after restart without recreating or losing data.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
