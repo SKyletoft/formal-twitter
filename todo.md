@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Check whether `backend/src/schema.rs` defines a Diesel table named `replies`, and if so report its columns and types
+- [ ] Check whether `backend/src/schema.rs` contains a Diesel table declaration named `replies`, and report yes or no (also report if the file is missing).
+- [ ] Report the exact line numbers and full text of any `replies` table definition found in `backend/src/schema.rs` (or state that none exists).
+- [ ] List the column names and SQL types of any `replies` Diesel table defined in `backend/src/schema.rs` (or state that none exists).
+- [ ] Report the primary key, nullable columns, and foreign-key references of any `replies` Diesel table defined in `backend/src/schema.rs` (or state that none exists).
+- [ ] Report whether `backend/src/schema.rs` includes a `table!` macro for `replies` and any `joinable!` or `allow_tables_to_appear_in_same_query!` entries that mention `replies`.
 - [ ] Check whether `backend/migrations/` contains a migration directory for creating the `replies` table; if present, report its full directory name
 - [ ] Inspect and report the contents of the `up.sql` file in the `backend/migrations/` migration that creates the `replies` table
 - [ ] Inspect and report the contents of the `down.sql` file in the `backend/migrations/` migration that creates the `replies` table
