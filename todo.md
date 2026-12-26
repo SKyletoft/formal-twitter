@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
+- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `CHECK (parent_id <> child_id)` constraint on the `replies` table and that the `replies` migration is authoritative for it.
+- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `UNIQUE` constraint on `replies.child_id` and that the `replies` migration is authoritative for it.
+- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `replies` foreign keys to `posts(id)` and that the `replies` migration is authoritative for them.
+- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent `STRICT` table enforcement on the `replies` table and that the `replies` migration is authoritative for it.
 - [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
 - [ ] Implement a SQLite post loader in the Rust backend that reads every `posts` row and returns `Post` values containing author, text, visibility, and live/deleted status, reporting malformed stored values as errors.
 - [ ] Implement a SQLite post saver that inserts or updates one row in `posts` with author, text, visibility, deletion status, and parent ID while enforcing foreign-key and status constraints.
