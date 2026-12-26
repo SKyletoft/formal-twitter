@@ -78,3 +78,4 @@
 - [x] Implement Rust domain types and `World` invariants matching `spec/Twitter.agda`: `Visibility`, `PostStatus`, `Account`, `Post`, `SessionStatus`, `World`, used post/session id sets, valid-session/valid-post/valid-reply rules, and uniqueness of replies, likes, and `newest-first`.
 - [x] Implement signup in the Rust backend to create an account and reject duplicate usernames.
 - [x] Add Diesel SQLite schema declarations and a migration for backend accounts, with columns and constraints matching every World account field and invariant.
+- [x] Implement persistent SQLite newest-first ordering of posts in the formal Twitter Rust backend so reloading a database returns post IDs in descending publication order after restarts.
