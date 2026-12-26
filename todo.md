@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
 - [ ] State which `stat` implementation the `stat --version` output identifies
 - [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory. [needs to be split into smaller tasks]
@@ -244,6 +243,7 @@
 - [ ] Run `ls -d /home` and capture its standard output [needs to be split into smaller tasks]
 - [ ] Run `ls -d /home` and capture its standard error output
 - [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
+- [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
