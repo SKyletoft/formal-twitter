@@ -244,6 +244,7 @@
 - [ ] Read line 34 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] Report whether the first letter of the table name declared on line 32 of backend/src/schema.rs is `T`
 - [ ] Read line 35 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
+- [ ] Run `stat --version` and print its full output [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
