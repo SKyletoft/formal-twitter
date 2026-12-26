@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is not a directory.
 - [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is not a symbolic link.
 - [ ] Run `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and record its exit status.
 - [ ] Verify that the exit status of `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is 0, indicating a regular file.
@@ -237,3 +236,4 @@
 - [x] Check that `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` has read permission and open it for reading without errors.
 - [x] Report the exact verbatim text of line 33 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [x] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists in the filesystem and report whether it is missing.
+- [x] Check whether the directory /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src exists
