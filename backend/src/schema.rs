@@ -233,6 +233,25 @@ pub fn schema_lines_in_range<'a>(
 	Some(&schema_lines[start_line - 1..end_line])
 }
 
+/// Reports the identifier at the start of the 1-based `line_number` in
+/// `_schema_lines`: the text immediately before the first `(` on that line,
+/// with leading and trailing whitespace removed. Returns `None` if the line
+/// does not exist, has no `(`, or has only whitespace before the first `(`.
+pub fn identifier_before_first_paren_on_line(
+	schema_lines: &[&str],
+	line_number: usize,
+) -> Option<String> {
+	if line_number == 0 || line_number > schema_lines.len() {
+		return None;
+	}
+	let before = schema_lines[line_number - 1].split_once('(')?.0.trim();
+	if before.is_empty() {
+		None
+	} else {
+		Some(before.to_owned())
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
@@ -242,8 +261,8 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		line_above_first_diesel_table, line_above_replies_table,
-		lines_between_replies_and_preceding_table, schema_lines_in_range,
+		identifier_before_first_paren_on_line, line_above_first_diesel_table,
+		line_above_replies_table, lines_between_replies_and_preceding_table, schema_lines_in_range,
 		table_declaration_in_line_range,
 	};
 	use crate::database::Database;
@@ -1138,5 +1157,182 @@ mod tests {
 		schema_lines_in_range(&refs, 0, 40).is_none()
 			&& schema_lines_in_range(&refs, 40, 36).is_none()
 			&& schema_lines_in_range(&refs, 36, 41).is_none()
+	}
+
+	fn blank_string(g: &mut Gen) -> String {
+		const BLANKS: [char; 2] = [' ', '\t'];
+		let length = usize::arbitrary(g) % 7;
+		(0..length)
+			.map(|_| *g.choose(&BLANKS).expect("blank alphabet is non-empty"))
+			.collect()
+	}
+
+	fn line_fragment(g: &mut Gen) -> String {
+		const CHARS: &[char] = &[
+			'a', 'b', '1', ' ', '_', '.', ',', ':', '-', '(', ')', '{', '}', '/',
+		];
+		let length = usize::arbitrary(g) % 12;
+		(0..length)
+			.map(|_| *g.choose(CHARS).expect("fragment alphabet is non-empty"))
+			.collect()
+	}
+
+	fn prefix_lines(g: &mut Gen) -> Vec<String> {
+		let length = usize::arbitrary(g) % 5;
+		(0..length).map(|_| line_fragment(g)).collect()
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedPostsLineCase {
+		prefix: Vec<String>,
+		indent: String,
+		between: String,
+		continuation: String,
+	}
+
+	impl Arbitrary for GeneratedPostsLineCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				prefix: prefix_lines(g),
+				indent: blank_string(g),
+				between: blank_string(g),
+				continuation: line_fragment(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedPostsWithoutParenCase {
+		prefix: Vec<String>,
+		indent: String,
+		trailing: String,
+	}
+
+	impl Arbitrary for GeneratedPostsWithoutParenCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				prefix: prefix_lines(g),
+				indent: blank_string(g),
+				trailing: blank_string(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedBlankBeforeParenCase {
+		prefix: Vec<String>,
+		indent: String,
+		between: String,
+		continuation: String,
+	}
+
+	impl Arbitrary for GeneratedBlankBeforeParenCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				prefix: prefix_lines(g),
+				indent: blank_string(g),
+				between: blank_string(g),
+				continuation: line_fragment(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.real-schema-line-32-identifier-matches-spec-post:
+	// line 32 of schema.rs introduces the posts table storing spec Post rows,
+	// and the text before its first `(` is the `posts` identifier.
+	#[test]
+	fn reports_posts_identifier_on_line_32_of_real_schema() {
+		assert_eq!(
+			identifier_before_first_paren_on_line(&schema_lines(), 32),
+			Some("posts".to_owned())
+		);
+	}
+
+	// Mirrors ImplProofs.schema-identifier-validation-edge-cases-match-spec-post:
+	// absent line numbers, schema lines without `(`, a blank prefix before `(`,
+	// and an empty schema all report no identifier.
+	#[test]
+	fn reports_none_for_absent_lines_and_lines_without_identifier_before_paren() {
+		let lines = ["diesel::table! {", "\tposts (id) {", "}", "}"];
+		assert_eq!(identifier_before_first_paren_on_line(&lines, 0), None);
+		assert_eq!(identifier_before_first_paren_on_line(&lines, 5), None);
+		assert_eq!(identifier_before_first_paren_on_line(&lines, 1), None);
+
+		let blank_before_paren = ["\t (id) {"];
+		assert_eq!(
+			identifier_before_first_paren_on_line(&blank_before_paren, 1),
+			None
+		);
+
+		let empty: [&str; 0] = [];
+		assert_eq!(identifier_before_first_paren_on_line(&empty, 1), None);
+	}
+
+	// Mirrors ImplProofs.posts-line-identifier-matches-spec-post: the schema
+	// line introducing the posts table for arbitrary spec Post field values
+	// reports `posts` after trimming spaces and tabs, at any line offset, even
+	// when the continuation after the first `(` contains arbitrary text or
+	// parentheses.
+	#[quickcheck]
+	fn prop_posts_line_identifier_trims_whitespace_and_ignores_continuation(
+		case: GeneratedPostsLineCase,
+	) -> bool {
+		let GeneratedPostsLineCase {
+			mut prefix,
+			indent,
+			between,
+			continuation,
+		} = case;
+		let line_number = prefix.len() + 1;
+		prefix.push(format!("{indent}posts{between}(id) {{ // {continuation}"));
+		let refs = as_refs(&prefix);
+		identifier_before_first_paren_on_line(&refs, line_number) == Some("posts".to_owned())
+	}
+
+	// Mirrors ImplProofs.posts-line-without-open-paren-reports-none: a posts
+	// schema line with arbitrary surrounding spaces and tabs but no `(` reports
+	// no identifier at any line offset.
+	#[quickcheck]
+	fn prop_posts_line_without_open_paren_reports_none(
+		case: GeneratedPostsWithoutParenCase,
+	) -> bool {
+		let GeneratedPostsWithoutParenCase {
+			mut prefix,
+			indent,
+			trailing,
+		} = case;
+		let line_number = prefix.len() + 1;
+		prefix.push(format!("{indent}posts{trailing}"));
+		let refs = as_refs(&prefix);
+		identifier_before_first_paren_on_line(&refs, line_number).is_none()
+	}
+
+	// Mirrors ImplProofs.blank-before-paren-reports-none: a schema line with
+	// only spaces and tabs before the first `(` reports no identifier at any
+	// line offset, regardless of the continuation after `(`.
+	#[quickcheck]
+	fn prop_blank_prefix_before_paren_reports_none(case: GeneratedBlankBeforeParenCase) -> bool {
+		let GeneratedBlankBeforeParenCase {
+			mut prefix,
+			indent,
+			between,
+			continuation,
+		} = case;
+		let line_number = prefix.len() + 1;
+		prefix.push(format!("{indent}{between}(id) {{ // {continuation}"));
+		let refs = as_refs(&prefix);
+		identifier_before_first_paren_on_line(&refs, line_number).is_none()
 	}
 }

@@ -7,6 +7,7 @@ open import Agda.Builtin.String                     using (String)
 open import Data.Empty                              using (⊥; ⊥-elim)
 open import Data.Nat.Base                           using (zero; suc; _≤_; z≤n; s≤s)
 open import Data.Nat.Properties                     using () renaming (_≟_ to _≟ₙ_)
+open import Data.Char.Properties                    using () renaming (_≟_ to _≟ᶜ_)
 open import Data.String                             using (String)
                                                     renaming (_≟_ to _≟ₛ_)
 open import Data.String.Base                        using (toList)
@@ -6987,3 +6988,443 @@ new-reply-matches-spec _ _ _ _ (post _ _ everyone _ _ _ _) =
   refl , refl , refl , refl , refl , refl , refl
 new-reply-matches-spec _ _ _ _ (post _ _ followers-only _ _ _ _) =
   refl , refl , refl , refl , refl , refl , refl
+
+--------------------------------------------------------------------------------
+--           SCHEMA LINE IDENTIFIER BEFORE FIRST PAREN                       --
+--------------------------------------------------------------------------------
+
+-- The following model and lemmas are helpers for the spec-linked theorems
+-- below: they parse the identifier at the start of a schema line before the
+-- first `(`, trimming surrounding spaces and tabs. The theorems tie this
+-- parsing to the spec `Post` record (spec/Twitter.agda:47-56), whose Diesel
+-- storage table is `posts` (backend/src/schema.rs:32).
+
+take-before-paren : Line → Maybe Line
+take-before-paren [] = nothing
+take-before-paren (c ∷ cs) with c ≟ᶜ '('
+... | yes _ = just []
+... | no _ with take-before-paren cs
+...   | nothing = nothing
+...   | just pre = just (c ∷ pre)
+
+drop-leading-ws : Line → Line
+drop-leading-ws (' ' ∷ cs) = drop-leading-ws cs
+drop-leading-ws ('\t' ∷ cs) = drop-leading-ws cs
+drop-leading-ws cs = cs
+
+drop-trailing-ws : Line → Line
+drop-trailing-ws cs = reverse (drop-leading-ws (reverse cs))
+
+trim-ws : Line → Line
+trim-ws cs = drop-leading-ws (drop-trailing-ws cs)
+
+require-nonempty : Maybe Line → Maybe Line
+require-nonempty nothing = nothing
+require-nonempty (just []) = nothing
+require-nonempty (just (c ∷ cs)) = just (c ∷ cs)
+
+line-at : Nat → List Line → Maybe Line
+line-at zero _ = nothing
+line-at (suc n) xs with drop-lines n xs
+... | [] = nothing
+... | y ∷ _ = just y
+
+identifier-of-line : Line → Maybe Line
+identifier-of-line line =
+  maybe-bind (take-before-paren line) λ pre →
+  require-nonempty (just (trim-ws pre))
+
+identifier-at-line : List Line → Nat → Maybe Line
+identifier-at-line lines n =
+  maybe-bind (line-at n lines) identifier-of-line
+
+data BlankChar : Set where
+  sp : BlankChar
+  tb : BlankChar
+
+blanks-line : List BlankChar → Line
+blanks-line [] = []
+blanks-line (sp ∷ bs) = ' ' ∷ blanks-line bs
+blanks-line (tb ∷ bs) = '\t' ∷ blanks-line bs
+
+prepend-maybe : Char → Maybe Line → Maybe Line
+prepend-maybe _ nothing = nothing
+prepend-maybe c (just pre) = just (c ∷ pre)
+
+prepend-all : Line → Maybe Line → Maybe Line
+prepend-all [] m = m
+prepend-all (c ∷ cs) m = prepend-maybe c (prepend-all cs m)
+
+drop-leading-ws-blanks : (bs : List BlankChar) (rest : Line) →
+  drop-leading-ws (blanks-line bs ++ₗ rest) ≡ drop-leading-ws rest
+drop-leading-ws-blanks [] rest = refl
+drop-leading-ws-blanks (sp ∷ bs) rest = drop-leading-ws-blanks bs rest
+drop-leading-ws-blanks (tb ∷ bs) rest = drop-leading-ws-blanks bs rest
+
+blanks-line-append : (bs cs : List BlankChar) →
+  blanks-line (bs ++ₗ cs) ≡ blanks-line bs ++ₗ blanks-line cs
+blanks-line-append [] cs = refl
+blanks-line-append (sp ∷ bs) cs = cong (' ' ∷_) (blanks-line-append bs cs)
+blanks-line-append (tb ∷ bs) cs = cong ('\t' ∷_) (blanks-line-append bs cs)
+
+reverse-line-cons : (x : Char) (xs : Line) →
+  reverse (x ∷ xs) ≡ reverse xs ++ₗ (x ∷ [])
+reverse-line-cons x xs = reverse-++ (x ∷ []) xs
+
+reverse-blank-cons : (b : BlankChar) (bs : List BlankChar) →
+  reverse (b ∷ bs) ≡ reverse bs ++ₗ (b ∷ [])
+reverse-blank-cons b bs = reverse-++ (b ∷ []) bs
+
+reverse-blanks-line : (bs : List BlankChar) →
+  reverse (blanks-line bs) ≡ blanks-line (reverse bs)
+reverse-blanks-line [] = refl
+reverse-blanks-line (sp ∷ bs) =
+  trans (reverse-line-cons ' ' (blanks-line bs))
+    (trans (cong (_++ₗ (' ' ∷ [])) (reverse-blanks-line bs))
+      (trans (sym (blanks-line-append (reverse bs) (sp ∷ [])))
+        (cong blanks-line (sym (reverse-blank-cons sp bs)))))
+reverse-blanks-line (tb ∷ bs) =
+  trans (reverse-line-cons '\t' (blanks-line bs))
+    (trans (cong (_++ₗ ('\t' ∷ [])) (reverse-blanks-line bs))
+      (trans (sym (blanks-line-append (reverse bs) (tb ∷ [])))
+        (cong blanks-line (sym (reverse-blank-cons tb bs)))))
+
+trim-ws-blanks : (bs : List BlankChar) → trim-ws (blanks-line bs) ≡ []
+trim-ws-blanks bs =
+  trans (cong drop-leading-ws (cong reverse eq1)) refl
+  where
+    eq1 : drop-leading-ws (reverse (blanks-line bs)) ≡ []
+    eq1 = trans (cong drop-leading-ws (reverse-blanks-line bs))
+       (trans (cong drop-leading-ws
+                 (sym (++-identityʳ (blanks-line (reverse bs)))))
+         (trans (drop-leading-ws-blanks (reverse bs) []) refl))
+
+take-before-paren-not-paren :
+  (c : Char) (rest : Line) → c ≢ '(' →
+  take-before-paren (c ∷ rest) ≡ prepend-maybe c (take-before-paren rest)
+take-before-paren-not-paren c rest neq with c ≟ᶜ '('
+... | yes eq = ⊥-elim (neq eq)
+... | no _ with take-before-paren rest
+...   | nothing = refl
+...   | just pre = refl
+
+take-before-paren-blanks :
+  (bs : List BlankChar) (rest : Line) →
+  take-before-paren (blanks-line bs ++ₗ rest)
+  ≡ prepend-all (blanks-line bs) (take-before-paren rest)
+take-before-paren-blanks [] rest = refl
+take-before-paren-blanks (sp ∷ bs) rest =
+  trans (take-before-paren-not-paren ' ' (blanks-line bs ++ₗ rest) (λ ()))
+    (cong (prepend-maybe ' ') (take-before-paren-blanks bs rest))
+take-before-paren-blanks (tb ∷ bs) rest =
+  trans (take-before-paren-not-paren '\t' (blanks-line bs ++ₗ rest) (λ ()))
+    (cong (prepend-maybe '\t') (take-before-paren-blanks bs rest))
+
+take-before-paren-posts :
+  (rest : Line) →
+  take-before-paren (toList "posts" ++ₗ rest)
+  ≡ prepend-all (toList "posts") (take-before-paren rest)
+take-before-paren-posts rest =
+  trans step-p
+    (cong (prepend-maybe 'p')
+      (trans step-o
+        (cong (prepend-maybe 'o')
+          (trans step-s
+            (cong (prepend-maybe 's')
+              (trans step-t
+                (cong (prepend-maybe 't') step-s2)))))))
+  where
+    step-p = take-before-paren-not-paren 'p' ('o' ∷ 's' ∷ 't' ∷ 's' ∷ rest) (λ ())
+    step-o = take-before-paren-not-paren 'o' ('s' ∷ 't' ∷ 's' ∷ rest) (λ ())
+    step-s = take-before-paren-not-paren 's' ('t' ∷ 's' ∷ rest) (λ ())
+    step-t = take-before-paren-not-paren 't' ('s' ∷ rest) (λ ())
+    step-s2 = take-before-paren-not-paren 's' rest (λ ())
+
+prepend-all-just : (pre : Line) →
+  prepend-all pre (just []) ≡ just pre
+prepend-all-just [] = refl
+prepend-all-just (c ∷ cs) =
+  cong (prepend-maybe c) (prepend-all-just cs)
+
+prepend-all-just-append : (pre xs : Line) →
+  prepend-all pre (just xs) ≡ just (pre ++ₗ xs)
+prepend-all-just-append [] xs = refl
+prepend-all-just-append (c ∷ cs) xs =
+  cong (prepend-maybe c) (prepend-all-just-append cs xs)
+
+prepend-all-nothing : (pre : Line) →
+  prepend-all pre nothing ≡ nothing
+prepend-all-nothing [] = refl
+prepend-all-nothing (c ∷ cs) =
+  cong (prepend-maybe c) (prepend-all-nothing cs)
+
+take-before-paren-blanks-empty :
+  (bs : List BlankChar) → take-before-paren (blanks-line bs) ≡ nothing
+take-before-paren-blanks-empty bs =
+  trans (cong take-before-paren (sym (++-identityʳ (blanks-line bs))))
+    (trans (take-before-paren-blanks bs [])
+      (prepend-all-nothing (blanks-line bs)))
+
+line-at-after-prefix : (prefix : List Line) (line : Line) →
+  line-at (suc (length prefix)) (prefix ++ₗ (line ∷ [])) ≡ just line
+line-at-after-prefix [] line = refl
+line-at-after-prefix (x ∷ xs) line = line-at-after-prefix xs line
+
+identifier-of-line-posts : (line pre : Line) →
+  take-before-paren line ≡ just pre →
+  trim-ws pre ≡ toList "posts" →
+  identifier-of-line line ≡ just (toList "posts")
+identifier-of-line-posts line pre take-eq trim-eq =
+  trans (cong f take-eq) (cong g trim-eq)
+  where
+    f : Maybe Line → Maybe Line
+    f m = maybe-bind m λ p → require-nonempty (just (trim-ws p))
+    g : Line → Maybe Line
+    g p = require-nonempty (just p)
+
+identifier-of-line-none : (line : Line) →
+  take-before-paren line ≡ nothing →
+  identifier-of-line line ≡ nothing
+identifier-of-line-none line take-eq =
+  trans (cong f take-eq) refl
+  where
+    f : Maybe Line → Maybe Line
+    f m = maybe-bind m λ p → require-nonempty (just (trim-ws p))
+
+identifier-of-line-blank : (line pre : Line) →
+  take-before-paren line ≡ just pre →
+  trim-ws pre ≡ [] →
+  identifier-of-line line ≡ nothing
+identifier-of-line-blank line pre take-eq trim-eq =
+  trans (cong f take-eq) (cong g trim-eq)
+  where
+    f : Maybe Line → Maybe Line
+    f m = maybe-bind m λ p → require-nonempty (just (trim-ws p))
+    g : Line → Maybe Line
+    g p = require-nonempty (just p)
+
+reverse-three : (xs ys zs : Line) →
+  reverse (xs ++ₗ ys ++ₗ zs)
+  ≡ reverse zs ++ₗ reverse ys ++ₗ reverse xs
+reverse-three xs ys zs =
+  trans (reverse-++ xs (ys ++ₗ zs))
+    (trans (cong (_++ₗ reverse xs) (reverse-++ ys zs))
+      (++-assoc (reverse zs) (reverse ys) (reverse xs)))
+
+trim-ws-posts-prefix :
+  (lead trail : List BlankChar) →
+  trim-ws (blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail)
+  ≡ toList "posts"
+trim-ws-posts-prefix lead trail =
+  trans (cong drop-leading-ws rev2)
+    (trans (drop-leading-ws-blanks lead (toList "posts")) refl)
+  where
+    cs : Line
+    cs = blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail
+
+    rev-eq : reverse cs
+      ≡ blanks-line (reverse trail)
+        ++ₗ (reverse (toList "posts") ++ₗ reverse (blanks-line lead))
+    rev-eq =
+      trans (reverse-three (blanks-line lead) (toList "posts") (blanks-line trail))
+        step-a
+      where
+        step-a :
+          reverse (blanks-line trail)
+            ++ₗ (reverse (toList "posts") ++ₗ reverse (blanks-line lead))
+          ≡ blanks-line (reverse trail)
+            ++ₗ (reverse (toList "posts") ++ₗ reverse (blanks-line lead))
+        step-a = cong (λ t → t ++ₗ (reverse (toList "posts")
+                               ++ₗ reverse (blanks-line lead)))
+                   (reverse-blanks-line trail)
+
+    drop1 : drop-leading-ws (reverse cs)
+      ≡ reverse (toList "posts") ++ₗ reverse (blanks-line lead)
+    drop1 =
+      trans (cong drop-leading-ws rev-eq)
+        (trans (drop-leading-ws-blanks (reverse trail)
+                  (reverse (toList "posts") ++ₗ reverse (blanks-line lead)))
+          refl)
+
+    rev2 : reverse (drop-leading-ws (reverse cs))
+      ≡ blanks-line lead ++ₗ toList "posts"
+    rev2 =
+      trans (cong reverse drop1)
+        (trans (reverse-++ (reverse (toList "posts"))
+                (reverse (blanks-line lead)))
+          (trans (cong (λ x → x ++ₗ reverse (reverse (toList "posts")))
+                   (reverse-involutive (blanks-line lead)))
+            (cong (λ x → blanks-line lead ++ₗ x)
+              (reverse-involutive (toList "posts")))))
+
+take-before-paren-blanks-paren :
+  (trail : List BlankChar) (rest : Line) →
+  take-before-paren (blanks-line trail ++ₗ ('(' ∷ rest))
+  ≡ just (blanks-line trail)
+take-before-paren-blanks-paren trail rest =
+  trans (take-before-paren-blanks trail ('(' ∷ rest))
+    (prepend-all-just (blanks-line trail))
+
+take-before-paren-posts-prefix :
+  (lead trail : List BlankChar) (rest : Line) →
+  take-before-paren
+    (blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail
+      ++ₗ ('(' ∷ rest))
+  ≡ just (blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail)
+take-before-paren-posts-prefix lead trail rest =
+  trans (take-before-paren-blanks lead
+          (toList "posts" ++ₗ blanks-line trail ++ₗ ('(' ∷ rest)))
+    (trans (cong (prepend-all (blanks-line lead))
+            (take-before-paren-posts (blanks-line trail ++ₗ ('(' ∷ rest))))
+      (trans (cong (prepend-all (blanks-line lead))
+              (cong (prepend-all (toList "posts"))
+                (take-before-paren-blanks-paren trail rest)))
+        (trans (cong (prepend-all (blanks-line lead))
+                (prepend-all-just-append (toList "posts") (blanks-line trail)))
+          (prepend-all-just-append (blanks-line lead)
+            (toList "posts" ++ₗ blanks-line trail)))))
+
+-- Aligns with prop_posts_line_identifier_trims_whitespace_and_ignores_continuation.
+-- For any schema prefix and any spec `Post` field values, the line introducing
+-- the `posts` table (the Diesel storage counterpart of spec `Post`,
+-- spec/Twitter.agda:47-56) reports the identifier "posts" after trimming
+-- arbitrary leading and trailing spaces or tabs, regardless of the line's
+-- continuation after the first `(`.
+posts-line-identifier-matches-spec-post :
+  (prefix : List Line) (lead trail : List BlankChar) (rest : Line)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  identifier-at-line
+    (prefix ++ₗ
+      ((blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail
+        ++ₗ ('(' ∷ rest)) ∷ []))
+    (suc (length prefix))
+  ≡ just (toList "posts")
+posts-line-identifier-matches-spec-post prefix lead trail rest _ _ _ _ _ _ _ =
+  trans (cong (λ m → maybe-bind m identifier-of-line) at-eq) id-eq
+  where
+    line : Line
+    line = blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail
+           ++ₗ ('(' ∷ rest)
+    pre : Line
+    pre = blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail
+    at-eq : line-at (suc (length prefix)) (prefix ++ₗ (line ∷ [])) ≡ just line
+    at-eq = line-at-after-prefix prefix line
+    id-eq : identifier-of-line line ≡ just (toList "posts")
+    id-eq = identifier-of-line-posts line pre
+              (take-before-paren-posts-prefix lead trail rest)
+              (trim-ws-posts-prefix lead trail)
+
+-- Aligns with prop_posts_line_without_open_paren_reports_none. A schema line
+-- for the spec `Post` storage table `posts` (spec/Twitter.agda:47-56) with
+-- arbitrary surrounding spaces and tabs but no `(` reports no identifier.
+posts-line-without-open-paren-reports-none :
+  (prefix : List Line) (lead trail : List BlankChar)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  identifier-at-line
+    (prefix ++ₗ
+      ((blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail) ∷ []))
+    (suc (length prefix))
+  ≡ nothing
+posts-line-without-open-paren-reports-none prefix lead trail _ _ _ _ _ _ _ =
+  trans (cong (λ m → maybe-bind m identifier-of-line) at-eq) id-eq
+  where
+    line : Line
+    line = blanks-line lead ++ₗ toList "posts" ++ₗ blanks-line trail
+    at-eq : line-at (suc (length prefix)) (prefix ++ₗ (line ∷ [])) ≡ just line
+    at-eq = line-at-after-prefix prefix line
+    inner : take-before-paren (toList "posts" ++ₗ blanks-line trail)
+            ≡ nothing
+    inner =
+      trans (take-before-paren-posts (blanks-line trail))
+        (trans (cong (prepend-all (toList "posts"))
+                (take-before-paren-blanks-empty trail))
+          (prepend-all-nothing (toList "posts")))
+    take-none : take-before-paren line ≡ nothing
+    take-none =
+      trans (take-before-paren-blanks lead
+              (toList "posts" ++ₗ blanks-line trail))
+        (trans (cong (prepend-all (blanks-line lead)) inner)
+          (prepend-all-nothing (blanks-line lead)))
+    id-eq : identifier-of-line line ≡ nothing
+    id-eq = identifier-of-line-none line take-none
+
+trim-ws-blanks-append :
+  (lead trail : List BlankChar) →
+  trim-ws (blanks-line lead ++ₗ blanks-line trail) ≡ []
+trim-ws-blanks-append lead trail =
+  subst (λ x → trim-ws x ≡ [])
+    (blanks-line-append lead trail)
+    (trim-ws-blanks (lead ++ₗ trail))
+
+-- Aligns with prop_blank_prefix_before_paren_reports_none. A schema line with
+-- only whitespace before the first `(` is not a spec `Post` storage identifier
+-- (spec/Twitter.agda:47-56) and reports no identifier.
+blank-before-paren-reports-none :
+  (prefix : List Line) (lead trail : List BlankChar) (rest : Line)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  identifier-at-line
+    (prefix ++ₗ
+      ((blanks-line lead ++ₗ blanks-line trail ++ₗ ('(' ∷ rest)) ∷ []))
+    (suc (length prefix))
+  ≡ nothing
+blank-before-paren-reports-none prefix lead trail rest _ _ _ _ _ _ _ =
+  trans (cong (λ m → maybe-bind m identifier-of-line) at-eq) id-eq
+  where
+    line : Line
+    line = blanks-line lead ++ₗ blanks-line trail ++ₗ ('(' ∷ rest)
+    pre : Line
+    pre = blanks-line lead ++ₗ blanks-line trail
+    at-eq : line-at (suc (length prefix)) (prefix ++ₗ (line ∷ [])) ≡ just line
+    at-eq = line-at-after-prefix prefix line
+    take-eq : take-before-paren line ≡ just pre
+    take-eq =
+      trans (take-before-paren-blanks lead
+              (blanks-line trail ++ₗ ('(' ∷ rest)))
+        (trans (cong (prepend-all (blanks-line lead))
+                (take-before-paren-blanks-paren trail rest))
+          (prepend-all-just-append (blanks-line lead) (blanks-line trail)))
+    id-eq : identifier-of-line line ≡ nothing
+    id-eq = identifier-of-line-blank line pre take-eq
+              (trim-ws-blanks-append lead trail)
+
+-- Aligns with reports_posts_identifier_on_line_32_of_real_schema. Line 32 of
+-- backend/src/schema.rs introduces the `posts` table storing spec `Post`
+-- records (spec/Twitter.agda:47-56), so it reports identifier "posts" for any
+-- spec post field values.
+real-schema-line-32-identifier-matches-spec-post :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  identifier-at-line
+    (blank-lines 31 ++ₗ (toList "\tposts (id) {" ∷ []))
+    32
+  ≡ just (toList "posts")
+real-schema-line-32-identifier-matches-spec-post
+    author txt visibility status likes replies parent =
+  posts-line-identifier-matches-spec-post
+    (blank-lines 31) (tb ∷ []) (sp ∷ []) (toList "id) {")
+    author txt visibility status likes replies parent
+
+schema-sample : List Line
+schema-sample =
+  toList "diesel::table! {" ∷
+  toList "\tposts (id) {" ∷
+  toList "}" ∷
+  toList "}" ∷ []
+
+-- Aligns with reports_none_for_absent_lines_and_lines_without_identifier_before_paren.
+-- Absent line numbers, schema lines without `(`, a blank prefix before `(`, and
+-- an empty schema all report no identifier for the spec `Post` storage table
+-- schema (spec/Twitter.agda:47-56).
+schema-identifier-validation-edge-cases-match-spec-post :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  identifier-at-line schema-sample 0 ≡ nothing
+  × identifier-at-line schema-sample 5 ≡ nothing
+  × identifier-at-line schema-sample 1 ≡ nothing
+  × identifier-at-line (toList "\t (id) {" ∷ []) 1 ≡ nothing
+  × identifier-at-line [] 1 ≡ nothing
+schema-identifier-validation-edge-cases-match-spec-post
+    _ _ _ _ _ _ _ = refl , refl , refl , refl , refl
