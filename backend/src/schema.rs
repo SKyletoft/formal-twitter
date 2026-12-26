@@ -265,18 +265,41 @@ pub fn schema_line_verbatim<'a>(
 	Some(schema_lines[line_number - 1])
 }
 
+/// Filesystem facts used to confirm that the Diesel schema source exists as a
+/// regular, readable file rather than a symlink or directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaFileFacts {
+	pub exists: bool,
+	pub is_regular_file: bool,
+	pub is_readable: bool,
+	pub is_symlink: bool,
+	pub is_directory: bool,
+}
+
+/// Confirms that `facts` describe an existing, regular, readable, non-symlink,
+/// non-directory schema source file.
+pub fn schema_file_is_regular_readable(facts: SchemaFileFacts) -> bool {
+	facts.exists
+		&& facts.is_regular_file
+		&& facts.is_readable
+		&& !facts.is_symlink
+		&& !facts.is_directory
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
+	use std::path::Path;
 	use std::sync::Arc;
 
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		identifier_before_first_paren_on_line, line_above_first_diesel_table,
-		line_above_replies_table, lines_between_replies_and_preceding_table, schema_line_verbatim,
-		schema_lines_in_range, table_declaration_in_line_range,
+		SchemaFileFacts, identifier_before_first_paren_on_line, line_above_first_diesel_table,
+		line_above_replies_table, lines_between_replies_and_preceding_table,
+		schema_file_is_regular_readable, schema_line_verbatim, schema_lines_in_range,
+		table_declaration_in_line_range,
 	};
 	use crate::database::Database;
 	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
@@ -1423,5 +1446,126 @@ mod tests {
 		let refs = as_refs(&prefix);
 		schema_line_verbatim(&refs, 0).is_none()
 			&& schema_line_verbatim(&refs, prefix.len() + 1).is_none()
+	}
+
+	fn actual_schema_file_facts() -> SchemaFileFacts {
+		let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("src")
+			.join("schema.rs");
+		let link_metadata =
+			std::fs::symlink_metadata(&path).expect("schema.rs metadata must be readable");
+		let metadata = std::fs::metadata(&path).expect("schema.rs metadata must be readable");
+		SchemaFileFacts {
+			exists: true,
+			is_regular_file: link_metadata.is_file() && metadata.is_file(),
+			is_readable: std::fs::File::open(&path).is_ok(),
+			is_symlink: link_metadata.file_type().is_symlink(),
+			is_directory: link_metadata.is_dir() || metadata.is_dir(),
+		}
+	}
+
+	impl Arbitrary for SchemaFileFacts {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				exists: bool::arbitrary(g),
+				is_regular_file: bool::arbitrary(g),
+				is_readable: bool::arbitrary(g),
+				is_symlink: bool::arbitrary(g),
+				is_directory: bool::arbitrary(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	fn expected_schema_file_confirmation(facts: SchemaFileFacts) -> bool {
+		facts.exists
+			&& facts.is_regular_file
+			&& facts.is_readable
+			&& !facts.is_symlink
+			&& !facts.is_directory
+	}
+
+	// Mirrors ImplProofs.real-schema-file-confirmed-matches-spec-post-table:
+	// the real schema.rs is an existing regular readable non-symlink,
+	// non-directory file storing the spec Post table.
+	#[test]
+	fn confirms_real_schema_file_exists_regular_and_readable() {
+		let facts = actual_schema_file_facts();
+		assert_eq!(
+			facts,
+			SchemaFileFacts {
+				exists: true,
+				is_regular_file: true,
+				is_readable: true,
+				is_symlink: false,
+				is_directory: false,
+			}
+		);
+		assert!(schema_file_is_regular_readable(facts));
+	}
+
+	// Mirrors ImplProofs.schema-file-rejected-facts-match-spec-post-table:
+	// missing, unreadable, symlink, and directory facts are not confirmed.
+	#[test]
+	fn rejects_missing_unreadable_symlink_and_directory_facts() {
+		let rejected = [
+			SchemaFileFacts {
+				exists: false,
+				is_regular_file: true,
+				is_readable: true,
+				is_symlink: false,
+				is_directory: false,
+			},
+			SchemaFileFacts {
+				exists: true,
+				is_regular_file: true,
+				is_readable: false,
+				is_symlink: false,
+				is_directory: false,
+			},
+			SchemaFileFacts {
+				exists: true,
+				is_regular_file: true,
+				is_readable: true,
+				is_symlink: true,
+				is_directory: false,
+			},
+			SchemaFileFacts {
+				exists: true,
+				is_regular_file: true,
+				is_readable: true,
+				is_symlink: false,
+				is_directory: true,
+			},
+		];
+		for facts in rejected {
+			assert!(!schema_file_is_regular_readable(facts));
+		}
+	}
+
+	// Mirrors ImplProofs.schema-file-confirmation-matches-spec-post-table:
+	// confirmation holds exactly when all required file facts hold for the
+	// schema source storing spec Post records.
+	#[quickcheck]
+	fn prop_schema_file_confirmation_matches_facts(facts: SchemaFileFacts) -> bool {
+		schema_file_is_regular_readable(facts) == expected_schema_file_confirmation(facts)
+	}
+
+	// Mirrors ImplProofs.schema-file-confirmation-requires-exists: absent
+	// schema source facts are never confirmed for spec Post table storage.
+	#[quickcheck]
+	fn prop_schema_file_confirmation_requires_exists(facts: SchemaFileFacts) -> bool {
+		facts.exists || !schema_file_is_regular_readable(facts)
+	}
+
+	// Mirrors ImplProofs.schema-file-confirmation-requires-regular:
+	// non-regular schema source facts are never confirmed for spec Post table
+	// storage.
+	#[quickcheck]
+	fn prop_schema_file_confirmation_requires_regular(facts: SchemaFileFacts) -> bool {
+		facts.is_regular_file || !schema_file_is_regular_readable(facts)
 	}
 }

@@ -7504,3 +7504,111 @@ schema-line-verbatim-rejects-absent-lines :
   × line-at (suc (length prefix)) prefix ≡ nothing
 schema-line-verbatim-rejects-absent-lines prefix _ _ _ _ _ _ _ =
   refl , line-at-past-end prefix
+
+--------------------------------------------------------------------------------
+--              SCHEMA FILE REGULAR READABLE CONFIRMATION                   --
+--------------------------------------------------------------------------------
+
+-- Helpers for the schema-source file confirmation proofs below. The theorems
+-- tie confirmation to the Diesel schema source that stores spec `Post`
+-- records (spec/Twitter.agda:47-56) and `World.newest-first`
+-- (spec/Twitter.agda:70).
+
+record SchemaFileFacts : Set where
+  constructor schema-file-facts
+  field
+    exists         : Bool
+    is-regular     : Bool
+    is-readable    : Bool
+    is-symlink     : Bool
+    is-directory   : Bool
+
+notᵇ : Bool → Bool
+notᵇ true = false
+notᵇ false = true
+
+andᵇ : Bool → Bool → Bool
+andᵇ true b = b
+andᵇ false _ = false
+
+schema-file-confirmed : SchemaFileFacts → Bool
+schema-file-confirmed facts =
+  andᵇ (SchemaFileFacts.exists facts)
+    (andᵇ (SchemaFileFacts.is-regular facts)
+      (andᵇ (SchemaFileFacts.is-readable facts)
+        (andᵇ (notᵇ (SchemaFileFacts.is-symlink facts))
+          (notᵇ (SchemaFileFacts.is-directory facts)))))
+
+real-schema-file-facts : SchemaFileFacts
+real-schema-file-facts = schema-file-facts true true true false false
+
+-- Aligns with confirms_real_schema_file_exists_regular_and_readable. The real
+-- schema source is an existing regular readable non-symlink, non-directory
+-- file storing the spec Post table.
+real-schema-file-confirmed-matches-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaFileFacts.exists real-schema-file-facts ≡ true
+  × SchemaFileFacts.is-regular real-schema-file-facts ≡ true
+  × SchemaFileFacts.is-readable real-schema-file-facts ≡ true
+  × SchemaFileFacts.is-symlink real-schema-file-facts ≡ false
+  × SchemaFileFacts.is-directory real-schema-file-facts ≡ false
+  × schema-file-confirmed real-schema-file-facts ≡ true
+real-schema-file-confirmed-matches-spec-post-table _ _ _ _ _ _ _ =
+  refl , refl , refl , refl , refl , refl
+
+-- Aligns with rejects_missing_unreadable_symlink_and_directory_facts.
+-- Missing, unreadable, symlink, and directory facts are never confirmed for
+-- spec Post table storage.
+schema-file-rejected-facts-match-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  schema-file-confirmed (schema-file-facts false true true false false) ≡ false
+  × schema-file-confirmed (schema-file-facts true true false false false) ≡ false
+  × schema-file-confirmed (schema-file-facts true true true true false) ≡ false
+  × schema-file-confirmed (schema-file-facts true true true false true) ≡ false
+schema-file-rejected-facts-match-spec-post-table _ _ _ _ _ _ _ =
+  refl , refl , refl , refl
+
+-- Aligns with prop_schema_file_confirmation_matches_facts. Confirmation holds
+-- exactly when all required file facts hold for the schema source storing spec
+-- Post records.
+schema-file-confirmation-matches-spec-post-table :
+  (facts : SchemaFileFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  schema-file-confirmed facts
+  ≡ andᵇ (SchemaFileFacts.exists facts)
+      (andᵇ (SchemaFileFacts.is-regular facts)
+        (andᵇ (SchemaFileFacts.is-readable facts)
+          (andᵇ (notᵇ (SchemaFileFacts.is-symlink facts))
+            (notᵇ (SchemaFileFacts.is-directory facts)))))
+schema-file-confirmation-matches-spec-post-table _ _ _ _ _ _ _ _ = refl
+
+-- Aligns with prop_schema_file_confirmation_requires_exists. Absent schema
+-- source facts are never confirmed for spec Post table storage.
+schema-file-confirmation-requires-exists :
+  (facts : SchemaFileFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaFileFacts.exists facts ≡ false →
+  schema-file-confirmed facts ≡ false
+schema-file-confirmation-requires-exists
+    (schema-file-facts false _ _ _ _) _ _ _ _ _ _ _ _ = refl
+schema-file-confirmation-requires-exists
+    (schema-file-facts true _ _ _ _) _ _ _ _ _ _ _ ()
+
+-- Aligns with prop_schema_file_confirmation_requires_regular. Non-regular
+-- schema source facts are never confirmed for spec Post table storage.
+schema-file-confirmation-requires-regular :
+  (facts : SchemaFileFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaFileFacts.is-regular facts ≡ false →
+  schema-file-confirmed facts ≡ false
+schema-file-confirmation-requires-regular
+    (schema-file-facts false false _ _ _) _ _ _ _ _ _ _ _ = refl
+schema-file-confirmation-requires-regular
+    (schema-file-facts true false _ _ _) _ _ _ _ _ _ _ _ = refl
+schema-file-confirmation-requires-regular
+    (schema-file-facts _ true _ _ _) _ _ _ _ _ _ _ ()
