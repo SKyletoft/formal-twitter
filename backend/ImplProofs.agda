@@ -4,6 +4,7 @@ open import Agda.Builtin.Sigma
 open import Data.Empty                            using (⊥; ⊥-elim)
 open import Data.Product                          using (∃-syntax; proj₁; proj₂)
 open import Data.String                           using (String)
+open import Data.Unit                             using (tt)
 open import Data.Sum                              using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; cong; refl;
@@ -13,7 +14,8 @@ open import Relation.Nullary.Negation.Core        using (¬_)
 
 open import Helpers
 open import Lemmas                                using (nothing≢just;
-                                                         ∈-decidable; uniq-cons)
+                                                         ∈-decidable; uniq-cons;
+                                                         ∉-prepend)
 
 module ImplProofs
         (SessionId PostId : Set)
@@ -578,6 +580,166 @@ successive-publishes-allocate-distinct-pids
     (trans (sym (subst (λ p → World.post-at after₁ p ≡ nothing) (sym eq)
                          (PostIsNew.was-absent pin₂)))
       (PostIsNew.is-present pin₁))
+
+--------------------------------------------------------------------------------
+--  Post ordering: an arbitrary sequence of parentless publishes
+--
+--  `Step.successful-post` (spec/Twitter.agda:385-397) prepends the fresh pid to
+--  `World.newest-first` (`pid ∷ World.newest-first before ≡ World.newest-first
+--  after`), so n successive parentless publishes by any sessions fold to
+--  `newest-first afterₙ ≡ pidₙ₋₁ ∷ … ∷ pid₀ ∷ newest-first before`.
+--  `World.no-duplicate-posts` must survive that whole fold.
+--
+--  The implementation derives `World.newest-first` as
+--  `SELECT id FROM posts ORDER BY id DESC` (`src/posts.rs`), which reproduces
+--  exactly that fold because the `AUTOINCREMENT` allocator hands out ids that
+--  are never reused and are handed out in increasing order.
+--
+--  Strict monotonicity is the *allocator's* guarantee, not a spec property:
+--  `CreateNew` (spec/Helpers.agda) demands only freshness (`¬ used sid`), and
+--  `PostIsNew` only `World.post-at before pid ≡ nothing` — the spec never
+--  relates two pids by an order. So the lemmas below state the spec content of
+--  the ordering: over an arbitrary publish chain every pid is fresh
+--  (`chain-pids-distinct`), the final `newest-first` is the fold of the
+--  prepend clause (`chain-newest-first`), and it stays duplicate-free
+--  (`chain-newest-first-unique`). The strictly-ascending side (`pidᵢ₊₁ > pidᵢ`)
+--  is asserted by the property tests, which is where the SQLite
+--  `AUTOINCREMENT` behaviour can be checked.
+--------------------------------------------------------------------------------
+
+-- Helper for `chain-newest-first`: the fold of the prepend clause over a list
+-- of pids in creation order (`prepend-all (pid ∷ pids) nf = prepend-all pids
+-- (pid ∷ nf)`), i.e. `pidₙ₋₁ ∷ … ∷ pid₀ ∷ nf`.
+prepend-all : List PostId → List PostId → List PostId
+prepend-all []       nf   = nf
+prepend-all (pid ∷ pids) nf = prepend-all pids (pid ∷ nf)
+
+-- A chain of n parentless publishes: each step is a `Step.successful-post`
+-- (`publish sid txt nothing`, result `created-post pid`) from the world the
+-- previous step produced, with the pids and texts in creation order.
+data PublishChain : World → List PostId → List String → World → Set₁ where
+  chain-done :
+    ∀ {before : World} →
+    PublishChain before [] [] before
+  chain-step :
+    ∀ {before mid after : World} {sid : SessionId} {txt : String} {pid : PostId}
+      {tail-pids : List PostId} {tail-txts : List String} →
+    Step before (publish sid txt nothing) mid (created-post pid) →
+    PublishChain mid tail-pids tail-txts after →
+    PublishChain before (pid ∷ tail-pids) (txt ∷ tail-txts) after
+
+-- A pid a publish allocates (`PostIsNew.was-absent`: the pid has no post in the
+-- world the publish starts from) is never a pid that already has a post in that
+-- same world. (Publish-specific instance of `allocations-distinct`, stated
+-- against a stored post instead of a used set.)
+post-is-new-≢-absent :
+  ∀ {before after : World} {pid pid' : PostId} {p p' : Post} →
+  PostIsNew before after pid p →
+  World.post-at before pid' ≡ just p' →
+  pid ≢ pid'
+post-is-new-≢-absent {before = before} pin present eq =
+  nothing≢just
+    (trans (sym (subst (λ q → World.post-at before q ≡ nothing) eq
+                         (PostIsNew.was-absent pin)))
+      present)
+
+-- The "everything else unchanged" clause of `Step.successful-post`, projected
+-- to one `post-at` entry (`World.post-at` of every other pid is preserved).
+publish-preserves-post-at :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {pid pid' : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  pid ≢ pid' →
+  World.post-at before pid' ≡ World.post-at after pid'
+publish-preserves-post-at {before} {after} {sid} {txt} {pid} {pid'}
+  (successful-post {username = username} _ _ _ unchanged) ne =
+  proj₁ (unchanged {other-pids = pid'} {u1 = username} {u2 = username} {s = sid} ne)
+
+-- Every pid of a publish chain differs from every pid that already has a post
+-- in the chain's starting world: the head step's `PostIsNew.was-absent` rules
+-- out the stored pid (`post-is-new-≢-absent`), and the tail chain rules out the
+-- rest inductively (`publish-preserves-post-at` carries the stored post across
+-- the step).
+--
+-- Property test: successive_publishes_allocate_fresh_pids (a pid of the
+-- generated sequence is never one of the pre-existing world's ids, and is
+-- absent from the derived `newest-first` before every publish).
+chain-pids-fresh-after :
+  ∀ {before after : World} {pids : List PostId} {txts : List String}
+    {pid₀ : PostId} {post₀ : Post} →
+  PublishChain before pids txts after →
+  World.post-at before pid₀ ≡ just post₀ →
+  pid₀ ∉ pids
+chain-pids-fresh-after {pid₀ = pid₀} {post₀ = post₀}
+  (chain-step step@(successful-post _ pin _ _) rest) present m∈ =
+  let ne = post-is-new-≢-absent pin present
+      preserved = publish-preserves-post-at step ne
+  in ∉-prepend (λ neq → ne (sym neq))
+               (chain-pids-fresh-after rest (trans (sym preserved) present))
+               m∈
+chain-pids-fresh-after chain-done _ ()
+
+-- Sequence-level freshness: every pid of an arbitrary publish chain is
+-- distinct (`World.no-duplicate-posts` on the allocated ids). This is the
+-- generalization of `successive-publishes-allocate-distinct-pids` (itself the
+-- publish instance of `allocations-distinct`) from two publishes to n, by
+-- induction over `PublishChain`: the head step stores its post in the world the
+-- tail chain starts from, so `chain-pids-fresh-after` puts the head pid outside
+-- the tail pids.
+--
+-- Property test: successive_publishes_allocate_fresh_pids (`unique_i64(&pids)`
+-- over generated sequences of arbitrary length, on a pre-populated world).
+chain-pids-distinct :
+  ∀ {before after : World} {pids : List PostId} {txts : List String} →
+  PublishChain before pids txts after →
+  uniq pids
+chain-pids-distinct chain-done = tt
+chain-pids-distinct (chain-step (successful-post _ pin _ _) rest) =
+  uniq-cons _ _ (chain-pids-fresh-after rest (PostIsNew.is-present pin))
+                (chain-pids-distinct rest)
+
+-- The fold of the spec's prepend clause over a whole chain:
+-- `newest-first after ≡ pidₙ₋₁ ∷ … ∷ pid₀ ∷ newest-first before`. This is the
+-- statement that the derived `ORDER BY id DESC` list (which sorts the strictly
+-- ascending, never-reused `AUTOINCREMENT` ids, so it lists them newest-first)
+-- is exactly the spec's prepend order — by induction over the chain, using each
+-- `Step.successful-post`'s `pid ∷ newest-first before ≡ newest-first after`.
+--
+-- Property test: successive_publishes_allocate_fresh_pids and
+-- posts::tests::successive_publishes_prepend_onto_existing_world (the final
+-- `ORDER BY id DESC` list equals the pre-existing ids, descending, followed by
+-- the reversed publish pids — i.e. `prepend-all pids (newest-first before)`).
+chain-newest-first :
+  ∀ {before after : World} {pids : List PostId} {txts : List String} →
+  PublishChain before pids txts after →
+  World.newest-first after ≡ prepend-all pids (World.newest-first before)
+chain-newest-first chain-done = refl
+chain-newest-first {before = before} {after} {pid ∷ tail-pids} {txt ∷ tail-txts}
+  (chain-step (successful-post _ _ prepend _) rest) =
+  trans (chain-newest-first rest)
+        (cong (prepend-all tail-pids) (sym prepend))
+
+-- `World.no-duplicate-posts` survives the whole sequence, not just one publish
+-- (contrast `publish-preserves-no-duplicate-posts`, which does one prepend):
+-- each chain step's pid is absent from `newest-first` of the world it starts
+-- from (`fresh-pid-not-in-newest-first`, contrapositive of
+-- `World.only-valid-posts`), so every prepend keeps the list duplicate-free.
+--
+-- Property test: successive_publishes_allocate_fresh_pids and
+-- posts::tests::successive_publishes_prepend_onto_existing_world
+-- (`unique_i64(&newest_first(&mut conn))` on the final derived list).
+chain-newest-first-unique :
+  ∀ {before after : World} {pids : List PostId} {txts : List String} →
+  PublishChain before pids txts after →
+  uniq (World.newest-first before) →
+  uniq (World.newest-first after)
+chain-newest-first-unique chain-done uq = uq
+chain-newest-first-unique {before = before} {after} {pid ∷ _} {txt ∷ _}
+  (chain-step (successful-post _ pin prepend _) rest) uq =
+  chain-newest-first-unique rest
+    (subst uniq prepend
+       (uniq-cons pid (World.newest-first before)
+          (fresh-pid-not-in-newest-first {before} {pid} (PostIsNew.was-absent pin))
+          uq))
 
 -- `Step.failed-access` applied to `publish`: a publish whose sid has no
 -- valid session steps `before → before` with result `expired`, so the
