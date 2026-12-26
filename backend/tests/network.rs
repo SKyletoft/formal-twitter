@@ -7,6 +7,14 @@
 //! [`expired_session_over_http`], [`data_survives_restart`]) validate the
 //! harness end-to-end against behavior already implemented, so they pass now.
 //!
+//! The login tests ([`login_over_http_issues_session_token`],
+//! [`login_over_http_wrong_password_is_login_failed`]) are deliberately RED:
+//! they pin `POST /api/login` (`Interface.agda:181-190`, the `Step.login` /
+//! `Step.failed-login-2` outcomes, proved by
+//! `ImplProofs.login-issued-session-maps-to-session-token` and
+//! `ImplProofs.login-failed-maps-to-login-error`) against the not-yet-mounted
+//! route, so they fail (404) until the implementation phase lands the route.
+//!
 //! Spec content: no new proofs are needed for the harness or the smoke tests —
 //! they add no spec functionality, and the outcomes exercised are already
 //! proved: `ImplProofs.post-tweet-created-maps-to-tweet-id` (valid session ⇒
