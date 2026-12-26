@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Open the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading
+- [ ] Read lines 31–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report their verbatim contents.
+- [ ] Check whether line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` opens a `diesel::table! {` macro invocation.
+- [ ] Check whether lines 31–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` contain a table definition header of the form `posts (id) {` ending with `(id)`.
+- [ ] Check whether line 40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` closes the `diesel::table! {` macro with `}`.
+- [ ] Confirm whether the entire 10-line block at lines 31–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a syntactically complete `diesel::table!` invocation containing one table whose definition line ends with `(id)`.
 - [ ] Determine the exact total number of lines in `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Read only line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Record the exact text of line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim, including leading and trailing whitespace and punctuation
