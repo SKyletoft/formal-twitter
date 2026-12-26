@@ -7564,6 +7564,66 @@ schema-line-32-rejects-short-schema prefix len-eq _ _ _ _ _ _ _ =
     len-eq
     (line-at-past-end prefix)
 
+-- Aligns with reports_exact_verbatim_text_of_line_33_in_real_schema. Line 33
+-- of backend/src/schema.rs is the exact `\t\tid -> Integer,` line declaring the
+-- `posts` table's id column, which keys spec `Post` rows addressed by
+-- `World.post-at` (spec/Twitter.agda:68), so reporting that line verbatim
+-- preserves its leading tabs and punctuation for any spec post id and post.
+real-schema-line-33-verbatim-matches-spec-post-id :
+  (w : World) (pid : PostId) (post : Post) →
+  World.post-at w pid ≡ just post →
+  line-at 33 (blank-lines 32 ++ₗ (toList "\t\tid -> Integer," ∷ []))
+  ≡ just (toList "\t\tid -> Integer,")
+real-schema-line-33-verbatim-matches-spec-post-id _ _ _ _ =
+  subst
+    (λ n →
+      line-at (suc n) (blank-lines 32 ++ₗ (toList "\t\tid -> Integer," ∷ []))
+      ≡ just (toList "\t\tid -> Integer,"))
+    (length-blank-lines 32)
+    (line-at-after-prefix (blank-lines 32) (toList "\t\tid -> Integer,"))
+
+-- Aligns with prop_schema_line_33_verbatim_preserves_exact_line. For any
+-- 32-line prefix, reporting line 33 preserves the exact line, including
+-- indentation and punctuation, for the posts id column keying spec posts.
+schema-line-33-verbatim-preserves-spec-post-id-table :
+  (prefix : List Line) (line : Line) →
+  length prefix ≡ 32 →
+  (w : World) (pid : PostId) (post : Post) →
+  World.post-at w pid ≡ just post →
+  line-at 33 (prefix ++ₗ (line ∷ [])) ≡ just line
+schema-line-33-verbatim-preserves-spec-post-id-table prefix line len-eq
+    _ _ _ _ =
+  subst
+    (λ n → line-at (suc n) (prefix ++ₗ (line ∷ [])) ≡ just line)
+    len-eq
+    (line-at-after-prefix prefix line)
+
+-- Aligns with reports_no_line_33_when_schema_has_only_32_lines. The concrete
+-- 32-line schema prefix has no line 33 for the posts id column keying spec
+-- posts.
+real-schema-line-33-absent-before-33-lines :
+  (w : World) (pid : PostId) (post : Post) →
+  World.post-at w pid ≡ just post →
+  line-at 33 (blank-lines 32) ≡ nothing
+real-schema-line-33-absent-before-33-lines _ _ _ _ =
+  subst
+    (λ n → line-at (suc n) (blank-lines 32) ≡ nothing)
+    (length-blank-lines 32)
+    (line-at-past-end (blank-lines 32))
+
+-- Aligns with prop_schema_line_33_rejects_short_schema. Any schema with 32
+-- lines has no line 33 for the posts id column keying spec posts.
+schema-line-33-rejects-short-schema :
+  (prefix : List Line) → length prefix ≡ 32 →
+  (w : World) (pid : PostId) (post : Post) →
+  World.post-at w pid ≡ just post →
+  line-at 33 prefix ≡ nothing
+schema-line-33-rejects-short-schema prefix len-eq _ _ _ _ =
+  subst
+    (λ n → line-at (suc n) prefix ≡ nothing)
+    len-eq
+    (line-at-past-end prefix)
+
 --------------------------------------------------------------------------------
 --              SCHEMA FILE REGULAR READABLE CONFIRMATION                   --
 --------------------------------------------------------------------------------

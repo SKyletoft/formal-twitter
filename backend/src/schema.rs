@@ -272,6 +272,13 @@ pub fn schema_line_32_verbatim<'a>(schema_lines: &'a [&'a str]) -> Option<&'a st
 	schema_line_verbatim(schema_lines, 32)
 }
 
+/// Reports the exact verbatim text of line 33 of the schema source, preserving
+/// every character including indentation and punctuation, or `None` when the
+/// schema has fewer than 33 lines.
+pub fn schema_line_33_verbatim<'a>(schema_lines: &'a [&'a str]) -> Option<&'a str> {
+	schema_line_verbatim(schema_lines, 33)
+}
+
 /// Filesystem facts used to confirm that the Diesel schema source exists as a
 /// regular, readable file rather than a symlink or directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,8 +329,8 @@ mod tests {
 		SchemaFileFacts, SchemaReadPermissionFacts, identifier_before_first_paren_on_line,
 		line_above_first_diesel_table, line_above_replies_table,
 		lines_between_replies_and_preceding_table, schema_file_has_read_permission_and_opens,
-		schema_file_is_regular_readable, schema_line_32_verbatim, schema_line_verbatim,
-		schema_lines_in_range, table_declaration_in_line_range,
+		schema_file_is_regular_readable, schema_line_32_verbatim, schema_line_33_verbatim,
+		schema_line_verbatim, schema_lines_in_range, table_declaration_in_line_range,
 	};
 	use crate::database::Database;
 	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
@@ -1540,6 +1547,76 @@ mod tests {
 	fn prop_schema_line_32_rejects_short_schema(case: GeneratedShortSchemaCase) -> bool {
 		let refs = as_refs(&case.0);
 		schema_line_32_verbatim(&refs).is_none()
+	}
+
+	// Mirrors ImplProofs.real-schema-line-33-verbatim-matches-spec-post-id:
+	// line 33 of schema.rs declares the posts table's `id` column, which keys
+	// spec Post rows addressed by `World.post-at` (spec/Twitter.agda:68).
+	#[test]
+	fn reports_exact_verbatim_text_of_line_33_in_real_schema() {
+		assert_eq!(
+			schema_line_33_verbatim(&schema_lines()),
+			Some("\t\tid -> Integer,")
+		);
+	}
+
+	// Mirrors ImplProofs.real-schema-line-33-absent-before-33-lines:
+	// a schema with only 32 lines has no line 33.
+	#[test]
+	fn reports_no_line_33_when_schema_has_only_32_lines() {
+		let lines = schema_lines();
+		assert_eq!(schema_line_33_verbatim(&lines[..32]), None);
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedLine33Case {
+		prefix: Vec<String>,
+		line: String,
+	}
+
+	impl Arbitrary for GeneratedLine33Case {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				prefix: (0..32).map(|_| arbitrary_schema_line(g)).collect(),
+				line: verbatim_line_chars(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.schema-line-33-verbatim-preserves-spec-post-id-table:
+	// for any 32-line prefix, reporting line 33 preserves the exact line,
+	// including indentation and punctuation, for the posts id column.
+	#[quickcheck]
+	fn prop_schema_line_33_verbatim_preserves_exact_line(case: GeneratedLine33Case) -> bool {
+		let mut lines = case.prefix;
+		lines.push(case.line.clone());
+		let refs = as_refs(&lines);
+		schema_line_33_verbatim(&refs) == Some(case.line.as_str())
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedShortSchema33Case(Vec<String>);
+
+	impl Arbitrary for GeneratedShortSchema33Case {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self((0..32).map(|_| arbitrary_schema_line(g)).collect())
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.schema-line-33-rejects-short-schema: a schema of 32
+	// lines has no line 33 for the posts id column.
+	#[quickcheck]
+	fn prop_schema_line_33_rejects_short_schema(case: GeneratedShortSchema33Case) -> bool {
+		let refs = as_refs(&case.0);
+		schema_line_33_verbatim(&refs).is_none()
 	}
 
 	fn actual_schema_file_facts() -> SchemaFileFacts {
