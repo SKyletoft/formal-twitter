@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter W, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter U, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter X, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter V, with its starting line number.
@@ -244,6 +243,7 @@
 - [ ] Run `stat --version` and print its full output [needs to be split into smaller tasks]
 - [ ] Search all files under `backend/migrations` for the case-insensitive identifier `replies` and report every matching file path with line numbers.
 - [ ] Report whether any file under `backend/migrations` contains a SQL table definition named `replies`, including the exact matching line and file path.
+- [ ] Search all files under `backend/migrations` for the case-insensitive string `CREATE TABLE` and report every matching file path with line numbers.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
