@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Audit every `forall` in `spec/Twitter.agda`: map each to its implementing function, QuickCheck property test, and `ImplProofs.agda` theorem; add missing tests and proofs for internal functions, fix divergent assertions, remove unrelated or redundant proofs, audit auth/session, validation, visibility, and timeline modules for uncovered branches, and keep `ImplProofs.agda` typechecking without postulates
 - [ ] Add a SQLite migration and Diesel schema declaration in the formal Twitter Rust backend for posts, replies, and used post IDs, matching the `World.Post` fields, parent links, visibility, status, and invariant constraints.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `sessions` table with `id INTEGER NOT NULL PRIMARY KEY`, `status TEXT NOT NULL CHECK (status IN ('unused','active','revoked'))`, nullable `username TEXT REFERENCES accounts(username)`, and `CHECK ((status = 'active') = (username IS NOT NULL))`.
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
@@ -244,6 +243,7 @@
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/follow-user`, `POST /api/unfollow-user`, `POST /api/get-tweet`, `POST /api/global-timeline`, and `POST /api/private-timeline`
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/post-reply`, `POST /api/delete-tweet`, `POST /api/like-tweet`, and `POST /api/unlike-tweet`
 - [ ] Audit `spec/Interface.agda` `to-request` route paths and trailing-slash behavior against backend route matching; align routes and add unit/property tests and proofs for wrong paths, trailing slashes, case variants, query strings, duplicate slashes, and missing leading slashes, raising `SPEC_FIX` if the spec is silent
+- [ ] Complete request decoder and validator coverage with aligned `ImplProofs.agda` proofs: UTF-8 handling, LF/CRLF/mixed line endings, empty bodies and exact line counts, method/path matching, malformed branches, token/limit/tweet-id parsing (valid values, leading zeros, overflow, bounds), and single-line text constraints; audit existing unit, property, and integration tests for uncovered valid-body and malformed-shape cases and close every gap
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
