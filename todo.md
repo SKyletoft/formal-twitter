@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add unit tests in the Rust backend for loading and saving parent links, including posts with no parent, posts with a valid parent, and rows with missing parent references.
 - [ ] Add unit tests verifying that the `posts`, `replies`, and `used_post_ids` migrations reject invalid visibility, invalid deletion status, missing authors, missing parent or child posts, duplicate reply children, self-replies, and duplicate used post IDs.
 - [ ] Add network-level persistence integration tests verifying that posts saved with author, text, visibility, deletion status, parent, replies, and used IDs survive closing and reopening the SQLite database, with matching proofs in `backend/ImplProofs.agda` for internal persistence functions.
 - [ ] Implement a SQLite post-store round-trip operation that saves posts with authors, text, visibility, deletion status, parent links, reply references, and used post IDs into one database connection and reloads an equivalent post map and used-ID set.
@@ -244,6 +243,7 @@
 - [ ] Implement SQLite loading of `posts.parent_id` into `Post.parent` as an optional post identifier and report references to missing parent posts as corruption errors.
 - [ ] Implement SQLite saving of reply relationships by replacing the persisted `replies` rows for a post's reply list while preserving uniqueness and rejecting self-replies or duplicate children.
 - [ ] Implement SQLite loading of `used_post_ids` into a `BTreeSet<PostId>` and reject rows that are not parseable as canonical post identifiers.
+- [ ] Implement SQLite loading of all `replies` rows into each parent post's `Post.replies` list and report missing post references as corruption errors.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
