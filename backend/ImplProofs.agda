@@ -1,18 +1,22 @@
+open import Agda.Builtin.Bool
 open import Agda.Builtin.List
 open import Agda.Builtin.Maybe
 open import Agda.Builtin.Nat
 open import Agda.Builtin.Sigma
 open import Data.Empty                            using (⊥; ⊥-elim)
-open import Data.List                             using (take; filter; filterᵇ)
+open import Data.List                             using (take; filter; filterᵇ; length)
+open import Data.Nat                              using (_≤_; ≤-pred)
 open import Data.Product                          using (∃-syntax; proj₁; proj₂)
 open import Data.String                           using (String)
 open import Data.Unit                             using (tt)
 open import Data.Sum                              using (_⊎_; inj₁; inj₂)
+open import Level                                 using (Level)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; cong; refl;
                                                          sym; trans; subst)
-open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
+open import Relation.Nullary.Decidable.Core       using (Dec; yes; no; does)
 open import Relation.Nullary.Negation.Core        using (¬_)
+open import Relation.Unary                        using (Pred; Decidable)
 
 open import Helpers
 open import Lemmas                                using (nothing≢just;
@@ -893,21 +897,28 @@ data RouteResponse : Set where
   route-tweet-id        : PostId → RouteResponse
   route-timeline        : List PostId → RouteResponse
   route-session-expired : RouteResponse
+  route-session-token   : SessionId → RouteResponse
+  route-login-failed    : RouteResponse
   route-unreachable     : RouteResponse
 
--- `to-output` restricted to the two implemented routes: a parentless
+-- `to-output` restricted to the routes modelled here: a parentless
 -- `publish` concludes only with `created-post` (`Step.successful-post`,
 -- `published-tweet-fields`) or `expired` (`Step.failed-access`,
--- `expired-publish-preserves-world`), and `read-personal-timeline` only
+-- `expired-publish-preserves-world`), `read-personal-timeline` only
 -- with `returned-timeline` (`Step.get-personal-timeline`,
 -- `private-timeline-valid-session-result-is-pipeline`) or `expired`
--- (`private-timeline-never-denied`); the other `Result` constructors are
--- other endpoints' outcomes (`to-output`, Interface.agda:328-338) and are
--- unreachable here, hence the catch-all.
+-- (`private-timeline-never-denied`), and `authenticate` only with
+-- `issued-session` or `login-failed`
+-- (`authenticate-issued-session-comes-from-login` / 
+-- `authenticate-login-failed-comes-from-failed-login`); the other `Result`
+-- constructors are other endpoints' outcomes (`to-output`,
+-- Interface.agda:328-338) and are unreachable here, hence the catch-all.
 route-response : Result → RouteResponse
 route-response (created-post pid)      = route-tweet-id pid
 route-response (returned-timeline xs) = route-timeline xs
 route-response expired                = route-session-expired
+route-response (issued-session sid)   = route-session-token sid
+route-response login-failed           = route-login-failed
 route-response _                      = route-unreachable
 
 -- `to-output (created-post x) = tweet-id x` (Interface.agda:337): the route's
@@ -1014,6 +1025,209 @@ private-timeline-valid-session-result-is-pipeline
   (acc , user , vs)
   (failed-access novalid) =
   ⊥-elim (novalid {sid} refl (acc , user , vs))
+
+-- The focused property test for `Step.get-personal-timeline`
+-- (spec/Twitter.agda:555-564) generates the world in which the pipeline
+-- collapses: one account with an active session, a self-follow, and only live
+-- posts by that user. There both filter stages of `personal-pipeline` are the
+-- identity on `World.newest-first`, so the result is exactly `take n` of the
+-- newest-first list:
+--
+-- - `filter (can-read-post before sid)` (line 562): every listed post exists
+--   and is valid (`World.only-valid-posts`), and — by the world hypothesis —
+--   is live and authored by the session user. Such a post is readable by the
+--   session user (`can-read-post-does-true`): the `everyone` case is
+--   `post-is-public`, the `followers-only` case reduces to the self-follow
+--   (`readable-po`);
+-- - `filterᵇ (follows-post-author before user)` (line 561):
+--   `follows-post-author` is `World.follows user ∘ Post.author` on an existing
+--   post (line 364), which is the self-follow (`follows-post-author-true`);
+-- - `take n` (line 560) truncates.
+--
+-- The two collapse lemmas are generic: a filter whose predicate decides `yes`
+-- (resp. is `true`) on every member keeps the list unchanged.
+--
+-- Property test: personal_timeline_self_follow_returns_take_of_newest_first
+-- (`tests/properties.rs`) — in the generated one-account world the timeline is
+-- exactly `take n` of the derived `ORDER BY id DESC` list, strictly decreasing.
+-- The strictly-decreasing side is the allocator/derivation's guarantee (the
+-- `AUTOINCREMENT` ids and the `ORDER BY id DESC` derivation; `CreateNew` only
+-- demands freshness — see the publish-chain section above), asserted by the
+-- property test, not a spec theorem.
+false≢true : false ≢ true
+false≢true ()
+
+-- A filter whose predicate decides `yes` on every member keeps the list.
+filter-keeps-members :
+  ∀ {A : Set} {p : Level} {P : Pred A p} {P? : Decidable P} →
+  ∀ (xs : List A) →
+  (∀ x → x ∈ xs → does (P? x) ≡ true) →
+  filter P? xs ≡ xs
+filter-keeps-members [] h = refl
+filter-keeps-members {A} {p} {P} {P?} (x ∷ xs) h
+  with does (P? x) in eq
+... | true  = cong (x ∷_) (filter-keeps-members xs (λ y y∈ → h y (there y∈)))
+... | false = ⊥-elim (false≢true (trans (sym eq) (h x here)))
+
+-- The `filterᵇ` version (`filterᵇ p = filter (T? ∘ p)`): a predicate that is
+-- `true` on every member keeps the list.
+filterᵇ-keeps-members :
+  ∀ {A : Set} {P : A → Bool} →
+  ∀ (xs : List A) →
+  (∀ x → x ∈ xs → P x ≡ true) →
+  filterᵇ P xs ≡ xs
+filterᵇ-keeps-members {A} {P} [] h = refl
+filterᵇ-keeps-members {A} {P} (x ∷ xs) h
+  with P x in eq
+... | true =
+    cong (x ∷_)
+         (filterᵇ-keeps-members xs (λ y y∈ → h y (there y∈)))
+... | false = ⊥-elim (false≢true (trans (sym eq) (h x here)))
+
+-- `follows-post-author w user pid` (spec/Twitter.agda:364-367) is `true` when
+-- the post exists, is authored by `user`, and `user` follows themself.
+follows-post-author-true :
+  ∀ {w : World} {user : String} {pid : PostId} {po : Post} →
+  World.post-at w pid ≡ just po →
+  Post.author po ≡ user →
+  World.follows w user user ≡ true →
+  follows-post-author w user pid ≡ true
+follows-post-author-true {w} {user} {pid} {po} eq aauthor fself
+  with World.post-at w pid
+... | just p' =
+    trans (cong (World.follows w user) (cong Post.author (just-injective eq)))
+          (trans (cong (World.follows w user) aauthor) fself)
+... | nothing = ⊥-elim (nothing≢just eq)
+
+-- A live post authored by the session user is readable by that user: the
+-- `everyone` case is public (`post-is-public`); the `followers-only` case
+-- reduces to the self-follow (`post-is-private` with `World.follows user
+-- author`, where `author ≡ user`).
+readable-po :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String}
+    {pid : PostId} {po : Post} →
+  ValidSession w sid acc user →
+  World.post-at w pid ≡ just po →
+  Post.author po ≡ user →
+  Post.status po ≡ live →
+  World.follows w user user ≡ true →
+  CanReadPost w sid pid
+readable-po {w} {sid} {acc} {user} {pid} {po} vs eqpo aauthor alive fself
+  with po
+... | post a t vis sts likes replies parent
+  with vis
+... | everyone =
+    post-is-public vs eqpo refl alive
+... | followers-only =
+    post-is-private vs eqpo refl alive
+      (trans (cong (World.follows w user) aauthor) fself)
+
+-- Hence `can-read-post` decides `yes` on such a post: were it to decide `no`,
+-- the readable proof above would contradict the decision.
+can-read-post-does-true :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String}
+    {pid : PostId} {po : Post} →
+  ValidSession w sid acc user →
+  World.post-at w pid ≡ just po →
+  Post.author po ≡ user →
+  Post.status po ≡ live →
+  World.follows w user user ≡ true →
+  does (can-read-post w sid pid) ≡ true
+can-read-post-does-true {w} {sid} {acc} {user} {pid} {po} vs eqpo aauthor alive fself
+  with can-read-post w sid pid
+... | yes _ = refl
+... | no ¬read = ⊥-elim (¬read (readable-po vs eqpo aauthor alive fself))
+
+-- The collapse of `personal-pipeline` in the focused test's world shape: a
+-- valid session, a self-follow, and every post in the world a live post by the
+-- session user. Together with
+-- `private-timeline-valid-session-result-is-pipeline` this is exactly what
+-- `personal_timeline_self_follow_returns_take_of_newest_first` checks: the
+-- result is `returned-timeline (take n (World.newest-first before))`.
+--
+-- Property test: personal_timeline_self_follow_returns_take_of_newest_first.
+personal-pipeline-self-follow :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String} {n : Nat} →
+  ValidSession w sid acc user →
+  World.follows w user user ≡ true →
+  (∀ {pid : PostId} {post : Post} →
+     World.post-at w pid ≡ just post →
+     Post.author post ≡ user ∧ Post.status post ≡ live) →
+  personal-pipeline w user sid n ≡ take n (World.newest-first w)
+personal-pipeline-self-follow {w} {sid} {acc} {user} {n} vs fself hall =
+  cong (take n)
+       (trans (cong (filterᵇ (follows-post-author w user)) filter-collapse)
+              filterᵇ-collapse)
+  where
+  filter-collapse :
+    filter (can-read-post w sid) (World.newest-first w) ≡ World.newest-first w
+  filter-collapse =
+    filter-keeps-members (World.newest-first w)
+      (λ pid pid∈ →
+        let p , eq = World.only-valid-posts w pid∈
+            author≡user , status≡live = hall eq
+        in can-read-post-does-true {w = w} {sid = sid} {user = user} {pid = pid}
+             vs eq author≡user status≡live fself)
+  filterᵇ-collapse :
+    filterᵇ (follows-post-author w user) (World.newest-first w)
+      ≡ World.newest-first w
+  filterᵇ-collapse =
+    filterᵇ-keeps-members (World.newest-first w)
+      (λ pid pid∈ →
+        let p , eq = World.only-valid-posts w pid∈
+            author≡user , _ = hall eq
+        in follows-post-author-true {w = w} {user = user} {pid = pid}
+             eq author≡user fself)
+
+-- The `take n` boundary stages, pinned by the boundary property test
+-- `personal_timeline_take_boundaries` (`tests/properties.rs`): `take 0` is
+-- the empty timeline, and once `n` reaches the post count `take n` keeps the
+-- whole newest-first list.
+
+-- Taking at least `length xs` elements keeps the list.
+take-of-length-or-more :
+  ∀ {A : Set} {n : Nat} →
+  ∀ (xs : List A) →
+  length xs ≤ n →
+  take n xs ≡ xs
+take-of-length-or-more {n = zero} [] _ = refl
+take-of-length-or-more {n = suc _} [] _ = refl
+take-of-length-or-more {n = suc _} (x ∷ xs) h
+  with take-of-length-or-more xs (≤-pred h)
+... | ih = cong (x ∷_) ih
+
+-- `n = 0`: `take 0` of the pipeline is empty — the empty timeline, no
+-- `returned`-with-ids outcome.
+--
+-- Property test: personal_timeline_take_boundaries (the `n = 0` case).
+personal-pipeline-take-zero :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String} →
+  ValidSession w sid acc user →
+  World.follows w user user ≡ true →
+  (∀ {pid : PostId} {post : Post} →
+     World.post-at w pid ≡ just post →
+     Post.author post ≡ user ∧ Post.status post ≡ live) →
+  personal-pipeline w user sid zero ≡ []
+personal-pipeline-take-zero {w} {sid} {acc} {user} vs fself hall =
+  personal-pipeline-self-follow {n = zero} vs fself hall
+
+-- `n ≥ length (World.newest-first w)`: `take n` keeps the whole newest-first
+-- list — the full timeline of the session user's followed, live, readable
+-- posts.
+--
+-- Property test: personal_timeline_take_boundaries (the `n > post count` case).
+personal-pipeline-take-beyond :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String} {n : Nat} →
+  ValidSession w sid acc user →
+  World.follows w user user ≡ true →
+  (∀ {pid : PostId} {post : Post} →
+     World.post-at w pid ≡ just post →
+     Post.author post ≡ user ∧ Post.status post ≡ live) →
+  length (World.newest-first w) ≤ n →
+  personal-pipeline w user sid n ≡ World.newest-first w
+personal-pipeline-take-beyond {w} {sid} {acc} {user} {n} vs fself hall hlen =
+  trans (personal-pipeline-self-follow vs fself hall)
+        (take-of-length-or-more (World.newest-first w) hlen)
 
 -- Both rules for `read-personal-timeline` step `before → before`: the
 -- timeline read is pure — the query mutates no row, and the expired path
@@ -1135,3 +1349,97 @@ global-timeline-preserves-world :
 global-timeline-preserves-world (get-private-global-timeline _) = refl
 global-timeline-preserves-world (get-public-global-timeline)  = refl
 global-timeline-preserves-world (failed-access _)               = refl
+
+--------------------------------------------------------------------------------
+--  Wire layer of `POST /api/login` (spec/Interface.agda) — RED until
+--  implemented
+--
+--  The `login` action (`Interface.agda:45`; `to-request`, lines 181-190) posts
+--  the `username ∷ passwd ∷ []` body to `POST /api/login` and runs
+--  `authenticate` (`from-input`, line 348). Its outcomes are
+--  `issued-session sid` → `session-token` (200
+--  `{"session_token": "<id>"}`, `to-response`, lines 269-278) and
+--  `login-failed` → 401 `{"error": "login_failed"}` (lines 278-287, via
+--  `to-output`, line 333). The route and the `authenticate` backend are not
+--  implemented yet (`src/main.rs` mounts only `post_tweet` and
+--  `private_timeline`); the proofs below pin the response mapping the
+--  implementation phase's tests will check. No test covers this `forall` yet
+--  — neither a QuickCheck property (there is no Rust `authenticate` to call)
+--  nor a network test (the route is unmounted, so any request to it is a 404
+--  from the router, not a spec outcome). Both land with the signup/login
+--  implementation task.
+--------------------------------------------------------------------------------
+
+-- The `Step` rules that mention `authenticate` are `login` (valid credentials
+-- ⇒ `issued-session sid`), `failed-login-1` (no account ⇒ `login-failed`),
+-- and `failed-login-2` (wrong password ⇒ `login-failed`). `failed-access` is
+-- vacuously applicable — `extract-sid (authenticate _ _) ≡ nothing`
+-- (spec/Twitter.agda:197), so its hypothesis holds for any world — but it
+-- concludes `expired`, which neither outcome lemma below covers, so both are
+-- stated conditionally on the outcome (the same vacuous-branch situation as
+-- `global-timeline-anonymous-returned-is-pipeline` above).
+--
+-- Tests: none yet — see the note on the section header above.
+
+-- An `issued-session` outcome of `authenticate` can only come from
+-- `Step.login`: the account exists, the password matches, and the issued
+-- session id was `unused` before the step.
+--
+-- Tests: none yet — the login route is unmounted (see the note on the
+-- section header above).
+authenticate-issued-session-comes-from-login :
+  ∀ {before after : World} {username passwd : String} {sid : SessionId} →
+  Step before (authenticate username passwd) after (issued-session sid) →
+  ∃[ user ]
+    ( World.session-at before sid      ≡ unused
+    ∧ World.account-at before username ≡ just user
+    ∧ Account.password user            ≡ passwd )
+authenticate-issued-session-comes-from-login
+  (login sunused _ acct pw _ _) =
+  _ , ( sunused , acct , pw )
+
+-- A `login-failed` outcome of `authenticate` can only come from
+-- `Step.failed-login-1` (no account) or `Step.failed-login-2` (the account's
+-- password differs): `Step.login` never concludes `login-failed`.
+--
+-- Tests: none yet — the login route is unmounted (see the note on the
+-- section header above).
+authenticate-login-failed-comes-from-failed-login :
+  ∀ {before : World} {username passwd : String} →
+  Step before (authenticate username passwd) before login-failed →
+  World.account-at before username ≡ nothing ⊎
+    (∃[ user ]
+      ( World.account-at before username ≡ just user
+      ∧ Account.password user            ≢ passwd ))
+authenticate-login-failed-comes-from-failed-login (failed-login-1 noacct) =
+  inj₁ noacct
+authenticate-login-failed-comes-from-failed-login (failed-login-2 acct neq) =
+  inj₂ (_ , acct , neq)
+
+-- `to-output (issued-session x) = session-token x` (`Interface.agda:334`):
+-- the route's success response is exactly the session-token response — the
+-- 200 JSON body `{"session_token": "<id>"}` of `to-response (session-token
+-- (token tk))` (`Interface.agda:269-278`), the outcome `Step.login`
+-- concludes with (`authenticate-issued-session-comes-from-login`).
+--
+-- Tests: none yet — the login route is unmounted (see the note on the
+-- section header above).
+login-issued-session-maps-to-session-token :
+  ∀ {sid : SessionId} →
+  route-response (issued-session sid) ≡ route-session-token sid
+login-issued-session-maps-to-session-token = refl
+
+-- `to-output login-failed = login-error` (`Interface.agda:333`): the route's
+-- failure response is exactly the login-error response — the 401 JSON body
+-- `{"error": "login_failed"}` of `to-response login-error`
+-- (`Interface.agda:278-287`), the outcome `Step.failed-login-1`/
+-- `failed-login-2` conclude with
+-- (`authenticate-login-failed-comes-from-failed-login`), and it is distinct from the
+-- session-token response (the route never reports a failed login as an
+-- issued session).
+--
+-- Tests: none yet — the login route is unmounted (see the note on the
+-- section header above).
+login-failed-maps-to-login-error :
+  route-response login-failed ≡ route-login-failed
+login-failed-maps-to-login-error = refl

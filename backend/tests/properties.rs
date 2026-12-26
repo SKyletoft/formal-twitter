@@ -1909,11 +1909,13 @@ fn post_tweet_expired_maps_to_session_expired(pid: i64) -> TestResult {
 // `returned-timeline xs` → 200 `{"timeline": [...]}` (`to-output`/
 // `to-response`, lines 335, 258-267, with `show-tweets`'s bare-id rendering,
 // lines 219-222), `expired` → 401 `{"error": "session_expired"}` (lines 332,
-// 240-248). The properties below have matching proofs in `ImplProofs.agda`
-// (`private-timeline-valid-session-result-is-pipeline`,
-// `private-timeline-preserves-world`,
-// `private-timeline-returned-maps-to-timeline`,
-// `private-timeline-expired-maps-to-session-expired`).
+//  240-248). The properties below have matching proofs in `ImplProofs.agda`
+//  (`private-timeline-valid-session-result-is-pipeline`,
+//  `personal-pipeline-self-follow`,
+//  `personal-pipeline-take-zero`, `personal-pipeline-take-beyond`,
+//  `private-timeline-preserves-world`,
+//  `private-timeline-returned-maps-to-timeline`,
+//  `private-timeline-expired-maps-to-session-expired`).
 //
 // Request parsing has no property here: the API is "entirely unvalidated on
 // purpose" (`Interface.agda:33`) and the wire helpers are postulated, so
@@ -2105,6 +2107,155 @@ fn personal_timeline_matches_spec_pipeline(case: PersonalTimelineCase) -> TestRe
 	TestResult::from_bool(
 		pids == spec_personal_timeline(&case.posts, &case.follows, &case.user, case.n),
 	)
+}
+
+/// The focused `Step.get-personal-timeline` world: exactly one account, its
+/// active session, a self-follow row, and 1..=8 live posts by that user with
+/// unique ids. Every post is readable (`ImplProofs.readable-po`) and followed
+/// (`ImplProofs.follows-post-author-true`), so both filter stages of the spec
+/// pipeline (`spec/Twitter.agda:555-564`) are the identity and the result is
+/// `take n` of `World.newest-first`
+/// (`ImplProofs.personal-pipeline-self-follow`).
+#[derive(Clone, Debug)]
+struct FocusedSelfFollowTimelineCase {
+	/// The only account — `(username, password, default-visibility)`; the
+	/// session's account and every post's author.
+	account: (String, String, Visibility),
+	/// `(id, visibility)` — the `World.post-at` entries: unique ids, all
+	/// `live`, all authored by the account's user.
+	posts: Vec<(i64, Visibility)>,
+	/// The generated active session id for the account's user.
+	sid: i64,
+	/// The `take n` length of `Step.get-personal-timeline`.
+	n: usize,
+}
+
+impl Arbitrary for FocusedSelfFollowTimelineCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		// Posts: unique ids in 1..=12, random visibility (both the `everyone`
+		// and the `followers-only` branch of `ImplProofs.readable-po` are
+		// exercised — the self-follow makes both readable), all `live`.
+		let n_posts = 1 + usize::arbitrary(g) % 8;
+		let mut ids: Vec<i64> = Vec::new();
+		while ids.len() < n_posts {
+			let id = 1 + (i64::arbitrary(g) % 12);
+			if !ids.contains(&id) {
+				ids.push(id);
+			}
+		}
+		let posts: Vec<(i64, Visibility)> = ids
+			.into_iter()
+			.map(|id| (id, random_visibility(g)))
+			.collect();
+		Self {
+			account: (small_name(g), small_password(g), random_visibility(g)),
+			posts,
+			// The session id is generated, not fixed, so neither a hardcoded
+			// session token nor a hardcoded user can pass.
+			sid: i64::from(u32::arbitrary(g) % 8) + 1,
+			n: usize::arbitrary(g) % 13,
+		}
+	}
+}
+
+fn seed_focused_self_follow_timeline_case(
+	conn: &mut SqliteConnection,
+	case: &FocusedSelfFollowTimelineCase,
+) {
+	let (username, password, visibility) = &case.account;
+	seed_account_with_visibility(conn, username, password, *visibility);
+	seed_active_session(conn, case.sid, username);
+	for (id, visibility) in &case.posts {
+		diesel::insert_into(posts::table)
+			.values((
+				posts::id.eq(id),
+				posts::author.eq(username),
+				posts::text.eq("seed"),
+				posts::visibility.eq(visibility),
+				posts::status.eq(PostStatus::Live),
+				posts::parent_id.eq(None::<i64>),
+			))
+			.execute(conn)
+			.expect("seed post");
+	}
+	// The self-follow: `World.follows user user ≡ true` — the only follows row.
+	diesel::insert_into(follows::table)
+		.values((
+			follows::follower.eq(username),
+			follows::followee.eq(username),
+		))
+		.execute(conn)
+		.expect("seed self-follow");
+}
+
+/// Mirrors `ImplProofs.personal-pipeline-self-follow` (the focused world for
+/// the `forall` of `Step.get-personal-timeline`, spec/Twitter.agda:555-564):
+/// with one account, an active session, a self-follow, and only live posts by
+/// that user, `read_personal_timeline` returns exactly `take n` of
+/// `World.newest-first` — the user's posts, newest-first, truncated to `n`.
+/// Both filter stages of the pipeline are the identity here: every post is
+/// readable (`ImplProofs.can-read-post-does-true`, both visibilities) and
+/// followed (`ImplProofs.follows-post-author-true`). The strictly-decreasing
+/// order is the derived `ORDER BY id DESC` (the allocator/derivation's
+/// guarantee, not a spec property — `ImplProofs`'s publish-chain section),
+/// asserted here over the generated ids.
+#[quickcheck]
+fn personal_timeline_self_follow_returns_take_of_newest_first(
+	case: FocusedSelfFollowTimelineCase,
+) -> TestResult {
+	let mut conn = mem();
+	seed_focused_self_follow_timeline_case(&mut conn, &case);
+
+	let outcome = read_personal_timeline(&mut conn, case.sid, case.n as i64)
+		.expect("reading the personal timeline must not error");
+	// A valid session concludes `returned-timeline`, never `expired`
+	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`).
+	let TimelineOutcome::Returned { pids } = outcome else {
+		return TestResult::failed();
+	};
+
+	// `take n ∘ World.newest-first`: the post ids descending, truncated.
+	let mut expected: Vec<i64> = case.posts.iter().map(|(id, ..)| *id).collect();
+	expected.sort_unstable_by(|a, b| b.cmp(a));
+	expected.truncate(case.n);
+
+	TestResult::from_bool(pids == expected && pids.windows(2).all(|w| w[0] > w[1]))
+}
+
+/// Pins the `take n` boundary stages of `Step.get-personal-timeline`
+/// (`spec/Twitter.agda:555-564`) over the same focused one-account world:
+/// - `n = 0` yields the empty list (`ImplProofs.personal-pipeline-take-zero`),
+/// - `n` greater than the post count yields the full newest-first list
+///   (`ImplProofs.personal-pipeline-take-beyond`).
+/// The pipeline is `take n ∘ World.newest-first` here
+/// (`ImplProofs.personal-pipeline-self-follow`), so both boundaries are just
+/// the two shapes of `take`.
+#[quickcheck]
+fn personal_timeline_take_boundaries(case: FocusedSelfFollowTimelineCase) -> TestResult {
+	let mut conn = mem();
+	seed_focused_self_follow_timeline_case(&mut conn, &case);
+
+	// `take 0`: the empty timeline.
+	let TimelineOutcome::Returned { pids } =
+		read_personal_timeline(&mut conn, case.sid, 0).expect("reading with n = 0 must not error")
+	else {
+		return TestResult::failed();
+	};
+	if !pids.is_empty() {
+		return TestResult::failed();
+	}
+
+	// `n > count`: the whole newest-first list, untruncated.
+	let count = case.posts.len() as i64;
+	let TimelineOutcome::Returned { pids } = read_personal_timeline(&mut conn, case.sid, count + 1)
+		.expect("reading beyond the post count must not error")
+	else {
+		return TestResult::failed();
+	};
+	let mut expected: Vec<i64> = case.posts.iter().map(|(id, ..)| *id).collect();
+	expected.sort_unstable_by(|a, b| b.cmp(a));
+
+	TestResult::from_bool(pids == expected && pids.windows(2).all(|w| w[0] > w[1]))
 }
 
 /// Mirrors `ImplProofs.private-timeline-preserves-world`: both
