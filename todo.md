@@ -244,6 +244,7 @@
 - [ ] Implement logout in the Rust backend to terminate the active session.
 - [ ] Implement public, authenticated-global, and personal timelines with filtering-before-truncation and newest-first order, plus auth-dependent availability, default selection, dispatch to the timeline read functions, and explicit rejection of unavailable or unauthenticated selections; cover with unit/property tests and aligned `ImplProofs.agda` proofs
 - [ ] Wire all API endpoints into the Rocket server and serve the static frontend
+- [ ] Configure `nix run` for the backend and frontend and verify flake packaging
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
