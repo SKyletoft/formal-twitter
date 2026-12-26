@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `replies` foreign keys to `posts(id)` and that the `replies` migration is authoritative for them.
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent `STRICT` table enforcement on the `replies` table and that the `replies` migration is authoritative for it.
 - [ ] Implement a SQLite post saver that inserts or updates one row in `posts` with author, text, visibility, deletion status, and parent ID while enforcing foreign-key and status constraints.
 - [ ] Implement SQLite saving of reply relationships by replacing the persisted `replies` rows for a post's reply list while preserving uniqueness and rejecting self-replies or duplicate children.
@@ -244,6 +243,7 @@
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `child_id -> Integer`.
 - [ ] Verify `backend/src/schema.rs` formatting with `cargo fmt` and `cargo fmt -- --check` in the Nix devShell.
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `UNIQUE` constraint on `replies.child_id` and that the `replies` migration is authoritative for it.
+- [ ] Confirm the `replies` comment in `backend/src/schema.rs` uses valid Rust comment syntax, matches the existing schema comment style, and leaves the `diesel::table!` macro body unchanged.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
