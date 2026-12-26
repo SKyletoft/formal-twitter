@@ -244,6 +244,7 @@
 - [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that a published post persists and reloads with the exact author, text, default visibility, live status, empty likes and replies, and parent ID.
 - [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for post persistence round-trips and newest-first post loading in the formal Twitter Rust backend.
 - [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that publishing a tweet prepends a fresh unique post ID to newest-first while preserving all existing post IDs in order.
+- [ ] Add a network integration test in `backend/tests` that publishes multiple tweets over HTTP and verifies `POST /api/global-timeline` returns their TweetIds newest-first before and after restarting the server, adding the minimal global-timeline route needed for that verification.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
