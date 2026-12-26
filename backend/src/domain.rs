@@ -306,6 +306,44 @@ impl TimelineReadWorld for World {
 	}
 }
 
+/// Constructs a new top-level post from a validated session author, text, and
+/// account, mirroring `new-post` (`spec/Twitter.agda:207-209`).
+pub fn new_post(username: &str, text: &str, account: &Account) -> Post {
+	Post {
+		author: username.to_owned(),
+		text: text.to_owned(),
+		visibility: account.default_visibility,
+		status: PostStatus::Live,
+		likes: Vec::new(),
+		replies: Vec::new(),
+		parent: None,
+	}
+}
+
+/// Constructs a new reply from a validated session author, text, account,
+/// parent ID, and parent post, mirroring `new-reply`
+/// (`spec/Twitter.agda:211-215`).
+pub fn new_reply(
+	username: &str,
+	text: &str,
+	account: &Account,
+	parent_id: PostId,
+	parent: &Post,
+) -> Post {
+	Post {
+		author: username.to_owned(),
+		text: text.to_owned(),
+		visibility: match parent.visibility {
+			Visibility::Everyone => account.default_visibility,
+			Visibility::FollowersOnly => Visibility::FollowersOnly,
+		},
+		status: PostStatus::Live,
+		likes: Vec::new(),
+		replies: Vec::new(),
+		parent: Some(parent_id),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::{BTreeMap, BTreeSet};
@@ -315,7 +353,7 @@ mod tests {
 
 	use super::{
 		Account, InvariantError, Post, PostId, PostStatus, RawWorld, SessionId, SessionStatus,
-		Visibility, World,
+		Visibility, World, new_post, new_reply,
 	};
 
 	const USERS: [&str; 3] = ["alice", "bob", "carol"];
@@ -1069,5 +1107,157 @@ mod tests {
 			}) && world.used_post_ids() == &raw.used_post_ids
 			&& world.used_session_ids() == &raw.used_session_ids
 			&& world.follows_set() == &raw.follows
+	}
+
+	fn choose_visibility(everyone: bool) -> Visibility {
+		if everyone {
+			Visibility::Everyone
+		} else {
+			Visibility::FollowersOnly
+		}
+	}
+
+	fn account_with_visibility(default_visibility: Visibility) -> Account {
+		Account {
+			password: "password".to_owned(),
+			default_visibility,
+		}
+	}
+
+	// Mirrors ImplProofs.new-post-matches-spec: a new top-level post uses the
+	// validated author and text, the account default visibility, live status,
+	// empty likes and replies, and no parent.
+	#[test]
+	fn new_post_uses_author_text_and_account_visibility() {
+		let created = new_post(
+			"alice",
+			"hello",
+			&account_with_visibility(Visibility::FollowersOnly),
+		);
+		assert_eq!(
+			created,
+			Post {
+				author: "alice".to_owned(),
+				text: "hello".to_owned(),
+				visibility: Visibility::FollowersOnly,
+				status: PostStatus::Live,
+				likes: Vec::new(),
+				replies: Vec::new(),
+				parent: None,
+			}
+		);
+	}
+
+	// Mirrors ImplProofs.new-reply-matches-spec: replying to an everyone parent
+	// uses the account default visibility and records the parent ID.
+	#[test]
+	fn new_reply_to_everyone_parent_uses_account_default_visibility() {
+		let parent_id = PostId::new(7);
+		let parent = post("bob", "parent");
+		let created = new_reply(
+			"alice",
+			"reply",
+			&account_with_visibility(Visibility::FollowersOnly),
+			parent_id,
+			&parent,
+		);
+		assert_eq!(
+			created,
+			Post {
+				author: "alice".to_owned(),
+				text: "reply".to_owned(),
+				visibility: Visibility::FollowersOnly,
+				status: PostStatus::Live,
+				likes: Vec::new(),
+				replies: Vec::new(),
+				parent: Some(parent_id),
+			}
+		);
+	}
+
+	// Mirrors ImplProofs.new-reply-matches-spec: replying to a followers-only
+	// parent inherits followers-only even when the account default is everyone.
+	#[test]
+	fn new_reply_to_followers_only_parent_inherits_followers_only() {
+		let parent_id = PostId::new(11);
+		let mut parent = post("bob", "private parent");
+		parent.visibility = Visibility::FollowersOnly;
+		let created = new_reply(
+			"alice",
+			"private reply",
+			&account_with_visibility(Visibility::Everyone),
+			parent_id,
+			&parent,
+		);
+		assert_eq!(
+			created,
+			Post {
+				author: "alice".to_owned(),
+				text: "private reply".to_owned(),
+				visibility: Visibility::FollowersOnly,
+				status: PostStatus::Live,
+				likes: Vec::new(),
+				replies: Vec::new(),
+				parent: Some(parent_id),
+			}
+		);
+	}
+
+	// Mirrors ImplProofs.new-post-matches-spec.
+	#[quickcheck]
+	fn prop_new_post_matches_spec(username: String, text: String, everyone: bool) -> bool {
+		let default_visibility = choose_visibility(everyone);
+		let created = new_post(
+			&username,
+			&text,
+			&account_with_visibility(default_visibility),
+		);
+		let expected = Post {
+			author: username,
+			text,
+			visibility: default_visibility,
+			status: PostStatus::Live,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: None,
+		};
+		created == expected
+	}
+
+	// Mirrors ImplProofs.new-reply-matches-spec.
+	#[quickcheck]
+	fn prop_new_reply_matches_spec(
+		username: String,
+		text: String,
+		account_everyone: bool,
+		parent_everyone: bool,
+		parent_id: u64,
+	) -> bool {
+		let account_visibility = choose_visibility(account_everyone);
+		let parent_visibility = choose_visibility(parent_everyone);
+		let parent_id = PostId::new(parent_id);
+		let mut parent = post("bob", "parent");
+		parent.visibility = parent_visibility;
+		let expected_visibility = match parent_visibility {
+			Visibility::Everyone => account_visibility,
+			Visibility::FollowersOnly => Visibility::FollowersOnly,
+		};
+		let created = new_reply(
+			&username,
+			&text,
+			&account_with_visibility(account_visibility),
+			parent_id,
+			&parent,
+		);
+		let expected = Post {
+			author: username,
+			text,
+			visibility: expected_visibility,
+			status: PostStatus::Live,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: Some(parent_id),
+		};
+		created == expected
 	}
 }

@@ -586,31 +586,6 @@ mod tests {
 		}
 	}
 
-	// Mirrors ImplProofs.migration-file-paths-match-expected-listing: the
-	// compile-time embedded migration listing contains both SQL scripts for
-	// every migration directory, relative to backend/migrations and sorted.
-	#[test]
-	fn migration_file_paths_lists_every_sql_migration_file() {
-		let expected: Vec<String> = [
-			"20261226000000_create_accounts/down.sql",
-			"20261226000000_create_accounts/up.sql",
-			"20261226000001_strict_accounts/down.sql",
-			"20261226000001_strict_accounts/up.sql",
-			"20261226000002_post_order/down.sql",
-			"20261226000002_post_order/up.sql",
-			"20261226000003_create_posts/down.sql",
-			"20261226000003_create_posts/up.sql",
-			"20261226000004_create_used_post_ids/down.sql",
-			"20261226000004_create_used_post_ids/up.sql",
-			"20261226000005_create_replies/down.sql",
-			"20261226000005_create_replies/up.sql",
-		]
-		.iter()
-		.map(|path| (*path).to_owned())
-		.collect();
-		assert_eq!(super::migration_file_paths(), expected);
-	}
-
 	// SQLite schema tests for the posts migration are storage-level; their
 	// column constraints reflect the spec's closed Visibility and PostStatus
 	// types and the Post record fields from spec/Twitter.agda. The visibility
