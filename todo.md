@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `follows` table with `follower TEXT NOT NULL REFERENCES accounts(username)`, `followee TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (follower, followee)`, enforcing unique follow relationships.
 - [ ] Add Diesel migration tests that run the new migrations against a temporary SQLite database and assert that all primary keys, foreign keys, CHECK constraints, and uniqueness constraints reject duplicate or invalid rows and that every down migration cleanly reverses its up migration.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a `newest_first` ordering table with `position INTEGER NOT NULL UNIQUE`, `post_id INTEGER NOT NULL PRIMARY KEY REFERENCES posts(id)`, and an index on `position DESC`, persisting `World.newest-first` order.
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
@@ -244,6 +243,7 @@
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/up.sql` containing `CREATE TABLE accounts` with `username TEXT NOT NULL COLLATE BINARY PRIMARY KEY`, `password TEXT NOT NULL`, and `default_visibility TEXT NOT NULL CHECK (default_visibility IN ('everyone','followers_only'))`, ending with `STRICT`
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/down.sql` containing a single statement that drops the `accounts` table (`DROP TABLE IF EXISTS accounts;`)
 - [ ] Add a `diesel::table!` block in `backend/src/schema.rs` defining `accounts (username)` with `username -> Text`, `password -> Text`, and `default_visibility -> Text`
+- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`, enforcing one parent per reply and no duplicate replies.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
