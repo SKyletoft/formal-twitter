@@ -1,6 +1,7 @@
 # Tasks
 
-- [ ] Extract the table name token written between `diesel::table! {` and `(` inside the block on lines 31–40 of backend/src/schema.rs
+- [ ] Read lines 31–35 of backend/src/schema.rs in /home/u3836/git/formal-twitter.git/maki-loop-8 and report their contents
+- [ ] Read lines 36–40 of backend/src/schema.rs in /home/u3836/git/formal-twitter.git/maki-loop-8 and report their contents
 - [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
 - [ ] Report whether the first letter of the table name declared on line 32 of backend/src/schema.rs is `T`
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Ss", "St", "Su", "Sv", "Sw", "Sx", "Sy", or "Sz", together with its starting line number.
