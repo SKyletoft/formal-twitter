@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that the path `/home` exists as a directory using `test -d /home`
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Read the first line of `stat --version` output to extract the program name and version string
@@ -235,6 +234,7 @@
 - [ ] Run `ls -d /home` and capture its standard output [needs to be split into smaller tasks]
 - [ ] Run `ls -d /home` and capture its standard error output
 - [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
+- [ ] Run `ls -d /home` and capture its exit code [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
