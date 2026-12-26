@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Verify that `/home` can be traversed to by listing its contents without error
+- [ ] Run the shell command `test -d /home` and record the exit status it returns.
+- [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
+- [ ] Interpret a nonzero exit status from `test -d /home` as indicating that `/home` is missing or not a directory.
 - [ ] Confirm that `stat` is available inside the project's Nix devShell
 - [ ] Run `stat` on an existing file (e.g. `README.md` or `flake.nix`) and verify it exits successfully with file metadata
 - [ ] If `stat` is missing from the Nix devShell, add `coreutils` to the devShell build inputs in `flake.nix`
