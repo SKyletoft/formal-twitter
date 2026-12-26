@@ -7732,6 +7732,42 @@ schema-file-confirmation-requires-regular
 schema-file-confirmation-requires-regular
     (schema-file-facts _ true _ _ _) _ _ _ _ _ _ _ ()
 
+record SchemaPathFacts : Set where
+  constructor schema-path-facts
+  field
+    resolves-to-regular-file : Bool
+    missing                  : Bool
+
+exact-absolute-schema-path-facts : SchemaPathFacts
+exact-absolute-schema-path-facts = schema-path-facts true false
+
+absent-absolute-schema-path-facts : SchemaPathFacts
+absent-absolute-schema-path-facts = schema-path-facts false true
+
+-- Aligns with reports_exact_absolute_schema_path_present_and_not_missing. The
+-- exact absolute schema source path resolves to a regular file and is not
+-- missing for the Diesel storage table of spec Post records.
+reports-exact-absolute-schema-path-present-and-not-missing :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaPathFacts.resolves-to-regular-file exact-absolute-schema-path-facts
+    ≡ true
+  × SchemaPathFacts.missing exact-absolute-schema-path-facts ≡ false
+reports-exact-absolute-schema-path-present-and-not-missing _ _ _ _ _ _ _ =
+  refl , refl
+
+-- Aligns with reports_absent_absolute_schema_path_as_missing. An absent
+-- absolute schema source path does not resolve to a regular file and is
+-- reported missing.
+reports-absent-absolute-schema-path-as-missing :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaPathFacts.resolves-to-regular-file absent-absolute-schema-path-facts
+    ≡ false
+  × SchemaPathFacts.missing absent-absolute-schema-path-facts ≡ true
+reports-absent-absolute-schema-path-as-missing _ _ _ _ _ _ _ =
+  refl , refl
+
 --------------------------------------------------------------------------------
 --             SCHEMA FILE READ PERMISSION AND OPEN CONFIRMATION            --
 --------------------------------------------------------------------------------

@@ -290,6 +290,24 @@ pub struct SchemaFileFacts {
 	pub is_directory: bool,
 }
 
+/// Reports whether the Diesel schema source exists as a regular file at
+/// exactly `path`.
+pub fn schema_file_exists_at(path: &std::path::Path) -> bool {
+	std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Reports whether the Diesel schema source at `path` is missing.
+///
+/// A dangling symlink or absent parent is missing; an existing non-regular
+/// entry and filesystem errors other than not-found are not reported as
+/// missing.
+pub fn schema_file_is_missing_at(path: &std::path::Path) -> bool {
+	match std::fs::metadata(path) {
+		Ok(_) => false,
+		Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+	}
+}
+
 /// Confirms that `facts` describe an existing, regular, readable, non-symlink,
 /// non-directory schema source file.
 pub fn schema_file_is_regular_readable(facts: SchemaFileFacts) -> bool {
@@ -328,7 +346,8 @@ mod tests {
 	use super::{
 		SchemaFileFacts, SchemaReadPermissionFacts, identifier_before_first_paren_on_line,
 		line_above_first_diesel_table, line_above_replies_table,
-		lines_between_replies_and_preceding_table, schema_file_has_read_permission_and_opens,
+		lines_between_replies_and_preceding_table, schema_file_exists_at,
+		schema_file_has_read_permission_and_opens, schema_file_is_missing_at,
 		schema_file_is_regular_readable, schema_line_32_verbatim, schema_line_33_verbatim,
 		schema_line_verbatim, schema_lines_in_range, table_declaration_in_line_range,
 	};
@@ -1738,6 +1757,29 @@ mod tests {
 	#[quickcheck]
 	fn prop_schema_file_confirmation_requires_regular(facts: SchemaFileFacts) -> bool {
 		facts.is_regular_file || !schema_file_is_regular_readable(facts)
+	}
+
+	const EXACT_SCHEMA_PATH: &str =
+		"/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs";
+
+	// Checks the task's exact absolute path reports the schema source present
+	// and not missing.
+	#[test]
+	fn reports_exact_absolute_schema_path_present_and_not_missing() {
+		let path = Path::new(EXACT_SCHEMA_PATH);
+		assert!(path.is_file(), "exact schema path must be a regular file");
+		assert!(schema_file_exists_at(path));
+		assert!(!schema_file_is_missing_at(path));
+	}
+
+	// Reports an absent absolute schema path as missing.
+	#[test]
+	fn reports_absent_absolute_schema_path_as_missing() {
+		let path = Path::new(
+			"/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema-missing.rs",
+		);
+		assert!(!schema_file_exists_at(path));
+		assert!(schema_file_is_missing_at(path));
 	}
 
 	fn actual_schema_read_permission_facts() -> SchemaReadPermissionFacts {
