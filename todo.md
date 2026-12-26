@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Open `backend/src/schema.rs`, find the `diesel::table!` block for the `replies` table, and report the line number and full text of the line immediately preceding that block's opening line
 - [ ] Open `backend/src/schema.rs` and confirm whether a line exists immediately above the `diesel::table!` block for the `replies` table, reporting "none" if the block starts on line 1 or directly after another block with no intervening line
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with G–L, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with M–R, with its starting line number.
@@ -118,6 +117,7 @@
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
 - [ ] Inspect the backend migration defining the `replies` table and confirm that `parent_id` and `child_id` are non-null SQLite `INTEGER` columns whose matching Diesel SQL type is `Integer`.
 - [ ] In `backend/src/schema.rs`, add a `diesel::table!` block for the `replies` table keyed by the composite primary key `(parent_id, child_id)`.
+- [ ] Report the exact line number where the `diesel::table!` block for the `replies` table begins in `backend/src/schema.rs`, if such a block exists.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
