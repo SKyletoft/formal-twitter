@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` block defining the `replies` table begins
 - [ ] Open `backend/src/schema.rs`, find the `diesel::table!` block for the `replies` table, and report the line number and full text of the line immediately preceding that block's opening line
 - [ ] Open `backend/src/schema.rs` and confirm whether a line exists immediately above the `diesel::table!` block for the `replies` table, reporting "none" if the block starts on line 1 or directly after another block with no intervening line
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with G–L, with its starting line number.
@@ -146,3 +145,4 @@
 - [x] Add a `diesel::table!` declaration for `posts` in `backend/src/schema.rs` mapping `id`, `author`, `text`, `visibility`, `status`, and nullable `parent_id` to matching Diesel SQL types.
 - [x] Add a Diesel SQLite migration pair creating a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
 - [x] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
+- [x] Search `backend/src/schema.rs` for a `diesel::table!` invocation whose table name is `replies` and report whether one exists.
