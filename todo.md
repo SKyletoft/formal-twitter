@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] List all filesystem entries, including hidden files, in the directory `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src`
 - [ ] Determine whether any filesystem entry exists at the exact path `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Report the metadata (entry type, permissions, size, owner, modification timestamp) of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` if an entry exists there
 - [ ] Run `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report whether it succeeds and the shown file metadata
@@ -247,3 +246,4 @@
 - [x] Check whether the directory /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src exists
 - [x] Check whether the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs exists
 - [x] List the contents of the directory /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src to see whether an entry named schema.rs is present
+- [x] Run `test -d /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src` and report its exit code
