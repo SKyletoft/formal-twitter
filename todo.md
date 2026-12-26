@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Add a comment immediately above the `diesel::table!` macro for the `replies` table in `backend/src/schema.rs` stating that Diesel does not represent the `CHECK (parent_id <> child_id)` constraint and that the `replies` migration is authoritative for it.
+- [ ] Inspect `backend/migrations` and `backend/src/schema.rs` to identify the `replies` table definition, its migration filename, and each constraint clause listed in the task; report any missing migration or table.
+- [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `CHECK (parent_id <> child_id)` constraint and that the `replies` migration is authoritative.
+- [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `UNIQUE (child_id)` constraint and that the `replies` migration is authoritative.
+- [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's foreign keys to `posts(id)` and that the `replies` migration is authoritative.
+- [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `STRICT` enforcement and that the `replies` migration is authoritative.
 - [ ] Confirm the `replies` comment in `backend/src/schema.rs` uses valid Rust comment syntax, matches the existing schema comment style, and leaves the `diesel::table!` macro body unchanged.
 - [ ] In the Nix devShell, run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` and confirm both pass for the backend.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `parent_id -> Integer`.
