@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with E or F, with its starting line number.
 - [ ] In backend/src/schema.rs, locate the diesel::table! block for the table named replies and record the line number where it begins.
 - [ ] In backend/src/schema.rs, determine whether the diesel::table! block for the replies table has an intervening line above it, reporting "none" if it starts on line 1 or directly follows another block with no line between them.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sa", "Sb", "Sc", "Sd", or "Se", together with its starting line number.
@@ -244,6 +243,7 @@
 - [ ] Inspect the backend migration defining the `replies` table and confirm that `parent_id` and `child_id` are non-null SQLite `INTEGER` columns whose matching Diesel SQL type is `Integer`.
 - [ ] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` block defining the `replies` table begins
 - [ ] Report the exact line number where the `diesel::table!` block for the `replies` table begins in `backend/src/schema.rs`, if such a block exists.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with G–L, with its starting line number.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
