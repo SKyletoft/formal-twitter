@@ -36,6 +36,7 @@
 - [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
 - [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
 - [ ] Persistence: ensure posts are written to SQLite before serving
+- [ ] Add a pure Rust `model_take_n_personal_timeline` in `backend/tests/properties.rs` taking a fixture (posts, follow relations, session user) and `n`, filtering by `model_can_read_post`, by author-followed (`follows-post-author`), and by `status == live`, ordering via `model_newest_first`, and truncating to `min(n, count)` with no database access.
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
