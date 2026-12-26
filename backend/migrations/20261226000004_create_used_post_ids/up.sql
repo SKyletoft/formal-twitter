@@ -1,0 +1,3 @@
+CREATE TABLE used_post_ids (
+    post_id INTEGER NOT NULL PRIMARY KEY
+) STRICT;

@@ -26,6 +26,8 @@ const MIGRATION_POST_ORDER_UP: &str =
 	include_str!("../migrations/20261226000002_post_order/up.sql");
 const MIGRATION_CREATE_POSTS_UP: &str =
 	include_str!("../migrations/20261226000003_create_posts/up.sql");
+const MIGRATION_USED_POST_IDS_UP: &str =
+	include_str!("../migrations/20261226000004_create_used_post_ids/up.sql");
 
 /// Ordered migration registry. Applied IDs are recorded in `schema_migrations`
 /// and skipped on subsequent opens.
@@ -37,6 +39,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
 	),
 	("20261226000002_post_order", MIGRATION_POST_ORDER_UP),
 	("20261226000003_create_posts", MIGRATION_CREATE_POSTS_UP),
+	(
+		"20261226000004_create_used_post_ids",
+		MIGRATION_USED_POST_IDS_UP,
+	),
 ];
 
 const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -134,13 +140,21 @@ mod tests {
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
-	use super::{Database, MIGRATION_ACCOUNTS_UP};
+	use super::{
+		Database, MIGRATION_ACCOUNTS_UP, MIGRATION_CREATE_POSTS_UP, MIGRATION_POST_ORDER_UP,
+		MIGRATION_STRICT_ACCOUNTS_UP, apply_migrations, open_connection,
+	};
 	use crate::domain::{Post, PostId};
 	use crate::visibility::{PostStatus, Visibility};
 
 	const POSTS_MIGRATION_ID: &str = "20261226000003_create_posts";
 	const POSTS_UP: &str = include_str!("../migrations/20261226000003_create_posts/up.sql");
 	const POSTS_DOWN: &str = include_str!("../migrations/20261226000003_create_posts/down.sql");
+	const USED_POST_IDS_MIGRATION_ID: &str = "20261226000004_create_used_post_ids";
+	const USED_POST_IDS_UP: &str =
+		include_str!("../migrations/20261226000004_create_used_post_ids/up.sql");
+	const USED_POST_IDS_DOWN: &str =
+		include_str!("../migrations/20261226000004_create_used_post_ids/down.sql");
 
 	struct TempDir {
 		path: PathBuf,
@@ -207,6 +221,12 @@ mod tests {
 	}
 
 	#[derive(Debug, diesel::QueryableByName)]
+	struct UsedPostIdRow {
+		#[diesel(sql_type = BigInt)]
+		post_id: i64,
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
 	struct StoredPostRow {
 		#[diesel(sql_type = Text)]
 		author: String,
@@ -225,6 +245,7 @@ mod tests {
 		connection.batch_execute("PRAGMA foreign_keys = ON;").ok()?;
 		connection.batch_execute(MIGRATION_ACCOUNTS_UP).ok()?;
 		connection.batch_execute(POSTS_UP).ok()?;
+		connection.batch_execute(USED_POST_IDS_UP).ok()?;
 		Some(connection)
 	}
 
@@ -268,6 +289,15 @@ mod tests {
 		.execute(connection)
 	}
 
+	fn insert_used_post_id(
+		connection: &mut SqliteConnection,
+		id: i64,
+	) -> diesel::QueryResult<usize> {
+		diesel::sql_query("INSERT INTO used_post_ids (post_id) VALUES (?)")
+			.bind::<BigInt, _>(id)
+			.execute(connection)
+	}
+
 	fn raw_execute(connection: &mut SqliteConnection, sql: &str) -> diesel::QueryResult<usize> {
 		diesel::sql_query(sql).execute(connection)
 	}
@@ -298,6 +328,55 @@ mod tests {
 		)
 		.load::<ForeignKeyRow>(connection)
 		.expect("read posts foreign keys")
+	}
+
+	fn used_post_ids_table_sql(connection: &mut SqliteConnection) -> Option<String> {
+		diesel::sql_query(
+			"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'used_post_ids'",
+		)
+		.load::<SqlTextRow>(connection)
+		.expect("read used_post_ids table definition")
+		.into_iter()
+		.next()
+		.map(|row| row.sql)
+	}
+
+	fn used_post_ids_table_columns(connection: &mut SqliteConnection) -> Vec<TableColumn> {
+		diesel::sql_query(
+			"SELECT name, type AS column_type, \"notnull\" AS not_null, \
+			 pk AS primary_key FROM pragma_table_info('used_post_ids') ORDER BY cid",
+		)
+		.load::<TableColumn>(connection)
+		.expect("read used_post_ids table columns")
+	}
+
+	fn used_post_ids_foreign_keys(connection: &mut SqliteConnection) -> Vec<ForeignKeyRow> {
+		diesel::sql_query(
+			"SELECT \"table\" AS target_table, \"from\" AS source_column, \
+			 \"to\" AS target_column FROM pragma_foreign_key_list('used_post_ids') \
+			 ORDER BY id, seq",
+		)
+		.load::<ForeignKeyRow>(connection)
+		.expect("read used_post_ids foreign keys")
+	}
+
+	fn load_used_post_ids(connection: &mut SqliteConnection) -> Vec<i64> {
+		diesel::sql_query("SELECT post_id FROM used_post_ids ORDER BY post_id")
+			.load::<UsedPostIdRow>(connection)
+			.expect("read used post ids")
+			.into_iter()
+			.map(|row| row.post_id)
+			.collect()
+	}
+
+	fn used_post_id_count(connection: &mut SqliteConnection) -> i64 {
+		diesel::sql_query("SELECT COUNT(*) AS count FROM used_post_ids")
+			.load::<CountRow>(connection)
+			.expect("count used_post_ids rows")
+			.into_iter()
+			.next()
+			.expect("count query returns one row")
+			.count
 	}
 
 	fn post_count(connection: &mut SqliteConnection) -> i64 {
@@ -679,6 +758,228 @@ mod tests {
 				1
 			);
 		}
+	}
+
+	// The used_post_ids migration is storage-level, matching the posts
+	// migration tests above. Its single-column primary key mirrors the spec's
+	// set-like `used-post-ids : PostId → Set` predicate in spec/Twitter.agda by
+	// preventing duplicate stored post identifiers.
+	#[test]
+	fn used_post_ids_up_creates_strict_table_with_expected_columns_and_no_foreign_keys() {
+		let mut connection = memory_connection_with_schema();
+		let sql = used_post_ids_table_sql(&mut connection).expect("used_post_ids table must exist");
+		let upper = sql.to_uppercase();
+		assert!(
+			upper.contains("STRICT"),
+			"used_post_ids must be STRICT: {sql}"
+		);
+
+		let columns = used_post_ids_table_columns(&mut connection);
+		assert_eq!(columns.len(), 1);
+		let column = &columns[0];
+		assert_eq!(column.name, "post_id");
+		assert!(
+			column.column_type.eq_ignore_ascii_case("INTEGER"),
+			"post_id has type {}",
+			column.column_type
+		);
+		assert_eq!(column.not_null, 1, "post_id notnull");
+		assert_eq!(column.primary_key, 1, "post_id pk");
+
+		assert!(
+			used_post_ids_foreign_keys(&mut connection).is_empty(),
+			"used_post_ids must not declare foreign keys"
+		);
+	}
+
+	// Duplicate rejection mirrors the spec's set semantics for used post IDs;
+	// STRICT type checking reflects the PostId domain modeled as INTEGER rows.
+	#[test]
+	fn used_post_ids_constraints_accept_unique_ids_and_reject_duplicates_and_invalid_types() {
+		let mut connection = memory_connection_with_schema();
+
+		insert_used_post_id(&mut connection, 1).expect("insert used post id 1");
+		insert_used_post_id(&mut connection, 2).expect("insert used post id 2");
+		insert_used_post_id(&mut connection, 0).expect("insert used post id 0");
+		insert_used_post_id(&mut connection, -7).expect("insert negative used post id");
+		assert_eq!(used_post_id_count(&mut connection), 4);
+
+		let duplicate = insert_used_post_id(&mut connection, 1)
+			.expect_err("duplicate used post id must be rejected");
+		assert!(
+			matches!(
+				duplicate,
+				diesel::result::Error::DatabaseError(
+					diesel::result::DatabaseErrorKind::UniqueViolation,
+					_,
+				)
+			),
+			"duplicate used post id must be a uniqueness violation: {duplicate:?}"
+		);
+
+		for sql in [
+			"INSERT INTO used_post_ids (post_id) VALUES ('not-an-integer')",
+			"INSERT INTO used_post_ids (post_id) VALUES (X'00')",
+			"INSERT INTO used_post_ids (post_id) VALUES (1.5)",
+		] {
+			assert!(
+				raw_execute(&mut connection, sql).is_err(),
+				"statement must be rejected by STRICT typing: {sql}"
+			);
+		}
+
+		assert_eq!(used_post_id_count(&mut connection), 4);
+	}
+
+	#[test]
+	fn used_post_ids_down_removes_table_and_up_can_be_reapplied() {
+		let mut connection = memory_connection_with_schema();
+		insert_used_post_id(&mut connection, 1).expect("insert used post id before down");
+
+		connection
+			.batch_execute(USED_POST_IDS_DOWN)
+			.expect("apply used_post_ids down migration");
+		assert!(
+			used_post_ids_table_sql(&mut connection).is_none(),
+			"down migration must drop the used_post_ids table"
+		);
+
+		connection
+			.batch_execute(USED_POST_IDS_UP)
+			.expect("reapply used_post_ids up migration");
+		assert!(
+			used_post_ids_table_sql(&mut connection).is_some(),
+			"up migration must recreate the used_post_ids table"
+		);
+		insert_used_post_id(&mut connection, 1).expect("insert used post id after reapply");
+		assert!(
+			insert_used_post_id(&mut connection, 1).is_err(),
+			"duplicate rejection must still work after reapply"
+		);
+		assert_eq!(used_post_id_count(&mut connection), 1);
+	}
+
+	#[test]
+	fn database_open_applies_used_post_ids_migration_to_existing_database_once() {
+		let temp = TempDir::new("used-post-ids-runner");
+		let database_path = temp.path.join("database.sqlite3");
+
+		{
+			let mut connection =
+				open_connection(&database_path).expect("open existing raw connection");
+			connection
+				.batch_execute(super::MIGRATIONS_TABLE)
+				.expect("create schema_migrations");
+			for (id, sql) in [
+				("20261226000000_create_accounts", MIGRATION_ACCOUNTS_UP),
+				(
+					"20261226000001_strict_accounts",
+					MIGRATION_STRICT_ACCOUNTS_UP,
+				),
+				("20261226000002_post_order", MIGRATION_POST_ORDER_UP),
+				("20261226000003_create_posts", MIGRATION_CREATE_POSTS_UP),
+			] {
+				connection
+					.batch_execute(sql)
+					.expect("apply pre-existing migration");
+				diesel::sql_query("INSERT INTO schema_migrations (id) VALUES (?)")
+					.bind::<Text, _>(id)
+					.execute(&mut connection)
+					.expect("record pre-existing migration");
+			}
+			insert_account(&mut connection, "alice").expect("seed existing account");
+			insert_post(
+				&mut connection,
+				1,
+				"alice",
+				"kept",
+				"everyone",
+				"live",
+				None,
+			)
+			.expect("seed existing post");
+
+			apply_migrations(&mut connection).expect("apply migrations to existing database");
+			assert!(
+				used_post_ids_table_sql(&mut connection).is_some(),
+				"runner must create used_post_ids"
+			);
+			let stored = load_post(&mut connection, 1)
+				.expect("load existing post")
+				.expect("existing post must remain intact");
+			assert_eq!(stored.author, "alice");
+			assert_eq!(stored.text, "kept");
+			assert_eq!(stored.visibility, "everyone");
+			assert_eq!(stored.status, "live");
+			assert_eq!(stored.parent_id, None);
+			assert_eq!(
+				migration_ids(&mut connection)
+					.iter()
+					.filter(|id| id.as_str() == USED_POST_IDS_MIGRATION_ID)
+					.count(),
+				1
+			);
+			insert_used_post_id(&mut connection, 42).expect("insert used post id");
+		}
+
+		{
+			let _database = Database::open(&database_path).expect("reopen existing database");
+		}
+		{
+			let mut connection = SqliteConnection::establish(&database_path.to_string_lossy())
+				.expect("open raw connection after reopen");
+			assert_eq!(load_used_post_ids(&mut connection), vec![42]);
+			let stored = load_post(&mut connection, 1)
+				.expect("load existing post after reopen")
+				.expect("existing post must survive reopen");
+			assert_eq!(stored.text, "kept");
+			assert_eq!(
+				migration_ids(&mut connection)
+					.iter()
+					.filter(|id| id.as_str() == USED_POST_IDS_MIGRATION_ID)
+					.count(),
+				1
+			);
+		}
+	}
+
+	// Mirrors ImplProofs.used-post-id-insert-preserves-spec-membership: the
+	// used_post_ids primary key stores each spec PostId at most once, so a
+	// distinct second identifier inserts and a repeated identifier is rejected.
+	#[quickcheck]
+	fn prop_used_post_ids_inserts_distinct_ids_once(first: i64, second: i64) -> bool {
+		let mut connection = match open_memory_connection() {
+			Some(connection) => connection,
+			None => return false,
+		};
+		if insert_used_post_id(&mut connection, first).is_err() {
+			return false;
+		}
+		let second_result = insert_used_post_id(&mut connection, second);
+		let stored = load_used_post_ids(&mut connection);
+		if first == second {
+			second_result.is_err() && stored == vec![first]
+		} else {
+			let mut expected = vec![first, second];
+			expected.sort_unstable();
+			second_result.is_ok() && stored == expected
+		}
+	}
+
+	// Mirrors the duplicate branch of
+	// ImplProofs.used-post-id-insert-preserves-spec-membership: reinserting an
+	// already-used spec PostId is rejected and leaves the stored set unchanged.
+	#[quickcheck]
+	fn prop_used_post_ids_rejects_duplicate_identifier(id: i64) -> bool {
+		let mut connection = match open_memory_connection() {
+			Some(connection) => connection,
+			None => return false,
+		};
+		if insert_used_post_id(&mut connection, id).is_err() {
+			return false;
+		}
+		insert_used_post_id(&mut connection, id).is_err()
+			&& load_used_post_ids(&mut connection) == vec![id]
 	}
 
 	#[derive(Debug, Clone)]

@@ -6334,3 +6334,118 @@ record-fresh-prepends-matches-world-newest-first before after old fresh
     (trans
       (record-fresh-prepends-newest-first old fresh unique not-member)
       (cong (fresh ∷_) (sym before-eq)))
+
+--------------------------------------------------------------------------------
+--                    USED POST ID STORAGE MODEL (TWITTER)                    --
+--------------------------------------------------------------------------------
+
+-- Storage mirror for the spec's set-like `used-post-ids : PostId → Set`
+-- predicate: membership is a boolean predicate over PostId and insertion
+-- rejects an identifier that is already present, matching the primary-key
+-- uniqueness of the used_post_ids table.
+record UsedPostStore : Set where
+  constructor used-post-store
+  field
+    used-post-member : PostId → Bool
+
+data UsedPostInsert : Set where
+  insert-ok        : UsedPostStore → UsedPostInsert
+  insert-duplicate : UsedPostInsert
+
+used-post-store-extend-member : UsedPostStore → PostId → PostId → Bool
+used-post-store-extend-member s pid q with q ≟ₚ pid
+... | yes _ = true
+... | no _ = UsedPostStore.used-post-member s q
+
+used-post-store-extend : UsedPostStore → PostId → UsedPostStore
+used-post-store-extend s pid =
+  used-post-store (used-post-store-extend-member s pid)
+
+used-post-insert : UsedPostStore → PostId → UsedPostInsert
+used-post-insert s pid with UsedPostStore.used-post-member s pid
+... | true = insert-duplicate
+... | false = insert-ok (used-post-store-extend s pid)
+
+record UsedPostStoreMatches (w : World) (s : UsedPostStore) : Set₁ where
+  field
+    stored-is-used : (pid : PostId) →
+      UsedPostStore.used-post-member s pid ≡ true → World.used-post-ids w pid
+    used-is-stored : (pid : PostId) →
+      World.used-post-ids w pid → UsedPostStore.used-post-member s pid ≡ true
+
+used-post-store-extend-same :
+  (s : UsedPostStore) (pid : PostId) →
+  UsedPostStore.used-post-member (used-post-store-extend s pid) pid ≡ true
+used-post-store-extend-same s pid with pid ≟ₚ pid
+... | yes _ = refl
+... | no ¬p = ⊥-elim (¬p refl)
+
+used-post-store-extend-diff :
+  (s : UsedPostStore) (pid q : PostId) →
+  q ≢ pid →
+  UsedPostStore.used-post-member (used-post-store-extend s pid) q
+    ≡ UsedPostStore.used-post-member s q
+used-post-store-extend-diff s pid q ne with q ≟ₚ pid
+... | yes eq = ⊥-elim (ne eq)
+... | no _ = refl
+
+used-post-insert-eq-duplicate :
+  (s : UsedPostStore) (pid : PostId) →
+  UsedPostStore.used-post-member s pid ≡ true →
+  used-post-insert s pid ≡ insert-duplicate
+used-post-insert-eq-duplicate s pid in-store
+  with UsedPostStore.used-post-member s pid
+... | true = refl
+... | false = ⊥-elim (false-not-true in-store)
+
+used-post-insert-eq-fresh :
+  (s : UsedPostStore) (pid : PostId) →
+  UsedPostStore.used-post-member s pid ≡ false →
+  used-post-insert s pid ≡ insert-ok (used-post-store-extend s pid)
+used-post-insert-eq-fresh s pid not-store
+  with UsedPostStore.used-post-member s pid
+... | true = ⊥-elim (false-not-true (sym not-store))
+... | false = refl
+
+used-post-store-extend-keeps-spec-membership :
+  (w : World) (s : UsedPostStore) (pid q : PostId) →
+  UsedPostStoreMatches w s →
+  World.used-post-ids w q →
+  UsedPostStore.used-post-member (used-post-store-extend s pid) q ≡ true
+used-post-store-extend-keeps-spec-membership w s pid q matches wused
+  with q ≟ₚ pid
+... | yes _ = refl
+... | no _ = UsedPostStoreMatches.used-is-stored matches q wused
+
+-- Aligns with prop_used_post_ids_inserts_distinct_ids_once and
+-- prop_used_post_ids_rejects_duplicate_identifier. The used_post_ids
+-- primary key mirrors the spec's set-like `World.used-post-ids` predicate:
+-- inserting an identifier already present is rejected without changing the
+-- stored predicate, while inserting an unused identifier succeeds and stores
+-- exactly that identifier in addition to every identifier used in the spec.
+used-post-id-insert-preserves-spec-membership :
+  (w : World) (s : UsedPostStore) →
+  UsedPostStoreMatches w s →
+  (pid : PostId) →
+  (UsedPostStore.used-post-member s pid ≡ true →
+    used-post-insert s pid ≡ insert-duplicate
+    ×ₛ UsedPostStoreMatches w s)
+  ×ₛ (UsedPostStore.used-post-member s pid ≡ false →
+    Σ UsedPostStore (λ s' →
+      used-post-insert s pid ≡ insert-ok s'
+      ×ₛ (UsedPostStore.used-post-member s' pid ≡ true)
+      ×ₛ ((q : PostId) → World.used-post-ids w q →
+            UsedPostStore.used-post-member s' q ≡ true)
+      ×ₛ ((q : PostId) → q ≢ pid →
+            UsedPostStore.used-post-member s' q
+              ≡ UsedPostStore.used-post-member s q)))
+used-post-id-insert-preserves-spec-membership w s matches pid =
+  (λ in-store →
+      used-post-insert-eq-duplicate s pid in-store , matches)
+  , (λ not-store →
+      used-post-store-extend s pid
+      , used-post-insert-eq-fresh s pid not-store
+      , used-post-store-extend-same s pid
+      , (λ q wused →
+          used-post-store-extend-keeps-spec-membership w s pid q matches wused)
+      , (λ q ne → used-post-store-extend-diff s pid q ne))
