@@ -1560,6 +1560,74 @@ is-valid-session-spec-agrees w sid acc user
 --                    VISIBILITY AND TIMELINE FILTERS                         --
 --------------------------------------------------------------------------------
 
+visibility-encode : Visibility → String
+visibility-encode everyone       = "everyone"
+visibility-encode followers-only = "followers_only"
+
+visibility-decode-dec :
+  (s : String) →
+  Dec (s ≡ "everyone") → Dec (s ≡ "followers_only") → Maybe Visibility
+visibility-decode-dec s (yes _) _ = just everyone
+visibility-decode-dec s (no _) (yes _) = just followers-only
+visibility-decode-dec s (no _) (no _) = nothing
+
+visibility-decode : String → Maybe Visibility
+visibility-decode s = visibility-decode-dec s
+  (s ≟ₛ "everyone") (s ≟ₛ "followers_only")
+
+visibility-just-inj : ∀ {x y : Visibility} → just x ≡ just y → x ≡ y
+visibility-just-inj refl = refl
+
+visibility-decode-encode :
+  (v : Visibility) →
+  visibility-decode (visibility-encode v) ≡ just v
+visibility-decode-encode everyone = refl
+visibility-decode-encode followers-only = refl
+
+visibility-decode-just-dec :
+  (s : String) (v : Visibility)
+  (d-everyone : Dec (s ≡ "everyone"))
+  (d-followers : Dec (s ≡ "followers_only")) →
+  visibility-decode-dec s d-everyone d-followers ≡ just v →
+  s ≡ visibility-encode v
+visibility-decode-just-dec s v (yes h) _ eq =
+  trans h (cong visibility-encode (visibility-just-inj eq))
+visibility-decode-just-dec s v (no _) (yes h) eq =
+  trans h (cong visibility-encode (visibility-just-inj eq))
+visibility-decode-just-dec s v (no _) (no _) eq =
+  ⊥-elim (just-not-nothing (sym eq))
+
+visibility-decode-just :
+  (s : String) (v : Visibility) →
+  visibility-decode s ≡ just v →
+  s ≡ visibility-encode v
+visibility-decode-just s v eq =
+  visibility-decode-just-dec s v
+    (s ≟ₛ "everyone") (s ≟ₛ "followers_only") eq
+
+-- Aligns with prop_visibility_encoding_preserves_reflects_and_classifies:
+-- the stored Visibility spelling encodes and decodes both spec constructors,
+-- preserves and reflects Visibility equality, and accepts exactly the two
+-- encoded spellings as valid strings.
+visibility-encoding-preserves-reflects-and-classifies :
+  (s : String) (v w : Visibility) →
+  (v ≡ w → visibility-encode v ≡ visibility-encode w)
+  ×ₛ (visibility-encode v ≡ visibility-encode w → v ≡ w)
+  ×ₛ (visibility-decode (visibility-encode v) ≡ just v)
+  ×ₛ (visibility-decode s ≡ just v → s ≡ visibility-encode v)
+  ×ₛ (s ≡ visibility-encode v → visibility-decode s ≡ just v)
+visibility-encoding-preserves-reflects-and-classifies s v w =
+  cong visibility-encode
+  , (λ eq →
+      visibility-just-inj
+        (trans (sym (visibility-decode-encode v))
+          (trans (cong visibility-decode eq)
+            (visibility-decode-encode w))))
+  , visibility-decode-encode v
+  , visibility-decode-just s v
+  , (λ eq →
+      trans (cong visibility-decode eq) (visibility-decode-encode v))
+
 can-read-post-post : (w : World) (user : String) → Post → Bool
 can-read-post-post w user (post _ _ everyone live _ _ _) = true
 can-read-post-post w user (post _ _ everyone deleted _ _ _) = false
@@ -4806,6 +4874,137 @@ register-dispatch-matches-spec w username passwd =
          outcome-eq ,
          other-eq ,
          failed-create-account ne)
+
+-- Executable mirror of storing an arbitrary spec Account at a username. The
+-- outcome distinguishes a fresh store from the primary-key duplicate that the
+-- spec's failed-create-account condition describes.
+insert-account-if-absent :
+  (String → Maybe Account) → String → Account →
+  RegisterOutcome ×ₛ (String → Maybe Account)
+insert-account-if-absent accounts username acc with accounts username
+... | nothing = register-succeeded ,
+                update-account-at accounts username acc
+... | just _  = register-duplicate , accounts
+
+insert-account-if-absent-absent :
+  (accounts : String → Maybe Account) (username : String) (acc : Account) →
+  accounts username ≡ nothing →
+  proj₁ (insert-account-if-absent accounts username acc) ≡ register-succeeded
+  ×ₛ proj₂ (insert-account-if-absent accounts username acc) username
+       ≡ just acc
+  ×ₛ (∀ candidate → candidate ≢ username →
+      proj₂ (insert-account-if-absent accounts username acc) candidate
+        ≡ accounts candidate)
+insert-account-if-absent-absent accounts username acc absent
+  with accounts username | absent
+... | nothing | refl =
+  refl ,
+  update-account-at-self accounts username acc ,
+  (λ candidate ne →
+    update-account-at-other accounts username acc candidate ne)
+... | just _ | ()
+
+insert-account-if-absent-present :
+  (accounts : String → Maybe Account) (username : String) (acc : Account) →
+  accounts username ≢ nothing →
+  proj₁ (insert-account-if-absent accounts username acc) ≡ register-duplicate
+  ×ₛ (∀ candidate →
+      proj₂ (insert-account-if-absent accounts username acc) candidate
+        ≡ accounts candidate)
+insert-account-if-absent-present accounts username acc ne
+  with accounts username | ne
+... | nothing | ne' = ⊥-elim (ne' refl)
+... | just _  | _   = refl , (λ candidate → refl)
+
+account-eq-self-dec-true :
+  (a : Account) → dec-true (a ≟ₐ a) ≡ true
+account-eq-self-dec-true a with a ≟ₐ a
+... | yes _ = refl
+... | no ne = ⊥-elim (ne refl)
+
+account-eq-true-eq :
+  (a b : Account) → dec-true (a ≟ₐ b) ≡ true → a ≡ b
+account-eq-true-eq a b eq with a ≟ₐ b
+... | yes p = p
+... | no _ = ⊥-elim (false-not-true eq)
+
+-- Aligns with prop_sqlite_account_roundtrip_and_duplicate_rejection and the
+-- exact Account comparisons used by the SQLite account store tests: the spec's
+-- account-equality decision agrees exactly with structural Account equality.
+account-equality-decides-structural-equality :
+  (a b : Account) →
+  (a ≡ b → dec-true (a ≟ₐ b) ≡ true)
+  ×ₛ (dec-true (a ≟ₐ b) ≡ true → a ≡ b)
+account-equality-decides-structural-equality a b =
+  (λ eq →
+    subst (λ candidate → dec-true (a ≟ₐ candidate) ≡ true) eq
+      (account-eq-self-dec-true a))
+  , account-eq-true-eq a b
+
+just-account-eq-dec-true :
+  (m : Maybe Account) (acc : Account) →
+  m ≡ just acc → dec-true (m ≟just acc) ≡ true
+just-account-eq-dec-true m acc eq
+  rewrite eq
+  with just acc ≟just acc
+... | yes _ = refl
+... | no ne = ⊥-elim (ne refl)
+
+-- Aligns with prop_sqlite_account_roundtrip_and_duplicate_rejection. Storing
+-- an arbitrary Account at an absent username makes exactly that account
+-- readable through World.account-at without changing other usernames, and the
+-- stored account satisfies the spec's account-equality decision. An existing
+-- username rejects the write without changing the account map and matches the
+-- failed-create-account condition for the supplied password.
+account-store-roundtrip-and-duplicate-matches-spec :
+  (w : World) (username : String) (acc : Account) →
+  (World.account-at w username ≡ nothing →
+     proj₁ (insert-account-if-absent (World.account-at w) username acc)
+       ≡ register-succeeded
+     ×ₛ proj₂ (insert-account-if-absent (World.account-at w) username acc)
+          username ≡ just acc
+     ×ₛ dec-true
+          ((proj₂ (insert-account-if-absent (World.account-at w) username acc)
+              username) ≟just acc)
+          ≡ true
+     ×ₛ (∀ candidate → candidate ≢ username →
+          proj₂ (insert-account-if-absent (World.account-at w) username acc)
+            candidate ≡ World.account-at w candidate))
+  ×ₛ
+  (World.account-at w username ≢ nothing →
+     proj₁ (insert-account-if-absent (World.account-at w) username acc)
+       ≡ register-duplicate
+     ×ₛ (∀ candidate →
+          proj₂ (insert-account-if-absent (World.account-at w) username acc)
+            candidate ≡ World.account-at w candidate)
+     ×ₛ Step w (register username (Account.password acc)) w signup-failed)
+account-store-roundtrip-and-duplicate-matches-spec w username acc =
+  (λ absent →
+    let outcome-eq = proj₁
+          (insert-account-if-absent-absent (World.account-at w) username acc
+            absent)
+        at-user-eq = proj₁
+          (proj₂
+            (insert-account-if-absent-absent (World.account-at w) username acc
+              absent))
+        other-eq = proj₂
+          (proj₂
+            (insert-account-if-absent-absent (World.account-at w) username acc
+              absent))
+        equality-eq =
+          just-account-eq-dec-true
+            (proj₂ (insert-account-if-absent (World.account-at w)
+              username acc) username)
+            acc at-user-eq
+    in outcome-eq , at-user-eq , equality-eq , other-eq)
+  , (λ ne →
+      let outcome-eq = proj₁
+            (insert-account-if-absent-present (World.account-at w) username
+              acc ne)
+          other-eq = proj₂
+            (insert-account-if-absent-present (World.account-at w) username
+              acc ne)
+      in outcome-eq , other-eq , failed-create-account ne)
 
 login-decision-failed-absent :
   (w : World) (username passwd : String) →

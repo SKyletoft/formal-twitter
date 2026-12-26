@@ -20,8 +20,45 @@ use crate::schema::accounts;
 use crate::visibility::Visibility;
 
 const MIGRATION_UP: &str = include_str!("../migrations/20261226000000_create_accounts/up.sql");
+const MIGRATION_STRICT_UP: &str =
+	include_str!("../migrations/20261226000001_strict_accounts/up.sql");
+const MIGRATIONS: &[(&str, &str)] = &[
+	("20261226000000_create_accounts", MIGRATION_UP),
+	("20261226000001_strict_accounts", MIGRATION_STRICT_UP),
+];
+const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
+    id TEXT NOT NULL COLLATE BINARY PRIMARY KEY
+) STRICT;";
 const DEFAULT_VISIBILITY_EVERYONE: &str = "everyone";
 const DEFAULT_VISIBILITY_FOLLOWERS_ONLY: &str = "followers_only";
+
+#[derive(Debug, diesel::QueryableByName)]
+struct MigrationRow {
+	#[diesel(sql_type = diesel::sql_types::Text)]
+	id: String,
+}
+
+fn apply_migrations(connection: &mut SqliteConnection) -> diesel::QueryResult<()> {
+	connection.batch_execute(MIGRATIONS_TABLE)?;
+	for (id, sql) in MIGRATIONS {
+		connection.transaction::<(), diesel::result::Error, _>(|connection| {
+			let applied = diesel::sql_query("SELECT id FROM schema_migrations WHERE id = ?")
+				.bind::<diesel::sql_types::Text, _>(*id)
+				.load::<MigrationRow>(connection)?
+				.iter()
+				.any(|row| row.id == *id);
+			if applied {
+				return Ok(());
+			}
+			connection.batch_execute(sql)?;
+			diesel::sql_query("INSERT INTO schema_migrations (id) VALUES (?)")
+				.bind::<diesel::sql_types::Text, _>(*id)
+				.execute(connection)?;
+			Ok(())
+		})?;
+	}
+	Ok(())
+}
 
 fn visibility_to_str(visibility: Visibility) -> &'static str {
 	match visibility {
@@ -127,9 +164,7 @@ impl SqliteAccountStore {
 				.batch_execute(pragma)
 				.map_err(|_| AccountStoreError::Internal)?;
 		}
-		connection
-			.batch_execute(MIGRATION_UP)
-			.map_err(|_| AccountStoreError::Internal)?;
+		apply_migrations(&mut connection).map_err(|_| AccountStoreError::Internal)?;
 		Ok(Self {
 			connection: Mutex::new(connection),
 		})
@@ -205,22 +240,27 @@ impl AccountStore for SqliteAccountStore {
 mod tests {
 	use std::cell::RefCell;
 	use std::collections::BTreeMap;
-	use std::path::PathBuf;
+	use std::path::{Path, PathBuf};
 	use std::sync::atomic::{AtomicU64, Ordering};
 
 	use diesel::Connection;
 	use diesel::connection::SimpleConnection;
+	use diesel::prelude::*;
 	use diesel::sqlite::SqliteConnection;
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
-	use super::{Account, AccountStore, AccountStoreError, SqliteAccountStore, dispatch_register};
+	use super::{
+		Account, AccountStore, AccountStoreError, MIGRATION_UP, SqliteAccountStore,
+		dispatch_register, visibility_from_str, visibility_to_str,
+	};
 	use crate::auth_validation::{SignupLookup, validate_signup};
 	use crate::http_error::InternalError;
 	use crate::interface::SpecResult;
 	use crate::request_validation::{
 		API_METHOD, Request, SIGNUP_ROUTE, SignupRequest, decode_request,
 	};
+	use crate::schema::accounts;
 	use crate::visibility::Visibility;
 
 	fn single_line_string(g: &mut Gen) -> String {
@@ -655,6 +695,584 @@ mod tests {
 				&& after_first == expected
 				&& second == Ok(SpecResult::SignupFailed)
 				&& after_second == expected
+		}
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct TableColumn {
+		#[diesel(sql_type = diesel::sql_types::Text)]
+		name: String,
+		#[diesel(sql_type = diesel::sql_types::Text)]
+		column_type: String,
+		#[diesel(sql_type = diesel::sql_types::Integer)]
+		not_null: i32,
+		#[diesel(sql_type = diesel::sql_types::Integer)]
+		primary_key: i32,
+	}
+
+	fn open_raw_connection(path: &Path) -> SqliteConnection {
+		SqliteConnection::establish(&path.to_string_lossy()).expect("open raw sqlite connection")
+	}
+
+	fn accounts_table_columns(connection: &mut SqliteConnection) -> Vec<TableColumn> {
+		diesel::sql_query(
+			"SELECT name, type AS column_type, \"notnull\" AS not_null, \
+			 pk AS primary_key FROM pragma_table_info('accounts') ORDER BY cid",
+		)
+		.load::<TableColumn>(connection)
+		.expect("read accounts table columns")
+	}
+
+	fn raw_insert_account(
+		connection: &mut SqliteConnection,
+		username: &str,
+		password: &str,
+		default_visibility: &str,
+	) -> diesel::QueryResult<usize> {
+		diesel::insert_into(accounts::table)
+			.values((
+				accounts::username.eq(username),
+				accounts::password.eq(password),
+				accounts::default_visibility.eq(default_visibility),
+			))
+			.execute(connection)
+	}
+
+	fn raw_execute(connection: &mut SqliteConnection, sql: &str) -> diesel::QueryResult<usize> {
+		diesel::sql_query(sql).execute(connection)
+	}
+
+	const LEGACY_ACCOUNTS_UP: &str = "CREATE TABLE IF NOT EXISTS accounts (
+    username TEXT COLLATE BINARY PRIMARY KEY NOT NULL,
+    password TEXT NOT NULL,
+    default_visibility TEXT NOT NULL
+);";
+
+	fn create_legacy_database(path: &Path, rows: &[(&str, &str, &str)]) {
+		let mut connection = open_raw_connection(path);
+		connection
+			.batch_execute(LEGACY_ACCOUNTS_UP)
+			.expect("create legacy accounts table without CHECK or STRICT");
+		for (username, password, default_visibility) in rows {
+			raw_insert_account(&mut connection, username, password, default_visibility)
+				.expect("insert legacy row");
+		}
+	}
+
+	// Mirrors ImplProofs.account-store-roundtrip-and-duplicate-matches-spec for
+	// existing rows: a persistent database created by the earlier unconstrained
+	// accounts table is rebuilt in place, preserving exact credentials while
+	// adding the CHECK, STRICT, and BINARY primary-key constraints. Migration
+	// mechanics themselves are outside the Agda model.
+	#[test]
+	fn legacy_database_is_upgraded_preserving_rows_and_adding_constraints() {
+		let temp = TempDir::new("legacy-upgrade");
+		let database_path = temp.path.join("accounts.sqlite3");
+		create_legacy_database(
+			&database_path,
+			&[
+				("everyone-legacy", "secret\n😀", "everyone"),
+				("followers-legacy", "", "followers_only"),
+				("", "blank-user", "everyone"),
+			],
+		);
+
+		let store = SqliteAccountStore::open(&database_path).expect("upgrade legacy database");
+		assert_eq!(
+			store.account_at("everyone-legacy"),
+			Ok(Some(everyone_account("secret\n😀")))
+		);
+		assert_eq!(
+			store.account_at("followers-legacy"),
+			Ok(Some(Account {
+				password: String::new(),
+				default_visibility: Visibility::FollowersOnly,
+			}))
+		);
+		assert_eq!(
+			store.account_at(""),
+			Ok(Some(everyone_account("blank-user")))
+		);
+		assert_eq!(
+			store.insert_account("everyone-legacy", &everyone_account("replacement")),
+			Err(AccountStoreError::DuplicateUsername)
+		);
+		assert_eq!(
+			store.account_at("everyone-legacy"),
+			Ok(Some(everyone_account("secret\n😀")))
+		);
+
+		let mut connection = open_raw_connection(&database_path);
+		assert!(
+			raw_insert_account(&mut connection, "bad-vis", "pw", "Followers_Only").is_err(),
+			"upgraded table enforces the visibility CHECK"
+		);
+		assert!(
+			raw_insert_account(&mut connection, "everyone-legacy", "pw", "everyone").is_err(),
+			"upgraded table keeps the binary primary key"
+		);
+		assert!(
+			raw_insert_account(&mut connection, "null-new", "pw", "everyone").is_ok(),
+			"upgraded table accepts valid rows"
+		);
+		assert!(
+			raw_execute(
+				&mut connection,
+				"INSERT INTO accounts (username, password, default_visibility) VALUES ('blob', X'ab', 'everyone')"
+			)
+			.is_err(),
+			"upgraded table is STRICT"
+		);
+		drop(connection);
+
+		let reopened = SqliteAccountStore::open(&database_path).expect("reopen upgraded database");
+		assert_eq!(
+			reopened.account_at("followers-legacy"),
+			Ok(Some(Account {
+				password: String::new(),
+				default_visibility: Visibility::FollowersOnly,
+			}))
+		);
+	}
+
+	#[test]
+	fn legacy_database_with_invalid_visibility_fails_migration_without_data_loss() {
+		let temp = TempDir::new("legacy-invalid");
+		let database_path = temp.path.join("accounts.sqlite3");
+		create_legacy_database(&database_path, &[("bad-legacy", "pw", "EveryOne")]);
+
+		assert_eq!(
+			SqliteAccountStore::open(&database_path).map(|_| ()),
+			Err(AccountStoreError::Internal),
+			"invalid legacy visibility fails the rebuild migration"
+		);
+		{
+			let mut connection = open_raw_connection(&database_path);
+			let statement = diesel::sql_query(
+				"SELECT password, default_visibility FROM accounts WHERE username = 'bad-legacy'",
+			);
+			let rows = statement
+				.load::<LegacyRow>(&mut connection)
+				.expect("legacy row remains intact after failed migration");
+			assert_eq!(rows.len(), 1);
+			assert_eq!(rows[0].password, "pw");
+			assert_eq!(rows[0].default_visibility, "EveryOne");
+			raw_execute(
+				&mut connection,
+				"UPDATE accounts SET default_visibility = 'everyone' WHERE username = 'bad-legacy'",
+			)
+			.expect("repair legacy row");
+		}
+
+		let store = SqliteAccountStore::open(&database_path).expect("retry migration after repair");
+		assert_eq!(
+			store.account_at("bad-legacy"),
+			Ok(Some(everyone_account("pw")))
+		);
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct LegacyRow {
+		#[diesel(sql_type = diesel::sql_types::Text)]
+		password: String,
+		#[diesel(sql_type = diesel::sql_types::Text)]
+		default_visibility: String,
+	}
+
+	#[test]
+	fn malformed_stored_visibility_and_check_failure_map_to_internal_error() {
+		let temp = TempDir::new("conversion-errors");
+		let database_path = temp.path.join("accounts.sqlite3");
+		let store = SqliteAccountStore::open(&database_path).expect("open persistent database");
+		{
+			let mut connection = open_raw_connection(&database_path);
+			connection
+				.batch_execute("DROP TABLE accounts;")
+				.expect("drop accounts table");
+			connection
+				.batch_execute(LEGACY_ACCOUNTS_UP)
+				.expect("create unconstrained table");
+			raw_insert_account(&mut connection, "malformed", "pw", "followers-only")
+				.expect("insert malformed stored visibility");
+		}
+		assert_eq!(
+			store.account_at("malformed"),
+			Err(AccountStoreError::Internal),
+			"malformed stored visibility is an internal storage error"
+		);
+
+		{
+			let mut connection = open_raw_connection(&database_path);
+			connection
+				.batch_execute("DROP TABLE accounts;")
+				.expect("drop accounts table");
+			connection
+				.batch_execute(
+					"CREATE TABLE accounts (
+    username TEXT NOT NULL COLLATE BINARY PRIMARY KEY,
+    password TEXT NOT NULL,
+    default_visibility TEXT NOT NULL CHECK (default_visibility = 'impossible')
+) STRICT;",
+				)
+				.expect("create table whose CHECK rejects every visibility");
+		}
+		assert_eq!(
+			store.insert_account("alice", &everyone_account("pw")),
+			Err(AccountStoreError::Internal),
+			"CHECK failure is an internal storage error"
+		);
+		assert_eq!(
+			dispatch_register(&store, "alice", "pw"),
+			Err(InternalError::new()),
+			"CHECK failure is not reinterpreted as duplicate signup"
+		);
+	}
+
+	// Mirrors the storage boundary of `spec/Twitter.agda`'s `World.account-at`
+	// key and total `Account` fields. Column metadata and SQLite collation are
+	// storage mechanics outside the Agda model, so this test has no separate
+	// Agda proof; exact binary equality also matches the exact-string semantics
+	// used by `ImplProofs.register-dispatch-matches-spec`.
+	#[test]
+	fn fresh_migration_declares_account_columns_primary_key_and_binary_username() {
+		let temp = TempDir::new("schema");
+		let database_path = temp.path.join("accounts.sqlite3");
+		let _store = SqliteAccountStore::open(&database_path).expect("open persistent database");
+		let mut connection = open_raw_connection(&database_path);
+
+		let columns = accounts_table_columns(&mut connection);
+		assert_eq!(columns.len(), 3);
+		assert_eq!(columns[0].name, "username");
+		assert!(columns[0].column_type.eq_ignore_ascii_case("text"));
+		assert_eq!(columns[0].not_null, 1);
+		assert_eq!(columns[0].primary_key, 1);
+		assert_eq!(columns[1].name, "password");
+		assert!(columns[1].column_type.eq_ignore_ascii_case("text"));
+		assert_eq!(columns[1].not_null, 1);
+		assert_eq!(columns[1].primary_key, 0);
+		assert_eq!(columns[2].name, "default_visibility");
+		assert!(columns[2].column_type.eq_ignore_ascii_case("text"));
+		assert_eq!(columns[2].not_null, 1);
+		assert_eq!(columns[2].primary_key, 0);
+
+		raw_insert_account(&mut connection, "Alice", "pw", "everyone")
+			.expect("insert mixed-case username");
+		raw_insert_account(&mut connection, "alice", "pw", "everyone")
+			.expect("case-variant username is distinct");
+		raw_insert_account(&mut connection, "", "pw", "everyone")
+			.expect("empty username is stored exactly");
+		assert!(
+			raw_insert_account(&mut connection, "Alice", "other", "everyone").is_err(),
+			"exact duplicate username must violate the primary key"
+		);
+	}
+
+	// Aligns with ImplProofs.visibility-encoding-preserves-reflects-and-classifies:
+	// stored spellings decode to exactly the two spec Visibility values and
+	// every other spelling has no Visibility. The SQLite CHECK enforcement is
+	// the storage-level reflection of the closed spec type.
+	#[test]
+	fn sqlite_schema_accepts_both_visibilities_and_rejects_malformed_spellings() {
+		let temp = TempDir::new("visibility");
+		let database_path = temp.path.join("accounts.sqlite3");
+		let store = SqliteAccountStore::open(&database_path).expect("open persistent database");
+		let mut connection = open_raw_connection(&database_path);
+
+		raw_insert_account(&mut connection, "everyone-user", "pw1", "everyone")
+			.expect("insert everyone spelling");
+		raw_insert_account(&mut connection, "followers-user", "pw2", "followers_only")
+			.expect("insert followers_only spelling");
+
+		assert_eq!(
+			store.account_at("everyone-user"),
+			Ok(Some(Account {
+				password: "pw1".to_owned(),
+				default_visibility: Visibility::Everyone,
+			}))
+		);
+		assert_eq!(
+			store.account_at("followers-user"),
+			Ok(Some(Account {
+				password: "pw2".to_owned(),
+				default_visibility: Visibility::FollowersOnly,
+			}))
+		);
+
+		let malformed = [
+			"",
+			"Everyone",
+			"FOLLOWERS_ONLY",
+			"followers-only",
+			" followers_only",
+			"followers_only ",
+			"everyone\n",
+			"followers_only\n",
+		];
+		for (index, spelling) in malformed.iter().enumerate() {
+			let username = format!("malformed-{index}");
+			assert!(
+				raw_insert_account(&mut connection, &username, "pw", spelling).is_err(),
+				"malformed visibility {spelling:?} must be rejected"
+			);
+		}
+	}
+
+	// SQLite column constraints enforce the total Account fields from
+	// spec/Twitter.agda; null and type mechanics are storage-level and outside
+	// the Agda model. Numeric SQL literals are converted to TEXT by the columns'
+	// TEXT affinity before the STRICT check, while BLOBs cannot be stored in a
+	// STRICT TEXT column without a type error.
+	#[test]
+	fn sqlite_schema_rejects_nulls_missing_fields_and_non_text_values() {
+		let temp = TempDir::new("constraints");
+		let database_path = temp.path.join("accounts.sqlite3");
+		let _store = SqliteAccountStore::open(&database_path).expect("open persistent database");
+		let mut connection = open_raw_connection(&database_path);
+
+		let invalid_statements = [
+			"INSERT INTO accounts (username, password, default_visibility) VALUES (NULL, 'pw', 'everyone')",
+			"INSERT INTO accounts (username, password, default_visibility) VALUES ('null-pw', NULL, 'everyone')",
+			"INSERT INTO accounts (username, password, default_visibility) VALUES ('null-visibility', 'pw', NULL)",
+			"INSERT INTO accounts (username, password) VALUES ('missing-visibility', 'pw')",
+			"INSERT INTO accounts (username, default_visibility) VALUES ('missing-password', 'everyone')",
+			"INSERT INTO accounts (password, default_visibility) VALUES ('pw', 'everyone')",
+			"INSERT INTO accounts (username, password, default_visibility) VALUES (X'00', 'pw', 'everyone')",
+			"INSERT INTO accounts (username, password, default_visibility) VALUES ('blob-pw', X'ab', 'everyone')",
+			"INSERT INTO accounts (username, password, default_visibility) VALUES ('blob-visibility', 'pw', X'6162')",
+		];
+		for sql in invalid_statements {
+			assert!(
+				raw_execute(&mut connection, sql).is_err(),
+				"statement must be rejected: {sql}"
+			);
+		}
+	}
+
+	// Aligns with ImplProofs.account-store-roundtrip-and-duplicate-matches-spec
+	// and ImplProofs.account-equality-decides-structural-equality: stored
+	// Account fields are read back exactly for both Visibility values across
+	// empty, whitespace, newline, and Unicode passwords.
+	#[test]
+	fn sqlite_store_round_trips_passwords_exactly_for_both_visibilities() {
+		let temp = TempDir::new("passwords");
+		let database_path = temp.path.join("accounts.sqlite3");
+		let cases = [
+			("empty", "", Visibility::Everyone),
+			("space", " ", Visibility::FollowersOnly),
+			("tabs", "\t\t", Visibility::Everyone),
+			("newlines", "line1\nline2\r\n", Visibility::FollowersOnly),
+			("unicode", " päss 😀 \t", Visibility::Everyone),
+		];
+
+		{
+			let store = SqliteAccountStore::open(&database_path).expect("open persistent database");
+			for (username, password, default_visibility) in cases {
+				let account = Account {
+					password: password.to_owned(),
+					default_visibility,
+				};
+				store
+					.insert_account(username, &account)
+					.expect("insert account");
+				assert_eq!(store.account_at(username), Ok(Some(account)));
+			}
+		}
+
+		{
+			let store =
+				SqliteAccountStore::open(&database_path).expect("reopen persistent database");
+			for (username, password, default_visibility) in cases {
+				assert_eq!(
+					store.account_at(username),
+					Ok(Some(Account {
+						password: password.to_owned(),
+						default_visibility,
+					}))
+				);
+			}
+		}
+	}
+
+	// The account survives restart and the migration/constraint boundary is
+	// stable across repeated initialization. Row survival matches
+	// ImplProofs.account-store-roundtrip-and-duplicate-matches-spec; re-running
+	// the migration is SQLite initialization mechanics outside the Agda model.
+	#[test]
+	fn sqlite_store_reopen_and_reapply_preserve_rows_and_constraints() {
+		let temp = TempDir::new("reopen-constraints");
+		let database_path = temp.path.join("accounts.sqlite3");
+		let expected = Account {
+			password: "stored\n😀".to_owned(),
+			default_visibility: Visibility::FollowersOnly,
+		};
+
+		{
+			let store = SqliteAccountStore::open(&database_path).expect("open persistent database");
+			store
+				.insert_account("durable", &expected)
+				.expect("insert persistent account");
+		}
+
+		{
+			let store =
+				SqliteAccountStore::open(&database_path).expect("reopen persistent database");
+			assert_eq!(store.account_at("durable"), Ok(Some(expected.clone())));
+			assert_eq!(
+				store.insert_account("durable", &everyone_account("replacement")),
+				Err(AccountStoreError::DuplicateUsername)
+			);
+			assert_eq!(store.account_at("durable"), Ok(Some(expected.clone())));
+		}
+
+		let mut connection = open_raw_connection(&database_path);
+		connection
+			.batch_execute(MIGRATION_UP)
+			.expect("reapply idempotent initial migration");
+		assert_eq!(
+			accounts_table_columns(&mut connection).len(),
+			3,
+			"reapplying initialization keeps one accounts table"
+		);
+		assert!(
+			raw_insert_account(&mut connection, "after-reapply", "pw", "Everyone").is_err(),
+			"reapplied migration keeps the visibility check constraint"
+		);
+		assert!(
+			raw_insert_account(&mut connection, "after-reapply", "pw", "everyone").is_ok(),
+			"reapplied migration still accepts valid rows"
+		);
+		drop(connection);
+
+		let store = SqliteAccountStore::open(&database_path).expect("reopen once more");
+		assert_eq!(store.account_at("durable"), Ok(Some(expected)));
+	}
+
+	fn generated_visibility(g: &mut Gen) -> Visibility {
+		if bool::arbitrary(g) {
+			Visibility::Everyone
+		} else {
+			Visibility::FollowersOnly
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedVisibilityCase {
+		raw: String,
+		left: Visibility,
+		right: Visibility,
+	}
+
+	impl Arbitrary for GeneratedVisibilityCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				raw: String::arbitrary(g),
+				left: generated_visibility(g),
+				right: generated_visibility(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.visibility-encoding-preserves-reflects-and-classifies.
+	// The helper encoding is injective and decodes only the two spec spellings,
+	// and the SQLite CHECK accepts exactly those spellings.
+	#[quickcheck]
+	fn prop_visibility_encoding_preserves_reflects_and_classifies(
+		case: GeneratedVisibilityCase,
+	) -> bool {
+		let left_encoded = visibility_to_str(case.left);
+		let right_encoded = visibility_to_str(case.right);
+		let expected_decoded = match case.raw.as_str() {
+			"everyone" => Some(Visibility::Everyone),
+			"followers_only" => Some(Visibility::FollowersOnly),
+			_ => None,
+		};
+		let encoding_ok = visibility_from_str(left_encoded) == Some(case.left)
+			&& visibility_from_str(&case.raw) == expected_decoded
+			&& ((left_encoded == right_encoded) == (case.left == case.right));
+
+		let mut connection =
+			SqliteConnection::establish(":memory:").expect("open in-memory database");
+		connection
+			.batch_execute(MIGRATION_UP)
+			.expect("apply accounts migration");
+		let accepted =
+			raw_insert_account(&mut connection, "visibility-prop", "pw", &case.raw).is_ok();
+
+		encoding_ok && accepted == expected_decoded.is_some()
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedAccountCase {
+		username: String,
+		password: String,
+		default_visibility: Visibility,
+		second_username: String,
+		second_password: String,
+		second_visibility: Visibility,
+	}
+
+	impl Arbitrary for GeneratedAccountCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let username = String::arbitrary(g);
+			let second_username = if bool::arbitrary(g) {
+				username.clone()
+			} else {
+				String::arbitrary(g)
+			};
+			Self {
+				username,
+				password: String::arbitrary(g),
+				default_visibility: generated_visibility(g),
+				second_username,
+				second_password: String::arbitrary(g),
+				second_visibility: generated_visibility(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.account-store-roundtrip-and-duplicate-matches-spec:
+	// inserting an arbitrary spec Account stores its exact password and
+	// Visibility, a distinct exact username stores a second account, and a
+	// duplicate exact username is rejected without changing the stored Account.
+	#[quickcheck]
+	fn prop_sqlite_account_roundtrip_and_duplicate_rejection(case: GeneratedAccountCase) -> bool {
+		let store = match SqliteAccountStore::open(":memory:") {
+			Ok(store) => store,
+			Err(_) => return false,
+		};
+		let first = Account {
+			password: case.password,
+			default_visibility: case.default_visibility,
+		};
+		if store.insert_account(&case.username, &first) != Ok(()) {
+			return false;
+		}
+		if store.account_at(&case.username) != Ok(Some(first.clone()))
+			|| !store.account_exists(&case.username)
+		{
+			return false;
+		}
+
+		let second = Account {
+			password: case.second_password,
+			default_visibility: case.second_visibility,
+		};
+		let second_result = store.insert_account(&case.second_username, &second);
+		if case.second_username == case.username {
+			second_result == Err(AccountStoreError::DuplicateUsername)
+				&& store.account_at(&case.username) == Ok(Some(first))
+		} else {
+			second_result == Ok(())
+				&& store.account_at(&case.username) == Ok(Some(first))
+				&& store.account_at(&case.second_username) == Ok(Some(second))
 		}
 	}
 }
