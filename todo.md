@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [ ] Confirm `stat` is executable by running `stat --version`
 - [ ] Report whether a `stat` executable is available on the system PATH
@@ -244,6 +243,7 @@
 - [ ] Extract only the first line from the output of `stat --version`
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Extract and report the version string appearing in the first line of `stat --version` output
+- [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
