@@ -248,6 +248,17 @@ fn unique_pairs(n: usize, g: &mut Gen) -> Vec<(String, String)> {
 	pairs
 }
 
+/// Either constructor of the spec's `Visibility` (`everyone`,
+/// `followers-only`) — so `Account.default-visibility` is generated over its
+/// whole domain, never pinned to one value.
+fn random_visibility(g: &mut Gen) -> Visibility {
+	if u32::arbitrary(g) % 2 == 0 {
+		Visibility::Everyone
+	} else {
+		Visibility::FollowersOnly
+	}
+}
+
 /// A fresh registration over a generated set of existing accounts: the
 /// generated `username` is guaranteed not to be among `existing`
 /// (`World.account-at before username ≡ nothing`, the
@@ -1017,19 +1028,14 @@ impl Arbitrary for PublishTweetCase {
 		let accounts: Vec<(String, String, Visibility)> =
 			unique_pairs(1 + usize::arbitrary(g) % 4, g)
 				.into_iter()
-				.map(|(u, p)| {
-					let vis = if u32::arbitrary(g) % 2 == 0 {
-						Visibility::Everyone
-					} else {
-						Visibility::FollowersOnly
-					};
-					(u, p, vis)
-				})
+				.map(|(u, p)| (u, p, random_visibility(g)))
 				.collect();
 		let session_username = accounts[usize::arbitrary(g) % accounts.len()].0.clone();
 		Self {
 			accounts,
-			session_sid: 1,
+			// The session id is generated, not fixed, so neither a hardcoded
+			// session token nor a hardcoded default visibility can pass.
+			session_sid: i64::from(u32::arbitrary(g) % 8) + 1,
 			session_username,
 			text: small_name(g),
 		}
@@ -1077,6 +1083,121 @@ fn published_tweet_has_spec_fields(case: PublishTweetCase) -> TestResult {
 			&& likes_of(&mut conn, pid).is_empty()
 			&& replies_of(&mut conn, pid).is_empty()
 			&& newest_first(&mut conn) == vec![pid],
+	)
+}
+
+/// Mirrors `ImplProofs.published-tweet-inherits-default-visibility`, the
+/// visibility conjunct of `Step.successful-post` (`spec/Twitter.agda:385-397`)
+/// read off `new-post` (`spec/Twitter.agda:207-209`): the created post's
+/// visibility is the `Account.default-visibility` of the account the session
+/// resolves to (`World.account-at before username ≡ just acc`), never a
+/// client-supplied field — the command carries only the session id and the
+/// text — and never another account's default. Checked over arbitrary account
+/// sets with independently generated `everyone` / `followers-only` defaults, an
+/// arbitrary session username and an arbitrary text.
+#[quickcheck]
+fn publish_inherits_account_default_visibility(case: PublishTweetCase) -> TestResult {
+	let mut conn = mem();
+	for (u, p, v) in &case.accounts {
+		seed_account_with_visibility(&mut conn, u, p, *v);
+	}
+	seed_active_session(&mut conn, case.session_sid, &case.session_username);
+
+	let PublishOutcome::Created { pid } = publish(&mut conn, case.session_sid, &case.text)
+		.expect("publishing with a valid session must not error")
+	else {
+		return TestResult::failed();
+	};
+	// `World.account-at before username`: the publisher's stored account, whose
+	// default visibility the post must inherit.
+	let Ok(Some(publisher)) = find_account(&mut conn, &case.session_username) else {
+		return TestResult::failed();
+	};
+	let Some(post) = published_post(&mut conn, pid) else {
+		return TestResult::failed();
+	};
+	TestResult::from_bool(
+		post.author == case.session_username
+			&& post.visibility == publisher.default_visibility
+			&& post.visibility == *session_account(&case)
+			&& newest_first(&mut conn) == vec![pid],
+	)
+}
+
+/// Two accounts with independently generated default visibilities and one
+/// active session each: the generator of
+/// `ImplProofs.published-tweet-visibility-determined-by-account`. Both
+/// combinations (`everyone`/`everyone`, `followers-only`/`followers-only`, and
+/// the two mixed ones) are reachable.
+#[derive(Clone, Debug)]
+struct TwoAccountPublishCase {
+	first: (String, String, Visibility),
+	second: (String, String, Visibility),
+	first_sid: i64,
+	second_sid: i64,
+	first_text: String,
+	second_text: String,
+}
+
+impl Arbitrary for TwoAccountPublishCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		// Two distinct usernames, so the two sessions have two distinct
+		// accounts (and hence two `ValidSession` witnesses).
+		let pairs = unique_pairs(2, g);
+		Self {
+			first: (pairs[0].0.clone(), pairs[0].1.clone(), random_visibility(g)),
+			second: (pairs[1].0.clone(), pairs[1].1.clone(), random_visibility(g)),
+			first_sid: 1,
+			second_sid: 2,
+			first_text: small_name(g),
+			second_text: small_name(g),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.published-tweet-visibility-determined-by-account`: two
+/// parentless publishes, each under its own valid session (the second session is
+/// still valid in the world the first publish produced, since
+/// `Step.successful-post` changes no `session-at` and no `account-at`), yield
+/// posts whose visibilities are their *own* accounts' defaults. Hence the two
+/// accounts' defaults are equal exactly when the two posts' visibilities are —
+/// the visibility is a function of the publishing account, not a fixed constant
+/// and not a shared world-wide setting.
+#[quickcheck]
+fn publish_visibility_tracks_each_accounts_default(case: TwoAccountPublishCase) -> TestResult {
+	let mut conn = mem();
+	seed_account_with_visibility(&mut conn, &case.first.0, &case.first.1, case.first.2);
+	seed_account_with_visibility(&mut conn, &case.second.0, &case.second.1, case.second.2);
+	seed_active_session(&mut conn, case.first_sid, &case.first.0);
+	seed_active_session(&mut conn, case.second_sid, &case.second.0);
+
+	let PublishOutcome::Created { pid: pid_one } =
+		publish(&mut conn, case.first_sid, &case.first_text)
+			.expect("publishing with a valid session must not error")
+	else {
+		return TestResult::failed();
+	};
+	// The second publish runs over the world the first one produced
+	// (`Step.after₁`), with the other account's session.
+	let PublishOutcome::Created { pid: pid_two } =
+		publish(&mut conn, case.second_sid, &case.second_text)
+			.expect("the second session is still valid after the first publish")
+	else {
+		return TestResult::failed();
+	};
+	let (Some(post_one), Some(post_two)) = (
+		published_post(&mut conn, pid_one),
+		published_post(&mut conn, pid_two),
+	) else {
+		return TestResult::failed();
+	};
+	TestResult::from_bool(
+		post_one.author == case.first.0
+			&& post_two.author == case.second.0
+			&& post_one.visibility == case.first.2
+			&& post_two.visibility == case.second.2
+			&& (case.first.2 == case.second.2) == (post_one.visibility == post_two.visibility)
+			&& newest_first(&mut conn) == vec![pid_two, pid_one],
 	)
 }
 

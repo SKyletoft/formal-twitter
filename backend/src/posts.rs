@@ -28,6 +28,8 @@
 //! parent) are a separate task; this module implements the tweet path only.
 //!
 //! Proofs: `ImplProofs.published-tweet-fields`,
+//! `ImplProofs.published-tweet-inherits-default-visibility`,
+//! `ImplProofs.published-tweet-visibility-determined-by-account`,
 //! `ImplProofs.published-tweet-has-fresh-pid`,
 //! `ImplProofs.successive-publishes-allocate-distinct-pids`,
 //! `ImplProofs.expired-publish-preserves-world`, and (already existing)
@@ -249,10 +251,9 @@ mod tests {
 		);
 	}
 
-	/// Mirrors `ImplProofs.published-tweet-fields`'s visibility conjunct
-	/// (`Post.visibility ≡ Account.default-visibility user`): the post
-	/// inherits the session account's default visibility — `register` always
-	/// uses `everyone`, so both accounts are seeded with an explicit
+	/// Mirrors `ImplProofs.published-tweet-inherits-default-visibility`: the
+	/// post inherits the session account's default visibility — `register`
+	/// always uses `everyone`, so both accounts are seeded with an explicit
 	/// visibility.
 	#[test]
 	fn default_visibility_is_inherited() {
@@ -282,6 +283,45 @@ mod tests {
 			Visibility::FollowersOnly,
 			"the post inherits Account.default-visibility of the session's account"
 		);
+	}
+
+	/// Mirrors `ImplProofs.published-tweet-visibility-determined-by-account`:
+	/// the visibility is a function of the publishing account, so with three
+	/// accounts and interleaved sessions every post inherits *its own*
+	/// publisher's default — the default is neither fixed nor taken from another
+	/// account or from the text.
+	#[test]
+	fn default_visibility_follows_the_publishing_session() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice", "pw1", Visibility::Everyone);
+		seed_account(&mut conn, "bob", "pw2", Visibility::FollowersOnly);
+		seed_account(&mut conn, "carol", "pw3", Visibility::FollowersOnly);
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		seed_session(&mut conn, 2, "bob", SessionStatus::Active);
+		seed_session(&mut conn, 3, "carol", SessionStatus::Active);
+
+		// (sid, username, text, that account's default) interleaved across the
+		// three accounts, so a post can never inherit a neighbour's default.
+		let attempts = [
+			(1, "alice", "alice first", Visibility::Everyone),
+			(2, "bob", "bob first", Visibility::FollowersOnly),
+			(1, "alice", "alice second", Visibility::Everyone),
+			(3, "carol", "carol first", Visibility::FollowersOnly),
+			(2, "bob", "bob second", Visibility::FollowersOnly),
+		];
+		for (sid, username, text, expected) in attempts {
+			let PublishOutcome::Created { pid } = publish(&mut conn, sid, text)
+				.expect("publishing with a valid session must not error")
+			else {
+				panic!("sid {sid} has a valid session and must create a post")
+			};
+			let post = post_at(&mut conn, pid).expect("the post must be stored");
+			assert_eq!(post.author, username, "the author is the session's account");
+			assert_eq!(
+				post.visibility, expected,
+				"the post inherits the publishing account's default visibility"
+			);
+		}
 	}
 
 	/// Mirrors `ImplProofs.expired-publish-preserves-world` (inversion of
