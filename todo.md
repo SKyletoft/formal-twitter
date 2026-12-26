@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Search all files under `backend/migrations` for the case-insensitive identifier `replies` and report every matching file path with line numbers.
 - [ ] Search all files under `backend/migrations` for the case-insensitive string `CREATE TABLE` and report every matching file path with line numbers.
 - [ ] Report whether any file under `backend/migrations` contains a SQL table definition named `replies`, including the exact matching line and file path.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter Z, with its starting line number.
@@ -244,6 +243,7 @@
 - [ ] Read line 33 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] State the exact table name token found between `diesel::table! {` and `(` in the block on lines 31–40 of `backend/src/schema.rs`.
 - [ ] Report whether the first letter of the table name declared on line 32 of backend/src/schema.rs is `T`
+- [ ] Read line 35 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
