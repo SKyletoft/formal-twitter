@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a pure Rust `model_take_n_personal_timeline` in `backend/tests/properties.rs` taking a fixture (posts, follow relations, session user) and `n`, filtering by `model_can_read_post`, by author-followed (`follows-post-author`), and by `status == live`, ordering via `model_newest_first`, and truncating to `min(n, count)` with no database access.
 - [ ] Add unit tests for `model_take_n_personal_timeline` covering `n == 0`, `n` larger than the readable count, `n` exactly equal, and mixed visibility/status/filter cases, asserting the exact expected post id list.
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` that generates a random fixture and asserts `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, all readable/live/followed, and is in newest-first order.
 - [ ] Add a corresponding Agda proof in `backend/ImplProofs.agda` for each property test added in `backend/tests/properties.rs` for the personal-timeline take-n model (length bound, filter predicates, ordering), with no postulates.
@@ -62,3 +61,4 @@
 - [x] Add a pure Rust helper `model_can_read_post` in `backend/tests/properties.rs` (no DB access) mirroring spec `can-read-post` (`spec/Twitter.agda:283-340`): `everyone` visibility → readable, `followers-only` → readable iff the session user follows the post's author, deleted/missing post → unreadable.
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` asserting the `n = 0` boundary: for any seeded fixture from the timeline generator, calling `formal_twitter::posts::read_personal_timeline(conn, sid, 0)` returns an empty timeline list regardless of how many readable, followed, live posts exist; it must assert `TestResult::property` style with a failure message showing the seeded world.
 - [x] Add a plain-Rust `model_newest_first` ordering helper in `backend/tests/properties.rs` that sorts a list of fixture posts newest-first by the spec's ordering on `World.newest-first` (descending creation/version), and unit-test it with hand-built fixtures.
+- [x] Add unit tests for `model_can_read_post` in `backend/tests/properties.rs` covering all combinations: both visibilities × (followed, unfollowed) author, plus deleted post and missing post, asserting each expected boolean.
