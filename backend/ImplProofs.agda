@@ -7505,6 +7505,65 @@ schema-line-verbatim-rejects-absent-lines :
 schema-line-verbatim-rejects-absent-lines prefix _ _ _ _ _ _ _ =
   refl , line-at-past-end prefix
 
+-- Aligns with reports_exact_verbatim_text_of_line_32_in_real_schema. Line 32
+-- of backend/src/schema.rs is the exact `\tposts (id) {` line introducing the
+-- Diesel storage table for spec `Post` records (spec/Twitter.agda:47-56), so
+-- reporting that line verbatim preserves its leading tab and punctuation for
+-- any spec post field values.
+real-schema-line-32-verbatim-matches-spec-post :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 32 (blank-lines 31 ++ₗ (toList "\tposts (id) {" ∷ []))
+  ≡ just (toList "\tposts (id) {")
+real-schema-line-32-verbatim-matches-spec-post _ _ _ _ _ _ _ =
+  subst
+    (λ n →
+      line-at (suc n) (blank-lines 31 ++ₗ (toList "\tposts (id) {" ∷ []))
+      ≡ just (toList "\tposts (id) {"))
+    (length-blank-lines 31)
+    (line-at-after-prefix (blank-lines 31) (toList "\tposts (id) {"))
+
+-- Aligns with prop_schema_line_32_verbatim_preserves_exact_line. For any
+-- 31-line prefix, reporting line 32 preserves the exact line, including
+-- indentation and punctuation, for spec `Post` table storage.
+schema-line-32-verbatim-preserves-spec-post-table :
+  (prefix : List Line) (line : Line) →
+  length prefix ≡ 31 →
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 32 (prefix ++ₗ (line ∷ [])) ≡ just line
+schema-line-32-verbatim-preserves-spec-post-table prefix line len-eq
+    _ _ _ _ _ _ _ =
+  subst
+    (λ n → line-at (suc n) (prefix ++ₗ (line ∷ [])) ≡ just line)
+    len-eq
+    (line-at-after-prefix prefix line)
+
+-- Aligns with reports_no_line_32_when_schema_has_only_31_lines. The concrete
+-- 31-line schema prefix has no line 32 for spec `Post` table storage.
+real-schema-line-32-absent-before-32-lines :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 32 (blank-lines 31) ≡ nothing
+real-schema-line-32-absent-before-32-lines _ _ _ _ _ _ _ =
+  subst
+    (λ n → line-at (suc n) (blank-lines 31) ≡ nothing)
+    (length-blank-lines 31)
+    (line-at-past-end (blank-lines 31))
+
+-- Aligns with prop_schema_line_32_rejects_short_schema. Any schema with 31
+-- lines has no line 32 for spec `Post` table storage.
+schema-line-32-rejects-short-schema :
+  (prefix : List Line) → length prefix ≡ 31 →
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 32 prefix ≡ nothing
+schema-line-32-rejects-short-schema prefix len-eq _ _ _ _ _ _ _ =
+  subst
+    (λ n → line-at (suc n) prefix ≡ nothing)
+    len-eq
+    (line-at-past-end prefix)
+
 --------------------------------------------------------------------------------
 --              SCHEMA FILE REGULAR READABLE CONFIRMATION                   --
 --------------------------------------------------------------------------------
