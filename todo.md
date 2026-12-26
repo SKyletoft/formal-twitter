@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
 - [ ] Extract the table name token written between `diesel::table! {` and `(` inside the block on lines 31–40 of backend/src/schema.rs
 - [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
 - [ ] Report whether the first letter of the table name declared on line 32 of backend/src/schema.rs is `T`
@@ -180,3 +179,4 @@
 - [x] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 20–25 and its starting line number, and report whether that name begins with the letter T.
 - [x] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter N, with its starting line number.
 - [x] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` macro invocation spanning lines 31–40 begins.
+- [x] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter R, with its starting line number.
