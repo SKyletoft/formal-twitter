@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter M, with its starting line number.
+- [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 6–12 and its starting line number, and report whether that name begins with the letter T.
+- [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 20–25 and its starting line number, and report whether that name begins with the letter T.
+- [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 31–40 and its starting line number, and report whether that name begins with the letter T.
+- [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 42–47 and its starting line number, and report whether that name begins with the letter T.
+- [ ] In `backend/src/schema.rs`, verify whether any real `diesel::table!` table declaration exists outside lines 6–47 and report each such table name beginning with the letter T together with the starting line number of its macro.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter N, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter O, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter P, with its starting line number.
