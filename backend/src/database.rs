@@ -24,6 +24,8 @@ const MIGRATION_STRICT_ACCOUNTS_UP: &str =
 	include_str!("../migrations/20261226000001_strict_accounts/up.sql");
 const MIGRATION_POST_ORDER_UP: &str =
 	include_str!("../migrations/20261226000002_post_order/up.sql");
+const MIGRATION_CREATE_POSTS_UP: &str =
+	include_str!("../migrations/20261226000003_create_posts/up.sql");
 
 /// Ordered migration registry. Applied IDs are recorded in `schema_migrations`
 /// and skipped on subsequent opens.
@@ -34,6 +36,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
 		MIGRATION_STRICT_ACCOUNTS_UP,
 	),
 	("20261226000002_post_order", MIGRATION_POST_ORDER_UP),
+	("20261226000003_create_posts", MIGRATION_CREATE_POSTS_UP),
 ];
 
 const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -117,4 +120,806 @@ pub fn apply_migrations(connection: &mut SqliteConnection) -> Result<(), Databas
 			.map_err(|_| DatabaseError::Internal)?;
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use std::path::PathBuf;
+	use std::sync::atomic::{AtomicU64, Ordering};
+
+	use diesel::connection::SimpleConnection;
+	use diesel::prelude::*;
+	use diesel::sql_types::{BigInt, Integer, Nullable, Text};
+	use diesel::sqlite::SqliteConnection;
+	use quickcheck::{Arbitrary, Gen, empty_shrinker};
+	use quickcheck_macros::quickcheck;
+
+	use super::{Database, MIGRATION_ACCOUNTS_UP};
+	use crate::domain::{Post, PostId};
+	use crate::visibility::{PostStatus, Visibility};
+
+	const POSTS_MIGRATION_ID: &str = "20261226000003_create_posts";
+	const POSTS_UP: &str = include_str!("../migrations/20261226000003_create_posts/up.sql");
+	const POSTS_DOWN: &str = include_str!("../migrations/20261226000003_create_posts/down.sql");
+
+	struct TempDir {
+		path: PathBuf,
+	}
+
+	impl TempDir {
+		fn new(label: &str) -> Self {
+			static NEXT: AtomicU64 = AtomicU64::new(0);
+			let id = NEXT.fetch_add(1, Ordering::Relaxed);
+			let path = std::env::temp_dir().join(format!(
+				"formal-twitter-database-{label}-{}-{id}",
+				std::process::id()
+			));
+			let _ = std::fs::remove_dir_all(&path);
+			std::fs::create_dir_all(&path).expect("create temporary database directory");
+			Self { path }
+		}
+	}
+
+	impl Drop for TempDir {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.path);
+		}
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct SqlTextRow {
+		#[diesel(sql_type = Text)]
+		sql: String,
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct MigrationIdRow {
+		#[diesel(sql_type = Text)]
+		id: String,
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct CountRow {
+		#[diesel(sql_type = BigInt)]
+		count: i64,
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct TableColumn {
+		#[diesel(sql_type = Text)]
+		name: String,
+		#[diesel(sql_type = Text)]
+		column_type: String,
+		#[diesel(sql_type = Integer)]
+		not_null: i32,
+		#[diesel(sql_type = Integer)]
+		primary_key: i32,
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct ForeignKeyRow {
+		#[diesel(sql_type = Text)]
+		target_table: String,
+		#[diesel(sql_type = Text)]
+		source_column: String,
+		#[diesel(sql_type = Text)]
+		target_column: String,
+	}
+
+	#[derive(Debug, diesel::QueryableByName)]
+	struct StoredPostRow {
+		#[diesel(sql_type = Text)]
+		author: String,
+		#[diesel(sql_type = Text)]
+		text: String,
+		#[diesel(sql_type = Text)]
+		visibility: String,
+		#[diesel(sql_type = Text)]
+		status: String,
+		#[diesel(sql_type = Nullable<BigInt>)]
+		parent_id: Option<i64>,
+	}
+
+	fn open_memory_connection() -> Option<SqliteConnection> {
+		let mut connection = SqliteConnection::establish(":memory:").ok()?;
+		connection.batch_execute("PRAGMA foreign_keys = ON;").ok()?;
+		connection.batch_execute(MIGRATION_ACCOUNTS_UP).ok()?;
+		connection.batch_execute(POSTS_UP).ok()?;
+		Some(connection)
+	}
+
+	fn memory_connection_with_schema() -> SqliteConnection {
+		let mut connection = open_memory_connection().expect("set up test database");
+		insert_account(&mut connection, "alice").expect("insert alice account");
+		connection
+	}
+
+	fn insert_account(
+		connection: &mut SqliteConnection,
+		username: &str,
+	) -> diesel::QueryResult<usize> {
+		diesel::sql_query(
+			"INSERT INTO accounts (username, password, default_visibility) \
+			 VALUES (?, 'pw', 'everyone')",
+		)
+		.bind::<Text, _>(username)
+		.execute(connection)
+	}
+
+	fn insert_post(
+		connection: &mut SqliteConnection,
+		id: i64,
+		author: &str,
+		text: &str,
+		visibility: &str,
+		status: &str,
+		parent_id: Option<i64>,
+	) -> diesel::QueryResult<usize> {
+		diesel::sql_query(
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (?, ?, ?, ?, ?, ?)",
+		)
+		.bind::<BigInt, _>(id)
+		.bind::<Text, _>(author)
+		.bind::<Text, _>(text)
+		.bind::<Text, _>(visibility)
+		.bind::<Text, _>(status)
+		.bind::<Nullable<BigInt>, _>(parent_id)
+		.execute(connection)
+	}
+
+	fn raw_execute(connection: &mut SqliteConnection, sql: &str) -> diesel::QueryResult<usize> {
+		diesel::sql_query(sql).execute(connection)
+	}
+
+	fn posts_table_sql(connection: &mut SqliteConnection) -> Option<String> {
+		diesel::sql_query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'posts'")
+			.load::<SqlTextRow>(connection)
+			.expect("read posts table definition")
+			.into_iter()
+			.next()
+			.map(|row| row.sql)
+	}
+
+	fn posts_table_columns(connection: &mut SqliteConnection) -> Vec<TableColumn> {
+		diesel::sql_query(
+			"SELECT name, type AS column_type, \"notnull\" AS not_null, \
+			 pk AS primary_key FROM pragma_table_info('posts') ORDER BY cid",
+		)
+		.load::<TableColumn>(connection)
+		.expect("read posts table columns")
+	}
+
+	fn posts_foreign_keys(connection: &mut SqliteConnection) -> Vec<ForeignKeyRow> {
+		diesel::sql_query(
+			"SELECT \"table\" AS target_table, \"from\" AS source_column, \
+			 \"to\" AS target_column FROM pragma_foreign_key_list('posts') \
+			 ORDER BY id, seq",
+		)
+		.load::<ForeignKeyRow>(connection)
+		.expect("read posts foreign keys")
+	}
+
+	fn post_count(connection: &mut SqliteConnection) -> i64 {
+		diesel::sql_query("SELECT COUNT(*) AS count FROM posts")
+			.load::<CountRow>(connection)
+			.expect("count posts rows")
+			.into_iter()
+			.next()
+			.expect("count query returns one row")
+			.count
+	}
+
+	fn load_post(
+		connection: &mut SqliteConnection,
+		id: i64,
+	) -> diesel::QueryResult<Option<StoredPostRow>> {
+		let mut rows = diesel::sql_query(
+			"SELECT author, text, visibility, status, parent_id FROM posts WHERE id = ?",
+		)
+		.bind::<BigInt, _>(id)
+		.load::<StoredPostRow>(connection)?;
+		Ok(rows.pop())
+	}
+
+	fn migration_ids(connection: &mut SqliteConnection) -> Vec<String> {
+		diesel::sql_query("SELECT id FROM schema_migrations ORDER BY id")
+			.load::<MigrationIdRow>(connection)
+			.expect("read schema migrations")
+			.into_iter()
+			.map(|row| row.id)
+			.collect()
+	}
+
+	fn visibility_to_str(visibility: Visibility) -> &'static str {
+		match visibility {
+			Visibility::Everyone => "everyone",
+			Visibility::FollowersOnly => "followers_only",
+		}
+	}
+
+	fn visibility_from_str(value: &str) -> Option<Visibility> {
+		match value {
+			"everyone" => Some(Visibility::Everyone),
+			"followers_only" => Some(Visibility::FollowersOnly),
+			_ => None,
+		}
+	}
+
+	fn post_status_to_str(status: PostStatus) -> &'static str {
+		match status {
+			PostStatus::Live => "live",
+			PostStatus::Deleted => "deleted",
+		}
+	}
+
+	fn post_status_from_str(value: &str) -> Option<PostStatus> {
+		match value {
+			"live" => Some(PostStatus::Live),
+			"deleted" => Some(PostStatus::Deleted),
+			_ => None,
+		}
+	}
+
+	fn generated_visibility(g: &mut Gen) -> Visibility {
+		if bool::arbitrary(g) {
+			Visibility::Everyone
+		} else {
+			Visibility::FollowersOnly
+		}
+	}
+
+	fn generated_post_status(g: &mut Gen) -> PostStatus {
+		if bool::arbitrary(g) {
+			PostStatus::Live
+		} else {
+			PostStatus::Deleted
+		}
+	}
+
+	// SQLite schema tests for the posts migration are storage-level; their
+	// column constraints reflect the spec's closed Visibility and PostStatus
+	// types and the Post record fields from spec/Twitter.agda. The visibility
+	// and status acceptance tests align with the encoding classification
+	// proofs in ImplProofs.agda.
+	#[test]
+	fn posts_up_creates_strict_table_with_expected_columns_and_foreign_keys() {
+		let mut connection = memory_connection_with_schema();
+		let sql = posts_table_sql(&mut connection).expect("posts table must exist");
+		let upper = sql.to_uppercase();
+		assert!(upper.contains("STRICT"), "posts must be STRICT: {sql}");
+
+		let columns = posts_table_columns(&mut connection);
+		let expected = [
+			("id", "INTEGER", 1, 1),
+			("author", "TEXT", 1, 0),
+			("text", "TEXT", 1, 0),
+			("visibility", "TEXT", 1, 0),
+			("status", "TEXT", 1, 0),
+			("parent_id", "INTEGER", 0, 0),
+		];
+		assert_eq!(columns.len(), expected.len());
+		for (column, (name, column_type, not_null, primary_key)) in columns.iter().zip(expected) {
+			assert_eq!(column.name, name);
+			assert!(
+				column.column_type.eq_ignore_ascii_case(column_type),
+				"column {} has type {}",
+				column.name,
+				column.column_type
+			);
+			assert_eq!(column.not_null, not_null, "{} notnull", column.name);
+			assert_eq!(column.primary_key, primary_key, "{} pk", column.name);
+		}
+
+		let foreign_keys = posts_foreign_keys(&mut connection);
+		assert_eq!(foreign_keys.len(), 2);
+		assert!(foreign_keys.iter().any(|key| {
+			key.source_column == "author"
+				&& key.target_table == "accounts"
+				&& key.target_column == "username"
+		}));
+		assert!(foreign_keys.iter().any(|key| {
+			key.source_column == "parent_id"
+				&& key.target_table == "posts"
+				&& key.target_column == "id"
+		}));
+	}
+
+	// Storage constraints reflect the spec's closed Visibility and PostStatus
+	// types, the Post record's required author/text fields, and the World
+	// invariant that a post belongs to an existing account and optional parent.
+	#[test]
+	fn posts_constraints_accept_valid_rows_and_reject_invalid_rows() {
+		let mut connection = memory_connection_with_schema();
+		insert_account(&mut connection, "bob").expect("insert bob account");
+
+		insert_post(
+			&mut connection,
+			1,
+			"alice",
+			"root",
+			"everyone",
+			"live",
+			None,
+		)
+		.expect("insert live public root post");
+		insert_post(
+			&mut connection,
+			2,
+			"bob",
+			"reply",
+			"followers_only",
+			"deleted",
+			Some(1),
+		)
+		.expect("insert deleted followers-only reply");
+		insert_post(&mut connection, 3, "alice", "", "everyone", "deleted", None)
+			.expect("insert empty-text deleted post");
+		insert_post(
+			&mut connection,
+			4,
+			"bob",
+			"line1\nline2 😀",
+			"followers_only",
+			"live",
+			Some(1),
+		)
+		.expect("insert unicode followers-only reply");
+
+		for (index, visibility) in [
+			"",
+			"Everyone",
+			"FOLLOWERS_ONLY",
+			"followers-only",
+			" followers_only",
+			"followers_only ",
+			"everyone\n",
+			"followers_only\n",
+		]
+		.into_iter()
+		.enumerate()
+		{
+			assert!(
+				insert_post(
+					&mut connection,
+					100 + index as i64,
+					"alice",
+					"text",
+					visibility,
+					"live",
+					None,
+				)
+				.is_err(),
+				"invalid visibility {visibility:?} must be rejected"
+			);
+		}
+
+		for (index, status) in [
+			"",
+			"Live",
+			"DELETED",
+			"delete",
+			" live",
+			"live ",
+			"deleted\n",
+			"live\n",
+		]
+		.into_iter()
+		.enumerate()
+		{
+			assert!(
+				insert_post(
+					&mut connection,
+					200 + index as i64,
+					"alice",
+					"text",
+					"everyone",
+					status,
+					None,
+				)
+				.is_err(),
+				"invalid status {status:?} must be rejected"
+			);
+		}
+
+		assert!(
+			insert_post(
+				&mut connection,
+				300,
+				"missing-author",
+				"text",
+				"everyone",
+				"live",
+				None,
+			)
+			.is_err(),
+			"missing author account must violate the foreign key"
+		);
+		assert!(
+			insert_post(
+				&mut connection,
+				301,
+				"alice",
+				"text",
+				"everyone",
+				"live",
+				Some(999),
+			)
+			.is_err(),
+			"missing parent post must violate the foreign key"
+		);
+		assert!(
+			insert_post(
+				&mut connection,
+				1,
+				"alice",
+				"duplicate",
+				"everyone",
+				"live",
+				None,
+			)
+			.is_err(),
+			"duplicate post id must violate the primary key"
+		);
+
+		for sql in [
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (400, NULL, 'x', 'everyone', 'live', NULL)",
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (401, 'alice', NULL, 'everyone', 'live', NULL)",
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (402, 'alice', 'x', NULL, 'live', NULL)",
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (403, 'alice', 'x', 'everyone', NULL, NULL)",
+			"INSERT INTO posts (id, author, visibility, status, parent_id) \
+			 VALUES (404, 'alice', 'everyone', 'live', NULL)",
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES ('not-an-integer', 'alice', 'x', 'everyone', 'live', NULL)",
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (405, X'00', 'x', 'everyone', 'live', NULL)",
+			"INSERT INTO posts (id, author, text, visibility, status, parent_id) \
+			 VALUES (406, 'alice', X'00', 'everyone', 'live', NULL)",
+		] {
+			assert!(
+				raw_execute(&mut connection, sql).is_err(),
+				"statement must be rejected: {sql}"
+			);
+		}
+
+		assert_eq!(post_count(&mut connection), 4);
+	}
+
+	#[test]
+	fn posts_down_removes_table_and_up_can_be_reapplied() {
+		let mut connection = memory_connection_with_schema();
+		insert_post(
+			&mut connection,
+			1,
+			"alice",
+			"root",
+			"everyone",
+			"live",
+			None,
+		)
+		.expect("insert root post");
+		insert_post(
+			&mut connection,
+			2,
+			"alice",
+			"child",
+			"followers_only",
+			"deleted",
+			Some(1),
+		)
+		.expect("insert child post");
+
+		connection
+			.batch_execute(POSTS_DOWN)
+			.expect("apply posts down migration");
+		assert!(
+			posts_table_sql(&mut connection).is_none(),
+			"down migration must drop the posts table"
+		);
+
+		connection
+			.batch_execute(POSTS_UP)
+			.expect("reapply posts up migration");
+		assert!(
+			posts_table_sql(&mut connection).is_some(),
+			"up migration must recreate the posts table"
+		);
+		insert_post(
+			&mut connection,
+			3,
+			"alice",
+			"again",
+			"everyone",
+			"live",
+			None,
+		)
+		.expect("insert post after reapplying up migration");
+	}
+
+	#[test]
+	fn database_open_applies_posts_migration_once_across_reopen() {
+		let temp = TempDir::new("posts-runner");
+		let database_path = temp.path.join("database.sqlite3");
+
+		{
+			let _database = Database::open(&database_path).expect("open database");
+		}
+		{
+			let mut connection = SqliteConnection::establish(&database_path.to_string_lossy())
+				.expect("open raw connection");
+			assert!(
+				posts_table_sql(&mut connection).is_some(),
+				"opening the database must apply the posts migration"
+			);
+			let ids = migration_ids(&mut connection);
+			assert_eq!(
+				ids.iter()
+					.filter(|id| id.as_str() == POSTS_MIGRATION_ID)
+					.count(),
+				1
+			);
+		}
+
+		{
+			let _database = Database::open(&database_path).expect("reopen database");
+		}
+		{
+			let mut connection = SqliteConnection::establish(&database_path.to_string_lossy())
+				.expect("open raw connection after reopen");
+			assert!(posts_table_sql(&mut connection).is_some());
+			let ids = migration_ids(&mut connection);
+			assert_eq!(
+				ids.iter()
+					.filter(|id| id.as_str() == POSTS_MIGRATION_ID)
+					.count(),
+				1
+			);
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedVisibilityCase {
+		raw: String,
+		left: Visibility,
+		right: Visibility,
+	}
+
+	impl Arbitrary for GeneratedVisibilityCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				raw: String::arbitrary(g),
+				left: generated_visibility(g),
+				right: generated_visibility(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.visibility-encoding-preserves-reflects-and-classifies:
+	// the stored posts.visibility CHECK accepts exactly the two spec Visibility
+	// spellings and rejects every other string.
+	#[quickcheck]
+	fn prop_posts_visibility_accepts_exactly_spec_visibility_spellings(
+		case: GeneratedVisibilityCase,
+	) -> bool {
+		let left_encoded = visibility_to_str(case.left);
+		let right_encoded = visibility_to_str(case.right);
+		let expected_decoded = visibility_from_str(&case.raw);
+		let encoding_ok = visibility_from_str(left_encoded) == Some(case.left)
+			&& visibility_from_str(&case.raw) == expected_decoded
+			&& ((left_encoded == right_encoded) == (case.left == case.right));
+
+		let mut connection = match open_memory_connection() {
+			Some(connection) => connection,
+			None => return false,
+		};
+		if insert_account(&mut connection, "alice").is_err() {
+			return false;
+		}
+		let accepted =
+			insert_post(&mut connection, 1, "alice", "text", &case.raw, "live", None).is_ok();
+		let left_accepted = insert_post(
+			&mut connection,
+			2,
+			"alice",
+			"text",
+			left_encoded,
+			"live",
+			None,
+		)
+		.is_ok();
+		let right_accepted = insert_post(
+			&mut connection,
+			3,
+			"alice",
+			"text",
+			right_encoded,
+			"live",
+			None,
+		)
+		.is_ok();
+		encoding_ok && accepted == expected_decoded.is_some() && left_accepted && right_accepted
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedStatusCase {
+		raw: String,
+		left: PostStatus,
+		right: PostStatus,
+	}
+
+	impl Arbitrary for GeneratedStatusCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				raw: String::arbitrary(g),
+				left: generated_post_status(g),
+				right: generated_post_status(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.post-status-encoding-preserves-reflects-and-classifies:
+	// the stored posts.status CHECK accepts exactly the two spec PostStatus
+	// spellings and rejects every other string.
+	#[quickcheck]
+	fn prop_posts_status_accepts_exactly_spec_post_status_spellings(
+		case: GeneratedStatusCase,
+	) -> bool {
+		let left_encoded = post_status_to_str(case.left);
+		let right_encoded = post_status_to_str(case.right);
+		let expected_decoded = post_status_from_str(&case.raw);
+		let encoding_ok = post_status_from_str(left_encoded) == Some(case.left)
+			&& post_status_from_str(&case.raw) == expected_decoded
+			&& ((left_encoded == right_encoded) == (case.left == case.right));
+
+		let mut connection = match open_memory_connection() {
+			Some(connection) => connection,
+			None => return false,
+		};
+		if insert_account(&mut connection, "alice").is_err() {
+			return false;
+		}
+		let accepted = insert_post(
+			&mut connection,
+			1,
+			"alice",
+			"text",
+			"everyone",
+			&case.raw,
+			None,
+		)
+		.is_ok();
+		let left_accepted = insert_post(
+			&mut connection,
+			2,
+			"alice",
+			"text",
+			"everyone",
+			left_encoded,
+			None,
+		)
+		.is_ok();
+		let right_accepted = insert_post(
+			&mut connection,
+			3,
+			"alice",
+			"text",
+			"everyone",
+			right_encoded,
+			None,
+		)
+		.is_ok();
+		encoding_ok && accepted == expected_decoded.is_some() && left_accepted && right_accepted
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedPostCase {
+		author: String,
+		text: String,
+		visibility: Visibility,
+		status: PostStatus,
+		has_parent: bool,
+	}
+
+	impl Arbitrary for GeneratedPostCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				author: String::arbitrary(g),
+				text: String::arbitrary(g),
+				visibility: generated_visibility(g),
+				status: generated_post_status(g),
+				has_parent: bool::arbitrary(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.post-row-roundtrip-matches-spec: storing a spec Post
+	// row's exact author, text, visibility, status, and optional parent and
+	// reading it back yields the same Post fields.
+	#[quickcheck]
+	fn prop_posts_roundtrip_preserves_spec_post_fields(case: GeneratedPostCase) -> bool {
+		let mut connection = match open_memory_connection() {
+			Some(connection) => connection,
+			None => return false,
+		};
+		if insert_account(&mut connection, &case.author).is_err() {
+			return false;
+		}
+		let parent_id = if case.has_parent {
+			if insert_post(
+				&mut connection,
+				1,
+				&case.author,
+				"parent",
+				"everyone",
+				"live",
+				None,
+			)
+			.is_err()
+			{
+				return false;
+			}
+			Some(1)
+		} else {
+			None
+		};
+		let id = 2;
+		if insert_post(
+			&mut connection,
+			id,
+			&case.author,
+			&case.text,
+			visibility_to_str(case.visibility),
+			post_status_to_str(case.status),
+			parent_id,
+		)
+		.is_err()
+		{
+			return false;
+		}
+		let stored = match load_post(&mut connection, id) {
+			Ok(Some(row)) => row,
+			_ => return false,
+		};
+		let Some(visibility) = visibility_from_str(&stored.visibility) else {
+			return false;
+		};
+		let Some(status) = post_status_from_str(&stored.status) else {
+			return false;
+		};
+		let actual = Post {
+			author: stored.author,
+			text: stored.text,
+			visibility,
+			status,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: stored.parent_id.map(|parent| PostId::new(parent as u64)),
+		};
+		let expected = Post {
+			author: case.author,
+			text: case.text,
+			visibility: case.visibility,
+			status: case.status,
+			likes: Vec::new(),
+			replies: Vec::new(),
+			parent: parent_id.map(|parent| PostId::new(parent as u64)),
+		};
+		actual == expected
+	}
 }

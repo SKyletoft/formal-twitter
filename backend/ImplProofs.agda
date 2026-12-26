@@ -1632,6 +1632,127 @@ visibility-encoding-preserves-reflects-and-classifies s v w =
   , (λ eq →
       trans (cong visibility-decode eq) (visibility-decode-encode v))
 
+post-status-encode : PostStatus → String
+post-status-encode live    = "live"
+post-status-encode deleted = "deleted"
+
+post-status-decode-dec :
+  (s : String) →
+  Dec (s ≡ "live") → Dec (s ≡ "deleted") → Maybe PostStatus
+post-status-decode-dec s (yes _) _ = just live
+post-status-decode-dec s (no _) (yes _) = just deleted
+post-status-decode-dec s (no _) (no _) = nothing
+
+post-status-decode : String → Maybe PostStatus
+post-status-decode s = post-status-decode-dec s
+  (s ≟ₛ "live") (s ≟ₛ "deleted")
+
+post-status-just-inj : ∀ {x y : PostStatus} → just x ≡ just y → x ≡ y
+post-status-just-inj refl = refl
+
+post-status-decode-encode :
+  (s : PostStatus) →
+  post-status-decode (post-status-encode s) ≡ just s
+post-status-decode-encode live = refl
+post-status-decode-encode deleted = refl
+
+post-status-decode-just-dec :
+  (s : String) (status : PostStatus)
+  (d-live : Dec (s ≡ "live"))
+  (d-deleted : Dec (s ≡ "deleted")) →
+  post-status-decode-dec s d-live d-deleted ≡ just status →
+  s ≡ post-status-encode status
+post-status-decode-just-dec s status (yes h) _ eq =
+  trans h (cong post-status-encode (post-status-just-inj eq))
+post-status-decode-just-dec s status (no _) (yes h) eq =
+  trans h (cong post-status-encode (post-status-just-inj eq))
+post-status-decode-just-dec s status (no _) (no _) eq =
+  ⊥-elim (just-not-nothing (sym eq))
+
+post-status-decode-just :
+  (s : String) (status : PostStatus) →
+  post-status-decode s ≡ just status →
+  s ≡ post-status-encode status
+post-status-decode-just s status eq =
+  post-status-decode-just-dec s status
+    (s ≟ₛ "live") (s ≟ₛ "deleted") eq
+
+-- Aligns with prop_posts_status_accepts_exactly_spec_post_status_spellings:
+-- the stored PostStatus spelling encodes and decodes both spec constructors,
+-- preserves and reflects PostStatus equality, and accepts exactly the two
+-- encoded spellings as valid strings.
+post-status-encoding-preserves-reflects-and-classifies :
+  (s : String) (status other : PostStatus) →
+  (status ≡ other → post-status-encode status ≡ post-status-encode other)
+  ×ₛ (post-status-encode status ≡ post-status-encode other → status ≡ other)
+  ×ₛ (post-status-decode (post-status-encode status) ≡ just status)
+  ×ₛ (post-status-decode s ≡ just status →
+      s ≡ post-status-encode status)
+  ×ₛ (s ≡ post-status-encode status →
+      post-status-decode s ≡ just status)
+post-status-encoding-preserves-reflects-and-classifies s status other =
+  cong post-status-encode
+  , (λ eq →
+      post-status-just-inj
+        (trans (sym (post-status-decode-encode status))
+          (trans (cong post-status-decode eq)
+            (post-status-decode-encode other))))
+  , post-status-decode-encode status
+  , post-status-decode-just s status
+  , (λ eq →
+      trans (cong post-status-decode eq)
+        (post-status-decode-encode status))
+
+-- Storage row for the `posts` table, mirroring the spec `Post` record's
+-- author, text, visibility, status, and optional parent fields. Likes and
+-- replies live in separate tables.
+data PostRow : Set where
+  post-row : String → String → String → String → Maybe PostId → PostRow
+
+post-row-of : Post → PostRow
+post-row-of p = post-row
+  (Post.author p)
+  (Post.text p)
+  (visibility-encode (Post.visibility p))
+  (post-status-encode (Post.status p))
+  (Post.parent p)
+
+from-maybe : {A B C : Set} → Maybe A → Maybe B → (A → B → C) → Maybe C
+from-maybe (just a) (just b) f = just (f a b)
+from-maybe _ _ _ = nothing
+
+post-of-row : PostRow → Maybe Post
+post-of-row (post-row author text encoded-visibility encoded-status parent) =
+  from-maybe
+    (visibility-decode encoded-visibility)
+    (post-status-decode encoded-status)
+    (λ visibility status →
+      post author text visibility status [] [] parent)
+
+from-maybe-just :
+  {A B C : Set} (a : Maybe A) (b : Maybe B) (x : A) (y : B)
+  (f : A → B → C) →
+  a ≡ just x → b ≡ just y → from-maybe a b f ≡ just (f x y)
+from-maybe-just a b x y f eqa eqb
+  rewrite eqa | eqb = refl
+
+-- Aligns with prop_posts_roundtrip_preserves_spec_post_fields: encoding a
+-- spec `Post` row's author, text, visibility, status, and optional parent and
+-- decoding it back yields exactly that `Post` with empty likes and replies.
+post-row-roundtrip-matches-spec :
+  (author text : String) (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  post-of-row (post-row-of (post author text visibility status [] [] parent))
+    ≡ just (post author text visibility status [] [] parent)
+post-row-roundtrip-matches-spec author text visibility status parent =
+  from-maybe-just
+    (visibility-decode (visibility-encode visibility))
+    (post-status-decode (post-status-encode status))
+    visibility status
+    (λ v s → post author text v s [] [] parent)
+    (visibility-decode-encode visibility)
+    (post-status-decode-encode status)
+
 can-read-post-post : (w : World) (user : String) → Post → Bool
 can-read-post-post w user (post _ _ everyone live _ _ _) = true
 can-read-post-post w user (post _ _ everyone deleted _ _ _) = false
