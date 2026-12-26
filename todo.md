@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is not a symbolic link.
 - [ ] Read lines 1 through 40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`.
 - [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is not a directory.
 - [ ] Check that `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is non-empty and report its size in bytes.
@@ -244,6 +243,7 @@
 - [ ] Determine the total number of lines in `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` using a line-counting command such as `wc -l`
 - [ ] Report the exact verbatim text of line 32 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [ ] Check whether the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk
+- [ ] List the contents of /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src to see if schema.rs exists.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
