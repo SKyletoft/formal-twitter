@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a `diesel::table!` block in `backend/src/schema.rs` defining `accounts (username)` with `username -> Text`, `password -> Text`, and `default_visibility -> Text`
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `follows` table with `follower TEXT NOT NULL REFERENCES accounts(username)`, `followee TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (follower, followee)`, enforcing unique follow relationships.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`, enforcing one parent per reply and no duplicate replies.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `likes` table with `post_id INTEGER NOT NULL REFERENCES posts(id)`, `username TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (post_id, username)`, enforcing one like per user per post.
@@ -244,6 +243,7 @@
 - [ ] Implement a SQLite post-store round-trip operation that saves posts with authors, text, visibility, deletion status, parent links, reply references, and used post IDs into one database connection and reloads an equivalent post map and used-ID set.
 - [ ] Add a QuickCheck property test with a matching proof in `backend/ImplProofs.agda` asserting that any valid post map plus used-post-ID set reloads unchanged after SQLite persistence.
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/down.sql` containing a single statement that drops the `accounts` table (`DROP TABLE IF EXISTS accounts;`)
+- [ ] Add unit tests in the Rust backend for loading and saving used post IDs, including empty sets, multiple identifiers, duplicate rejection, and round-trip preservation.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
