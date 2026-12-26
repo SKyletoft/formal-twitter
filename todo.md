@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add optional timeline hydration on the backend: response serialization with an optional `tweets` map, `hydrate` support on timeline endpoints, and a batch tweet lookup endpoint, with tests and aligned `ImplProofs.agda` proofs
 - [ ] Update frontend timeline and reply rendering to consume hydrated tweet data instead of per-ID get-tweet requests, cache rendered tweet data across re-renders and reply expansion, replace `parseResponse`'s quote substitution and regex fallback with proper JSON parsing, and add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
 - [ ] Add an auth-aware frontend timeline selector for public, authenticated-global, and private timelines; wire timeline fetching with auth enforcement; reset or fall back on login, logout, and session expiry; add tests for auth-dependent selection and defaults
 - [ ] Add valid and malformed request-shape unit and QuickCheck tests for `POST /api/post-tweet` covering malformed method, route, and line-count cases; valid token, text, and line-ending shapes; malformed framing, UTF-8, token, and text cases; and encode/decode round-trips, with aligned `ImplProofs.agda` proofs
@@ -244,6 +243,7 @@
 - [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
 - [ ] Implement logout in the Rust backend to terminate the active session.
 - [ ] Implement public, authenticated-global, and personal timelines with filtering-before-truncation and newest-first order, plus auth-dependent availability, default selection, dispatch to the timeline read functions, and explicit rejection of unavailable or unauthenticated selections; cover with unit/property tests and aligned `ImplProofs.agda` proofs
+- [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
