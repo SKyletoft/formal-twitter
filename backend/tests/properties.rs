@@ -17,8 +17,8 @@ use rocket::http::{ContentType, Status};
 use formal_twitter::api::{post_tweet_response, private_timeline_response};
 use formal_twitter::db::{MIGRATIONS, establish};
 use formal_twitter::posts::{
-	Post, PostStatus, PublishOutcome, TimelineOutcome, publish, read_global_timeline,
-	read_personal_timeline,
+	Post, PostReadOutcome, PostStatus, PublishOutcome, TimelineOutcome, publish,
+	read_global_timeline, read_personal_timeline, read_post,
 };
 use formal_twitter::schema::{accounts, follows, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
@@ -2414,6 +2414,27 @@ impl Arbitrary for TimelineWorldFixture {
 	}
 }
 
+/// Given a timeline fixture, creates a fresh in-memory SQLite database via
+/// `formal_twitter::db::establish` (through [`mem`]) and seeds it: the
+/// accounts with their default visibilities (`World.account-at`) via
+/// `seed_account_with_visibility`, one active session for the chosen account
+/// (`World.session-at`) via `seed_active_session`, every post row
+/// (`World.post-at`) and every `true` entry of `World.follows` — the same
+/// world [`seed_timeline_world`] builds. Returns the seeded connection, ready
+/// for reads and writes.
+fn seed_timeline_fixture(fixture: &TimelineWorldFixture) -> SqliteConnection {
+	let mut conn = mem();
+	seed_timeline_world(
+		&mut conn,
+		&fixture.accounts,
+		fixture.sid,
+		&fixture.user,
+		&fixture.posts,
+		&fixture.follows,
+	);
+	conn
+}
+
 /// Mirrors `ImplProofs.timeline-fixture-is-a-valid-world`: the fixture always
 /// describes a valid `World`. Its account usernames are distinct and its post
 /// ids unique, its session's account exists
@@ -2460,15 +2481,7 @@ fn timeline_fixture_is_a_valid_world(case: TimelineWorldFixture) -> TestResult {
 		return TestResult::failed();
 	}
 
-	let mut conn = mem();
-	seed_timeline_world(
-		&mut conn,
-		&case.accounts,
-		case.sid,
-		&case.user,
-		&case.posts,
-		&case.follows,
-	);
+	let mut conn = seed_timeline_fixture(&case);
 
 	// `World.account-at`: exactly the generated accounts are stored, so the
 	// session's username — one of them by construction — has an account
@@ -2561,15 +2574,7 @@ fn timeline_fixture_seeds_the_world_it_describes() {
 		n: 3,
 	};
 
-	let mut conn = mem();
-	seed_timeline_world(
-		&mut conn,
-		&fixture.accounts,
-		fixture.sid,
-		&fixture.user,
-		&fixture.posts,
-		&fixture.follows,
-	);
+	let mut conn = seed_timeline_fixture(&fixture);
 
 	let mut expected_newest_first: Vec<i64> = fixture.posts.iter().map(|(id, ..)| *id).collect();
 	expected_newest_first.sort_unstable_by(|a, b| b.cmp(a));
@@ -2621,15 +2626,7 @@ fn timeline_fixture_seeds_the_world_it_describes() {
 ///   (`ImplProofs.personal-timeline-take-beyond-any-session`).
 #[quickcheck]
 fn timeline_fixture_take_boundaries(case: TimelineWorldFixture) -> TestResult {
-	let mut conn = mem();
-	seed_timeline_world(
-		&mut conn,
-		&case.accounts,
-		case.sid,
-		&case.user,
-		&case.posts,
-		&case.follows,
-	);
+	let mut conn = seed_timeline_fixture(&case);
 
 	// The fixture's own sampled `n`.
 	let TimelineOutcome::Returned { pids } =
@@ -2693,15 +2690,7 @@ fn timeline_fixture_take_boundaries_are_empty_then_full() {
 		user: "bo".to_string(),
 		n: 2,
 	};
-	let mut conn = mem();
-	seed_timeline_world(
-		&mut conn,
-		&fixture.accounts,
-		fixture.sid,
-		&fixture.user,
-		&fixture.posts,
-		&fixture.follows,
-	);
+	let mut conn = seed_timeline_fixture(&fixture);
 	let post_count = fixture.posts.len();
 
 	// `take 0`: the empty timeline.
@@ -2945,4 +2934,125 @@ fn global_timeline_preserves_world(case: PersonalTimelineCase) -> TestResult {
 			&& after.sessions == before.sessions
 			&& after.follows == before.follows,
 	)
+}
+
+// ---------------------------------------------------------------------------
+// Reading a single post: read-post (get-tweet) — Step.read-post
+// (`spec/Twitter.agda:516-553`)
+//
+// The production function `posts::read_post` (and its `PostReadOutcome`)
+// implements the rules below; the reference implementations here mirror the
+// spec's `can-read-post` decision (`spec/Twitter.agda:283-338`), whose
+// correctness is proved in `ImplProofs.agda`
+// (`can-read-post-sound`, `can-read-post-complete`).
+// ---------------------------------------------------------------------------
+
+/// The reference implementation of the spec's readability decision for
+/// `Step.read-post` (`spec/Twitter.agda:166-185, 283-338`): whether post `pid`
+/// is readable by the session user `user` — it exists, is `live`, and is either
+/// `everyone`-visible or `followers-only` with `follows user author`. This is
+/// the Rust counterpart of the spec's `can-read-post` decision procedure, whose
+/// correctness (`does (can-read-post w sid pid) ≡ true` ⟺ `CanReadPost w sid
+/// pid`) is proved by `ImplProofs.can-read-post-sound` and
+/// `ImplProofs.can-read-post-complete`.
+fn spec_can_read_post(
+	posts: &[(i64, String, Visibility, PostStatus)],
+	follows: &[(String, String)],
+	user: &str,
+	pid: i64,
+) -> bool {
+	let Some((_, author, visibility, status)) = posts.iter().find(|(id, ..)| *id == pid) else {
+		return false;
+	};
+	*status == PostStatus::Live
+		&& (*visibility == Visibility::Everyone
+			|| (*visibility == Visibility::FollowersOnly
+				&& follows.iter().any(|(f, e)| f == user && e == author)))
+}
+
+/// Mirrors `ImplProofs.can-read-post-sound` / `can-read-post-complete` together
+/// with the `read-post` outcome rules (`read-post-logged-in`,
+/// `cant-read-post-private`, `cant-read-post-private-deleted`): over a timeline
+/// fixture's world, a logged-in `read_post` of a seeded post returns the post
+/// (`PostReadOutcome::Returned`) exactly when the spec's readability decision
+/// holds — the post is live and (`everyone`-visible, or `followers-only` with
+/// the session user following its author) — and is `Denied` otherwise.
+#[quickcheck]
+fn read_post_matches_spec_can_read_post(case: TimelineWorldFixture) -> TestResult {
+	let mut conn = seed_timeline_fixture(&case);
+	let mut all_ok = true;
+	for (pid, ..) in &case.posts {
+		let outcome =
+			read_post(&mut conn, Some(case.sid), *pid).expect("reading a post must not error");
+		let readable = spec_can_read_post(&case.posts, &case.follows, &case.user, *pid);
+		let ok = match outcome {
+			PostReadOutcome::Returned { .. } => readable,
+			PostReadOutcome::Denied => !readable,
+			PostReadOutcome::Expired => false,
+		};
+		all_ok = all_ok && ok;
+	}
+	TestResult::from_bool(all_ok)
+}
+
+/// Focused instance of `Step.cant-read-post-private`
+/// (`spec/Twitter.agda:522-529`) and
+/// `ImplProofs.read-post-denied-unfollowed-followers-only`: a `followers-only`
+/// live post by an author the session user does not follow is `Denied` to a
+/// logged-in read — the world's `World.follows user author ≡ false` rules out
+/// the `post-is-private` readability witness, and the `followers-only`
+/// visibility rules out `post-is-public`
+/// (`ImplProofs.not-can-read-post-unfollowed-followers-only`).
+#[quickcheck]
+fn read_post_denied_for_unfollowed_followers_only(case: TimelineWorldFixture) -> TestResult {
+	let mut conn = seed_timeline_fixture(&case);
+	let unfollowed_private = case.posts.iter().find(|(_, author, visibility, status)| {
+		*status == PostStatus::Live
+			&& *visibility == Visibility::FollowersOnly
+			&& !case
+				.follows
+				.iter()
+				.any(|(f, e)| *f == case.user && e == author)
+	});
+	let Some((pid, ..)) = unfollowed_private else {
+		// No unfollowed followers-only post in this world: nothing to deny, so
+		// the property holds vacuously for this fixture.
+		return TestResult::passed();
+	};
+	let outcome =
+		read_post(&mut conn, Some(case.sid), *pid).expect("reading a post must not error");
+	TestResult::from_bool(outcome == PostReadOutcome::Denied)
+}
+
+/// Concrete instance of `read_post_denied_for_unfollowed_followers_only`
+/// (`ImplProofs.read-post-denied-unfollowed-followers-only`): a hand-built
+/// fixture whose one post is `followers-only` by an author (`ana`) the session
+/// user (`bo`) does not follow, so the logged-in read is `Denied`
+/// (`Step.cant-read-post-private`).
+#[test]
+fn read_post_denied_for_unfollowed_followers_only_instance() {
+	let fixture = TimelineWorldFixture {
+		accounts: vec![
+			("ana".to_string(), "pw".to_string(), Visibility::Everyone),
+			("bo".to_string(), "pw".to_string(), Visibility::Everyone),
+		],
+		// No follow rows: `bo` does not follow `ana`.
+		follows: vec![],
+		posts: vec![(
+			1,
+			"ana".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		)],
+		sid: 7,
+		user: "bo".to_string(),
+		n: 1,
+	};
+	let mut conn = seed_timeline_fixture(&fixture);
+	// Session `bo` (sid 7) reads `ana`'s followers-only post: `bo` does not
+	// follow `ana` (`World.follows bo ana ≡ false`), so the read is denied
+	// (`Step.cant-read-post-private`).
+	let outcome =
+		read_post(&mut conn, Some(fixture.sid), 1).expect("reading a post must not error");
+	assert_eq!(outcome, PostReadOutcome::Denied);
 }

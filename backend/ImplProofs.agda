@@ -1580,3 +1580,123 @@ login-issued-session-maps-to-session-token = refl
 login-failed-maps-to-login-error :
   route-response login-failed ≡ route-login-failed
 login-failed-maps-to-login-error = refl
+
+--------------------------------------------------------------------------------
+--  Reading a single post: Step.read-post (get-tweet)
+--
+--  The `get-tweet` action of `spec/Interface.agda` (`from-input (get-tweet
+--  msid twt) = read-post msid twt`, lines 343-344) steps via the five
+--  `read-post` rules of `spec/Twitter.agda:516-553`: `cant-read-post-public`
+--  (absent post ⇒ `denied`), `cant-read-post-private` (`followers-only` by an
+--  unfollowed author ⇒ `denied`), `cant-read-post-private-deleted` (`deleted`
+--  ⇒ `denied`), `read-post-logged-in` (`CanReadPost` ⇒ `returned-post`), and
+--  `read-post-anonymously` (anonymous live `everyone` post ⇒ `return-post`,
+--  which `spec/Twitter.agda:360-362` collapses to `returned-post`).
+--
+--  The production function `posts::read_post` (and its `PostReadOutcome`) is a
+--  deliberate **stub** at this tests/proofs stage: the property tests below
+--  fail until the implementation stage fills it in. The lemmas pin the spec
+--  semantics they will check.
+--------------------------------------------------------------------------------
+
+-- The readability decision procedure `can-read-post` (`spec/Twitter.agda:283-338`)
+-- is *sound*: whenever it decides `yes` (`does … ≡ true`) the post really is
+-- readable. This is the half of the decision's correctness that the timeline
+-- `filter (can-read-post …)` stages and the `read-post` `Denied` branch rely
+-- on: a `yes` decision is a `CanReadPost` witness, never a false positive.
+--
+-- Property test: read_post_matches_spec_can_read_post (the `Denied` direction —
+-- the Rust model `spec_can_read_post` is the counterpart of this decision).
+can-read-post-sound :
+  ∀ {w : World} {sid : SessionId} {pid : PostId} →
+  does (can-read-post w sid pid) ≡ true →
+  CanReadPost w sid pid
+can-read-post-sound {w} {sid} {pid} eq
+  with can-read-post w sid pid
+... | yes prf   = prf
+... | no ¬read  = ⊥-elim (false≢true eq)
+
+-- …and *complete*: every readable post is decided `yes`. Together with
+-- `can-read-post-sound` this is exactly `can-read-post w sid pid` ⟷
+-- `CanReadPost w sid pid`, i.e. the decision decides readability — which is
+-- what makes the timeline filters and the `read-post` outcome lemmas sound,
+-- and what justifies the Rust model `spec_can_read_post` the property tests
+-- compare `posts::read_post` against.
+--
+-- Property test: read_post_matches_spec_can_read_post (the `Returned`
+-- direction).
+can-read-post-complete :
+  ∀ {w : World} {sid : SessionId} {pid : PostId} →
+  CanReadPost w sid pid →
+  does (can-read-post w sid pid) ≡ true
+can-read-post-complete {w} {sid} {pid} crp
+  with can-read-post w sid pid
+... | yes _  = refl
+... | no ¬crp = ⊥-elim (¬crp crp)
+
+-- `followers-only ≢ everyone`: the two `Visibility` constructors are distinct,
+-- so the `post-is-public` branch of the readability lemma below is
+-- contradictory.
+followers-only≢everyone : followers-only ≢ everyone
+followers-only≢everyone ()
+
+-- A `followers-only` post by an author the session user does not follow is not
+-- readable: `post-is-private` would need `World.follows w user (Post.author
+-- post) ≡ true` (contradicting the hypothesis, after identifying the session
+-- user via `ValidSession.session-unchanged` + `active-injective` and the post
+-- via `World.post-at` + `just-injective`), and `post-is-public` would need
+-- `everyone` visibility (contradicting `followers-only`). This is the
+-- readability failure behind `Step.cant-read-post-private`.
+--
+-- Property test: read_post_denied_for_unfollowed_followers_only (and its unit
+-- instance).
+not-can-read-post-unfollowed-followers-only :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String}
+    {pid : PostId} {po : Post} →
+  ValidSession w sid acc user →
+  World.post-at w pid ≡ just po →
+  Post.visibility po ≡ followers-only →
+  World.follows w user (Post.author po) ≡ false →
+  ¬ CanReadPost w sid pid
+not-can-read-post-unfollowed-followers-only
+  {w = w} {sid = sid} {user = user} {pid = pid} {po = po}
+  vs eqpo eqvis eqnf crp
+  with crp
+... | post-is-private {user = usr} {post = pst} vs' r _ _ f =
+    false≢true
+      (trans (sym eqnf)
+        (trans
+          (sym
+            (trans
+              (cong (λ u → World.follows w u (Post.author pst))
+                    (active-injective
+                      (trans (sym (ValidSession.session-unchanged vs'))
+                             (ValidSession.session-unchanged vs))))
+              (cong (λ p → World.follows w user (Post.author p))
+                    (just-injective (trans (sym r) eqpo)))))
+          f))
+... | post-is-public {post = pst} _ r v _ =
+    followers-only≢everyone
+      (trans
+        (trans (sym eqvis)
+               (cong Post.visibility
+                     (sym (just-injective (trans (sym r) eqpo)))))
+        v)
+
+-- The focused `Denied` outcome the fixture's follows drive: a valid session
+-- reading a `followers-only` post by an author it does not follow concludes
+-- `denied` (`Step.cant-read-post-private`, `spec/Twitter.agda:522-529`). This
+-- is exactly the outcome `read_post` must produce for such a post.
+--
+-- Property test: read_post_denied_for_unfollowed_followers_only (and its unit
+-- instance read_post_denied_for_unfollowed_followers_only_instance).
+read-post-denied-unfollowed-followers-only :
+  ∀ {before : World} {pid : PostId} {sid : SessionId}
+    {acc : Account} {user : String} {post : Post} →
+  ValidSession before sid acc user →
+  World.post-at before pid ≡ just post →
+  Post.visibility post ≡ followers-only →
+  World.follows before user (Post.author post) ≡ false →
+  Step before (read-post (just sid) pid) before denied
+read-post-denied-unfollowed-followers-only vs eqpo eqvis eqnf =
+  cant-read-post-private vs eqpo eqvis refl eqnf
