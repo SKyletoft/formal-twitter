@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Search `backend/src/schema.rs` for a `diesel::table!` definition for a table named `replies`, and report its starting line number or state that no such definition exists.
 - [ ] For any `diesel::table!` definition named `replies` in `backend/src/schema.rs`, determine the line number of its closing brace and report the inclusive line range; if the definition does not exist, report that explicitly.
 - [ ] Run `cargo fmt` in the project's Nix devShell and confirm `backend/src/schema.rs` remains properly formatted after the comment insertion
 - [ ] Report the exact line numbers and full text of any `replies` table definition found in `backend/src/schema.rs` (or state that none exists).
@@ -244,6 +243,7 @@
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter X, with its starting line number.
 - [ ] Read `backend/src/schema.rs` and locate the exact line where the `replies` Diesel `table!` definition begins
 - [ ] Insert a Rust `//` comment directly above the `replies` Diesel `table!` definition in `backend/src/schema.rs` stating that Diesel's schema does not represent the SQL `CHECK (parent_id <> child_id)` constraint
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter Y, with its starting line number.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
