@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add to `backend/src/schema.rs` a comment documenting that Diesel does not represent the `replies` table's `CHECK (parent_id <> child_id)`, `UNIQUE (child_id)`, foreign keys to `posts(id)`, or `STRICT` enforcement, and that the `replies` migration is authoritative.
 - [ ] In `backend/src/schema.rs`, add a `diesel::table!` block for the `replies` table keyed by the composite primary key `(parent_id, child_id)`.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `parent_id -> Integer`.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `child_id -> Integer`.
@@ -108,3 +107,4 @@
 - [x] Implement persistent SQLite newest-first ordering of posts in the formal Twitter Rust backend so reloading a database returns post IDs in descending publication order after restarts.
 - [x] Add a `diesel::table!` declaration for `posts` in `backend/src/schema.rs` mapping `id`, `author`, `text`, `visibility`, `status`, and nullable `parent_id` to matching Diesel SQL types.
 - [x] Add a Diesel SQLite migration pair creating a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
+- [x] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
