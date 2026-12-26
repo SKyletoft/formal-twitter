@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Read line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] State the exact table name token found between `diesel::table! {` and `(` in the block on lines 31–40 of `backend/src/schema.rs`.
 - [ ] Read line 35 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] Search all files under `backend/migrations` for the case-insensitive identifier `replies` and report every matching file path with line numbers.
@@ -244,6 +243,7 @@
 - [ ] Read line 34 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] Confirm whether the entire 10-line block at lines 31–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a syntactically complete `diesel::table!` invocation containing one table whose definition line ends with `(id)`.
 - [ ] Output the recorded exact contents of line 31 as the final answer
+- [ ] Read line 33 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
