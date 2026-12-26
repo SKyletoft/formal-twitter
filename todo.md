@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
@@ -244,6 +243,7 @@
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Verify that the path `/home` can be opened as a directory without error
+- [ ] Verify that the path `/home` has directory file type rather than regular-file type
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
