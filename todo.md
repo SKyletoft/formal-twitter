@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sa", "Sb", "Sc", "Sd", or "Se", together with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter M, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter N, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter O, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter P, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter Q, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter R, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sf", "Sg", "Sh", "Si", "Sj", "Sk", or "Sl", together with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sm", "Sn", "So", "Sp", "Sq", or "Sr", together with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Ss", "St", "Su", "Sv", "Sw", "Sx", "Sy", or "Sz", together with its starting line number.
