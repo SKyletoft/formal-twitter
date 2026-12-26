@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory. [needs to be split into smaller tasks]
 - [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
@@ -244,6 +243,7 @@
 - [ ] Run `ls -A /` to list all entries in the root directory. [needs to be split into smaller tasks]
 - [ ] Run `ls -d /home` and capture its standard error output
 - [ ] Run `ls -d /home` and capture its standard output [needs to be split into smaller tasks]
+- [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
