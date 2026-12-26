@@ -2942,20 +2942,37 @@ fn global_timeline_preserves_world(case: PersonalTimelineCase) -> TestResult {
 //
 // The production function `posts::read_post` (and its `PostReadOutcome`)
 // implements the rules below; the reference implementations here mirror the
-// spec's `can-read-post` decision (`spec/Twitter.agda:283-338`), whose
+// spec's `can-read-post` decision (`spec/Twitter.agda:283-340`), whose
 // correctness is proved in `ImplProofs.agda`
 // (`can-read-post-sound`, `can-read-post-complete`).
 // ---------------------------------------------------------------------------
 
-/// The reference implementation of the spec's readability decision for
-/// `Step.read-post` (`spec/Twitter.agda:166-185, 283-338`): whether post `pid`
-/// is readable by the session user `user` — it exists, is `live`, and is either
-/// `everyone`-visible or `followers-only` with `follows user author`. This is
-/// the Rust counterpart of the spec's `can-read-post` decision procedure, whose
-/// correctness (`does (can-read-post w sid pid) ≡ true` ⟺ `CanReadPost w sid
-/// pid`) is proved by `ImplProofs.can-read-post-sound` and
-/// `ImplProofs.can-read-post-complete`.
-fn spec_can_read_post(
+/// Pure (DB-free) model of the spec's readability decision `can-read-post`
+/// (`spec/Twitter.agda:283-340`), whose result type is `CanReadPost`
+/// (`spec/Twitter.agda:166-185`) and whose step is `Step.read-post`
+/// (`spec/Twitter.agda:516-553`), clause by clause:
+///
+/// * the leading `can-have-valid-session` branch (`spec/Twitter.agda:288-293`)
+///   is a *precondition* here — the model takes the already-resolved session
+///   user, so it is only ever called for a valid session (the DB-backed
+///   `resolve_session` path covers the invalid-session branch);
+/// * a post with `World.post-at w pid ≡ nothing` (`:295-299`) is unreadable;
+/// * a post whose `Post.status` is `deleted` (`:300-313`) is unreadable — and
+///   this is checked *before* the visibility, so a deleted `followers-only`
+///   post stays unreadable even for a follower;
+/// * a `live` `everyone` post (`:314-315`) is readable by anyone with a valid
+///   session;
+/// * a `live` `followers-only` post (`:316-340`) is readable exactly when
+///   `World.follows w user author ≡ true`, i.e. `(user, author)` is in the
+///   `follows` relation.
+///
+/// `ImplProofs.can-read-post-sound` / `can-read-post-complete` prove that the
+/// spec's decision agrees with `CanReadPost w sid pid`; the branch-wise lemmas
+/// (`not-can-read-post-missing`, `not-can-read-post-deleted`,
+/// `can-read-post-everyone-live`, `can-read-post-followers-only-followed`,
+/// `not-can-read-post-unfollowed-followers-only`) pin the clauses checked by
+/// `model_can_read_post_covers_every_spec_branch`.
+fn model_can_read_post(
 	posts: &[(i64, String, Visibility, PostStatus)],
 	follows: &[(String, String)],
 	user: &str,
@@ -2968,6 +2985,55 @@ fn spec_can_read_post(
 		&& (*visibility == Visibility::Everyone
 			|| (*visibility == Visibility::FollowersOnly
 				&& follows.iter().any(|(f, e)| f == user && e == author)))
+}
+
+/// The branch-wise reading of `can-read-post` (`spec/Twitter.agda:283-338`):
+/// every outcome of the decision procedure, asserted on a hand-built world
+/// fragment.
+#[test]
+fn model_can_read_post_covers_every_spec_branch() {
+	let posts = [
+		(
+			1,
+			"alice".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+		(
+			2,
+			"alice".to_string(),
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		),
+		(
+			3,
+			"alice".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(
+			4,
+			"alice".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Deleted,
+		),
+	];
+	// `bob` follows `alice`; `carol` follows nobody.
+	let follows = [("bob".to_string(), "alice".to_string())];
+
+	// `everyone` + `live` ⇒ readable, followed or not (`:314-315`).
+	assert!(model_can_read_post(&posts, &follows, "bob", 1));
+	assert!(model_can_read_post(&posts, &follows, "carol", 1));
+	// `followers-only` + `live`: readable exactly when the session user follows
+	// the author (`:316-338`).
+	assert!(model_can_read_post(&posts, &follows, "bob", 3));
+	assert!(!model_can_read_post(&posts, &follows, "carol", 3));
+	// `deleted` ⇒ unreadable, checked before visibility (`:300-313`).
+	assert!(!model_can_read_post(&posts, &follows, "bob", 2));
+	assert!(!model_can_read_post(&posts, &follows, "bob", 4));
+	// A post with no entry is missing (`World.post-at ≡ nothing`, `:295-299`).
+	assert!(!model_can_read_post(&posts, &follows, "bob", 99));
+	assert!(!model_can_read_post(&[], &follows, "bob", 1));
 }
 
 /// Mirrors `ImplProofs.can-read-post-sound` / `can-read-post-complete` together
@@ -2984,7 +3050,7 @@ fn read_post_matches_spec_can_read_post(case: TimelineWorldFixture) -> TestResul
 	for (pid, ..) in &case.posts {
 		let outcome =
 			read_post(&mut conn, Some(case.sid), *pid).expect("reading a post must not error");
-		let readable = spec_can_read_post(&case.posts, &case.follows, &case.user, *pid);
+		let readable = model_can_read_post(&case.posts, &case.follows, &case.user, *pid);
 		let ok = match outcome {
 			PostReadOutcome::Returned { .. } => readable,
 			PostReadOutcome::Denied => !readable,

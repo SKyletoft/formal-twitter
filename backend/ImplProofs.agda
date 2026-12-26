@@ -1605,8 +1605,9 @@ login-failed-maps-to-login-error = refl
 -- `filter (can-read-post …)` stages and the `read-post` `Denied` branch rely
 -- on: a `yes` decision is a `CanReadPost` witness, never a false positive.
 --
--- Property test: read_post_matches_spec_can_read_post (the `Denied` direction —
--- the Rust model `spec_can_read_post` is the counterpart of this decision).
+-- Property test: read_post_matches_spec_can_read_post (the `Denied`
+-- direction — `posts::read_post` against the pure DB-free model
+-- `model_can_read_post`, which mirrors the decision clause by clause).
 can-read-post-sound :
   ∀ {w : World} {sid : SessionId} {pid : PostId} →
   does (can-read-post w sid pid) ≡ true →
@@ -1620,7 +1621,7 @@ can-read-post-sound {w} {sid} {pid} eq
 -- `can-read-post-sound` this is exactly `can-read-post w sid pid` ⟷
 -- `CanReadPost w sid pid`, i.e. the decision decides readability — which is
 -- what makes the timeline filters and the `read-post` outcome lemmas sound,
--- and what justifies the Rust model `spec_can_read_post` the property tests
+-- and what justifies the Rust model `model_can_read_post` the property tests
 -- compare `posts::read_post` against.
 --
 -- Property test: read_post_matches_spec_can_read_post (the `Returned`
@@ -1639,6 +1640,106 @@ can-read-post-complete {w} {sid} {pid} crp
 -- contradictory.
 followers-only≢everyone : followers-only ≢ everyone
 followers-only≢everyone ()
+
+-- `live ≢ deleted`: the two `PostStatus` constructors are distinct, so a
+-- `deleted` post can never satisfy the `Post.status post ≡ live` field of
+-- either `CanReadPost` constructor.
+live≢deleted : live ≢ deleted
+live≢deleted ()
+
+-- The decision's leading `can-have-valid-session` branch
+-- (`spec/Twitter.agda:288-293`): with no valid session for `sid`, nothing is
+-- readable — both `CanReadPost` constructors require a `ValidSession` witness,
+-- so the `no` branch of the decision is justified. This is the one clause the
+-- pure model `model_can_read_post` cannot express (it takes the already-resolved
+-- session user); the DB-backed `posts::read_post` takes the session id, and its
+-- `PostReadOutcome::Expired` branch covers it.
+--
+-- Property test: read_post_matches_spec_can_read_post (an expired session must
+-- never return a post).
+not-can-read-post-invalid-session :
+  ∀ {w : World} {sid : SessionId} {pid : PostId} →
+  (∀ {acc user} → ValidSession w sid acc user → ⊥) →
+  ¬ CanReadPost w sid pid
+not-can-read-post-invalid-session ¬vs crp
+  with crp
+... | post-is-private vs _ _ _ _ = ¬vs vs
+... | post-is-public  vs _ _ _  = ¬vs vs
+
+-- The first branch of the decision `can-read-post` (`spec/Twitter.agda:295-299`):
+-- a post id with no post is not readable — both `CanReadPost` constructors need
+-- a `World.post-at w pid ≡ just post` witness, contradicting the absence.
+--
+-- Property/unit test: model_can_read_post_covers_every_spec_branch (the
+-- missing-post assertions).
+not-can-read-post-missing :
+  ∀ {w : World} {sid : SessionId} {pid : PostId} →
+  World.post-at w pid ≡ nothing →
+  ¬ CanReadPost w sid pid
+not-can-read-post-missing {w} {sid} {pid} eqp crp
+  with crp
+... | post-is-private _ r _ _ _ = ⊥-elim (nothing≢just (trans (sym eqp) r))
+... | post-is-public  _ r _ _  = ⊥-elim (nothing≢just (trans (sym eqp) r))
+
+-- The second branch of the decision (`spec/Twitter.agda:300-313`): a `deleted`
+-- post is not readable, whatever its visibility — the `live` status field of
+-- both `CanReadPost` constructors is refuted by `live≢deleted`. This is the
+-- clause the model checks *before* the visibility, so a deleted
+-- `followers-only` post stays unreadable even for a follower.
+--
+-- Property/unit test: model_can_read_post_covers_every_spec_branch (the
+-- deleted-post assertions).
+not-can-read-post-deleted :
+  ∀ {w : World} {sid : SessionId} {pid : PostId} {po : Post} →
+  World.post-at w pid ≡ just po →
+  Post.status po ≡ deleted →
+  ¬ CanReadPost w sid pid
+not-can-read-post-deleted {w} {sid} {pid} {po} eqpo eqdel crp
+  with crp
+... | post-is-private _ r _ st _ =
+    live≢deleted
+      (trans (sym (subst (λ p → Post.status p ≡ live)
+                         (just-injective (trans (sym r) eqpo)) st))
+             eqdel)
+... | post-is-public _ r _ st =
+    live≢deleted
+      (trans (sym (subst (λ p → Post.status p ≡ live)
+                         (just-injective (trans (sym r) eqpo)) st))
+             eqdel)
+
+-- The `yes $ post-is-public` branch of the decision (`spec/Twitter.agda:314-315`):
+-- a live `everyone` post is readable by the session user, followed or not — the
+-- `post-is-public` witness carries no follow condition.
+--
+-- Property/unit test: model_can_read_post_covers_every_spec_branch (the
+-- `everyone` assertions).
+can-read-post-everyone-live :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String}
+    {pid : PostId} {po : Post} →
+  ValidSession w sid acc user →
+  World.post-at w pid ≡ just po →
+  Post.visibility po ≡ everyone →
+  Post.status po ≡ live →
+  CanReadPost w sid pid
+can-read-post-everyone-live vs eqpo eqvis eqst = post-is-public vs eqpo eqvis eqst
+
+-- The `yes $ post-is-private` branch of the decision
+-- (`spec/Twitter.agda:316-340`): a live `followers-only` post by an author the
+-- session user follows *is* readable.
+--
+-- Property/unit test: model_can_read_post_covers_every_spec_branch (the
+-- followed `followers-only` assertion).
+can-read-post-followers-only-followed :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String}
+    {pid : PostId} {po : Post} →
+  ValidSession w sid acc user →
+  World.post-at w pid ≡ just po →
+  Post.visibility po ≡ followers-only →
+  Post.status po ≡ live →
+  World.follows w user (Post.author po) ≡ true →
+  CanReadPost w sid pid
+can-read-post-followers-only-followed vs eqpo eqvis eqst eqf =
+  post-is-private vs eqpo eqvis eqst eqf
 
 -- A `followers-only` post by an author the session user does not follow is not
 -- readable: `post-is-private` would need `World.follows w user (Post.author
