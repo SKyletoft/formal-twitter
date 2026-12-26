@@ -7,58 +7,22 @@
 //! `spec/Twitter.agda` (`create-account`, `failed-create-account`).
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, MutexGuard};
 
-use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 
 use crate::auth_validation::SignupLookup;
+use crate::database::{Database, DatabaseError};
 use crate::http_error::InternalError;
 use crate::interface::SpecResult;
 use crate::schema::accounts;
 use crate::visibility::Visibility;
 
+#[cfg(test)]
 const MIGRATION_UP: &str = include_str!("../migrations/20261226000000_create_accounts/up.sql");
-const MIGRATION_STRICT_UP: &str =
-	include_str!("../migrations/20261226000001_strict_accounts/up.sql");
-const MIGRATIONS: &[(&str, &str)] = &[
-	("20261226000000_create_accounts", MIGRATION_UP),
-	("20261226000001_strict_accounts", MIGRATION_STRICT_UP),
-];
-const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
-    id TEXT NOT NULL COLLATE BINARY PRIMARY KEY
-) STRICT;";
 const DEFAULT_VISIBILITY_EVERYONE: &str = "everyone";
 const DEFAULT_VISIBILITY_FOLLOWERS_ONLY: &str = "followers_only";
-
-#[derive(Debug, diesel::QueryableByName)]
-struct MigrationRow {
-	#[diesel(sql_type = diesel::sql_types::Text)]
-	id: String,
-}
-
-fn apply_migrations(connection: &mut SqliteConnection) -> diesel::QueryResult<()> {
-	connection.batch_execute(MIGRATIONS_TABLE)?;
-	for (id, sql) in MIGRATIONS {
-		connection.transaction::<(), diesel::result::Error, _>(|connection| {
-			let applied = diesel::sql_query("SELECT id FROM schema_migrations WHERE id = ?")
-				.bind::<diesel::sql_types::Text, _>(*id)
-				.load::<MigrationRow>(connection)?
-				.iter()
-				.any(|row| row.id == *id);
-			if applied {
-				return Ok(());
-			}
-			connection.batch_execute(sql)?;
-			diesel::sql_query("INSERT INTO schema_migrations (id) VALUES (?)")
-				.bind::<diesel::sql_types::Text, _>(*id)
-				.execute(connection)?;
-			Ok(())
-		})?;
-	}
-	Ok(())
-}
 
 fn visibility_to_str(visibility: Visibility) -> &'static str {
 	match visibility {
@@ -135,47 +99,34 @@ pub fn dispatch_register<S: AccountStore>(
 	}
 }
 
+impl From<DatabaseError> for AccountStoreError {
+	fn from(_error: DatabaseError) -> Self {
+		Self::Internal
+	}
+}
+
 /// Persistent SQLite-backed account store.
 pub struct SqliteAccountStore {
-	connection: Mutex<SqliteConnection>,
+	database: Arc<Database>,
 }
 
 impl SqliteAccountStore {
 	/// Opens the persistent SQLite database at `path` and runs idempotent
 	/// migrations before returning.
 	pub fn open(path: impl AsRef<Path>) -> Result<Self, AccountStoreError> {
-		let path = path.as_ref();
-		if path != Path::new(":memory:")
-			&& let Some(parent) = path.parent()
-			&& !parent.as_os_str().is_empty()
-		{
-			std::fs::create_dir_all(parent).map_err(|_| AccountStoreError::Internal)?;
-		}
-		let database_url = path.to_string_lossy();
-		let mut connection =
-			SqliteConnection::establish(&database_url).map_err(|_| AccountStoreError::Internal)?;
-		for pragma in [
-			"PRAGMA busy_timeout = 5000;",
-			"PRAGMA journal_mode = WAL;",
-			"PRAGMA synchronous = NORMAL;",
-			"PRAGMA foreign_keys = ON;",
-		] {
-			connection
-				.batch_execute(pragma)
-				.map_err(|_| AccountStoreError::Internal)?;
-		}
-		apply_migrations(&mut connection).map_err(|_| AccountStoreError::Internal)?;
-		Ok(Self {
-			connection: Mutex::new(connection),
-		})
+		let database = Database::open(path).map_err(AccountStoreError::from)?;
+		Ok(Self::from_database(Arc::new(database)))
 	}
 
-	fn lock_connection(
-		&self,
-	) -> Result<std::sync::MutexGuard<'_, SqliteConnection>, AccountStoreError> {
-		self.connection
-			.lock()
-			.map_err(|_| AccountStoreError::Internal)
+	/// Wraps an already opened shared database handle.
+	pub fn from_database(database: Arc<Database>) -> Self {
+		Self { database }
+	}
+
+	fn lock_connection(&self) -> Result<MutexGuard<'_, SqliteConnection>, AccountStoreError> {
+		self.database
+			.lock_connection()
+			.map_err(AccountStoreError::from)
 	}
 }
 

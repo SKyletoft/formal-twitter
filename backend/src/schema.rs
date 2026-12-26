@@ -10,3 +10,16 @@ diesel::table! {
 		default_visibility -> Text,
 	}
 }
+
+// Diesel does not represent AUTOINCREMENT, column collations, UNIQUE
+// constraints, foreign keys, or STRICT tables. The post_order migration is
+// authoritative: `publication_seq` is an INTEGER PRIMARY KEY AUTOINCREMENT
+// ordering key (monotonic across restarts, never reused), and `post_id` is a
+// non-null BINARY TEXT column carrying canonical decimal u64 values with a
+// UNIQUE constraint preventing duplicate timeline entries.
+diesel::table! {
+	post_order (publication_seq) {
+		publication_seq -> BigInt,
+		post_id -> Text,
+	}
+}

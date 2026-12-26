@@ -167,6 +167,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::post_order::PostOrderError;
 use crate::session::{SessionId, SessionLookup, SessionStatus, can_have_valid_session};
 use crate::tweet_summary::TweetId;
 use crate::visibility::{
@@ -217,6 +218,14 @@ pub trait TimelineSource {
 
 	/// Loads which of `authors` are followed by `follower` in one batch.
 	fn load_followed_authors(&self, follower: &str, authors: &[String]) -> Vec<String>;
+}
+
+/// Fallible timeline source whose newest-first order load can surface storage
+/// failures instead of turning them into an empty timeline.
+pub trait FallibleTimelineSource: TimelineSource {
+	/// Loads candidate IDs in newest-first order once, propagating storage
+	/// failures to the caller.
+	fn try_load_newest_first(&self) -> Result<Vec<TweetId>, PostOrderError>;
 }
 
 /// Timeline selection failure.
@@ -369,6 +378,25 @@ fn follow_author_targets(posts: &[PostRecord], scope: FollowScope) -> Vec<String
 		}
 	}
 	authors
+}
+
+/// Loads a public timeline snapshot from a fallible source, loading the
+/// newest-first order first and propagating any storage failure.
+pub fn load_public_snapshot_fallible<S: FallibleTimelineSource>(
+	source: &S,
+) -> Result<TimelineSnapshot, PostOrderError> {
+	let newest_first = source.try_load_newest_first()?;
+	let candidate_ids = unique_ids(&newest_first);
+	let posts = source.load_post_records(&candidate_ids);
+
+	Ok(TimelineSnapshot {
+		session_id: None,
+		session_status: SessionStatus::Unused,
+		account_exists: false,
+		newest_first,
+		posts,
+		follows: Vec::new(),
+	})
 }
 
 /// Loads a public timeline snapshot without touching session or follow data.
@@ -593,11 +621,12 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		PostRecord, TimelineError, TimelineResult, TimelineSnapshot, TimelineSource,
-		read_authenticated_global_timeline, read_global_timeline, read_personal_timeline,
-		read_public_timeline, select_authenticated_global, select_global, select_personal,
-		select_public,
+		FallibleTimelineSource, PostRecord, TimelineError, TimelineResult, TimelineSnapshot,
+		TimelineSource, load_public_snapshot_fallible, read_authenticated_global_timeline,
+		read_global_timeline, read_personal_timeline, read_public_timeline,
+		select_authenticated_global, select_global, select_personal, select_public,
 	};
+	use crate::post_order::PostOrderError;
 	use crate::session::{SessionId, SessionStatus};
 	use crate::tweet_summary::TweetId;
 	use crate::visibility::{PostStatus, Visibility};
@@ -633,6 +662,7 @@ mod tests {
 		status: SessionStatus,
 		account_exists: bool,
 		newest_first: Vec<TweetId>,
+		order_error: Option<PostOrderError>,
 		posts: Vec<PostRecord>,
 		followed: Vec<String>,
 		session_calls: Cell<usize>,
@@ -649,6 +679,7 @@ mod tests {
 				status,
 				account_exists,
 				newest_first: Vec::new(),
+				order_error: None,
 				posts: Vec::new(),
 				followed: Vec::new(),
 				session_calls: Cell::new(0),
@@ -666,6 +697,11 @@ mod tests {
 
 		fn with_newest_first(mut self, ids: Vec<TweetId>) -> Self {
 			self.newest_first = ids;
+			self
+		}
+
+		fn with_order_error(mut self, error: PostOrderError) -> Self {
+			self.order_error = Some(error);
 			self
 		}
 
@@ -715,6 +751,63 @@ mod tests {
 				.cloned()
 				.collect()
 		}
+	}
+
+	impl FallibleTimelineSource for RecordingSource {
+		fn try_load_newest_first(&self) -> Result<Vec<TweetId>, PostOrderError> {
+			if let Some(error) = self.order_error {
+				return Err(error);
+			}
+			self.newest_first_calls
+				.set(self.newest_first_calls.get() + 1);
+			Ok(self.newest_first.clone())
+		}
+	}
+
+	#[test]
+	fn fallible_public_snapshot_propagates_order_error_without_post_reads() {
+		for error in [
+			PostOrderError::DuplicatePostId,
+			PostOrderError::CorruptPostId,
+			PostOrderError::Internal,
+		] {
+			let source = RecordingSource::new(SessionStatus::Unused, false)
+				.with_newest_first(vec![TweetId::new(1)])
+				.with_posts(vec![record(
+					1,
+					"alice",
+					Visibility::Everyone,
+					PostStatus::Live,
+				)])
+				.with_order_error(error);
+
+			assert_eq!(load_public_snapshot_fallible(&source), Err(error));
+			assert!(source.post_calls.borrow().is_empty());
+		}
+	}
+
+	#[test]
+	fn fallible_public_snapshot_loads_newest_first_and_post_records() {
+		let source = RecordingSource::new(SessionStatus::Unused, false)
+			.with_newest_first(vec![TweetId::new(2), TweetId::new(1)])
+			.with_posts(vec![record(
+				1,
+				"alice",
+				Visibility::Everyone,
+				PostStatus::Live,
+			)]);
+
+		let snapshot = load_public_snapshot_fallible(&source)
+			.expect("fallible snapshot should load when order succeeds");
+		assert_eq!(
+			snapshot.newest_first,
+			vec![TweetId::new(2), TweetId::new(1)]
+		);
+		assert_eq!(
+			snapshot.posts,
+			vec![record(1, "alice", Visibility::Everyone, PostStatus::Live,)]
+		);
+		assert_eq!(source.post_calls.borrow().len(), 1);
 	}
 
 	#[test]

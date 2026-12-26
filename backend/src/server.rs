@@ -16,6 +16,7 @@ use rocket::{State, response, routes};
 
 use crate::accounts::{SqliteAccountStore, dispatch_register};
 use crate::auth_validation::validate_signup;
+use crate::database::Database;
 use crate::http_error::{HttpError, HttpValidationError, InternalError, register_api_catchers};
 use crate::interface::{Command, SpecResponse, from_input, to_output};
 use crate::request_validation::{
@@ -129,8 +130,9 @@ async fn signup(
 /// Starts the real Rocket server against the configured persistent SQLite
 /// database, wiring `POST /api/signup` and the stored account state.
 pub fn start_server(config: ServerConfig) -> Result<ServerHandle, InternalError> {
-	let store =
-		SqliteAccountStore::open(&config.database_path).map_err(|_| InternalError::new())?;
+	let database =
+		Arc::new(Database::open(&config.database_path).map_err(|_| InternalError::new())?);
+	let store = SqliteAccountStore::from_database(Arc::clone(&database));
 
 	let rocket_config = rocket::Config {
 		address: IpAddr::V4(Ipv4Addr::LOCALHOST),

@@ -11,7 +11,11 @@ open import Data.String                             using (String)
 open import Data.String.Base                        using (toList)
 open import Level                                  using (Level)
 open import Data.List                               using (List; []; _∷_; length;
-                                                          filter; filterᵇ; take)
+                                                          filter; filterᵇ; take;
+                                                          reverse; _∷ʳ_)
+                                                    renaming (_++_ to _++ₗ_)
+open import Data.List.Properties                    using (++-assoc; ++-identityʳ;
+                                                          reverse-++; reverse-involutive)
 open import Data.Product                            using (Σ; _,_; proj₁; proj₂)
                                                     renaming (_×_ to _×ₛ_)
 open import Relation.Binary.Definitions             using (DecidableEquality)
@@ -6113,3 +6117,99 @@ multiple-independent-violations-not-accepted r pid missing-pid stored
       bad-duplicate : ⊥
       bad-duplicate = not-uniq (RawInvariants.no-duplicate-posts inv)
   in bad-used
+
+--------------------------------------------------------------------------------
+--              PERSISTENT POST ORDERING MODEL (TWITTER)                      --
+--------------------------------------------------------------------------------
+
+-- Storage model for the post_order table. `publication-order` is the
+-- publication log (oldest first), while `reload-newest-first` returns the
+-- spec's `World.newest-first` list (newest first).
+publication-order : List PostId → List PostId
+publication-order = reverse
+
+reload-newest-first : List PostId → List PostId
+reload-newest-first = reverse
+
+record-publication : List PostId → PostId → List PostId
+record-publication log pid = log ∷ʳ pid
+
+record-publications : List PostId → List PostId → List PostId
+record-publications log [] = log
+record-publications log (pid ∷ pids) =
+  record-publications (record-publication log pid) pids
+
+record-publications-append :
+  (log pids : List PostId) →
+  record-publications log pids ≡ log ++ₗ pids
+record-publications-append log [] = sym (++-identityʳ log)
+record-publications-append log (pid ∷ pids) =
+  trans
+    (record-publications-append (record-publication log pid) pids)
+    (++-assoc log (pid ∷ []) pids)
+
+record-publications-from-empty :
+  (pids : List PostId) → record-publications [] pids ≡ pids
+record-publications-from-empty pids =
+  trans (record-publications-append [] pids) refl
+
+reverse-publication :
+  (log : List PostId) (pid : PostId) →
+  reverse (record-publication log pid) ≡ pid ∷ reverse log
+reverse-publication log pid = reverse-++ log (pid ∷ [])
+
+successful-post-newest-first :
+  {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  World.newest-first after ≡ pid ∷ World.newest-first before
+successful-post-newest-first (successful-post _ _ eq _) = sym eq
+
+-- Aligns with prop_record_reload_returns_reverse_publication_order.
+-- Recording any distinct sequence of post IDs and reloading returns the
+-- spec's newest-first list in exact reverse publication order.
+record-reload-returns-reverse-publication-order :
+  (pids : List PostId) →
+  uniq pids →
+  reload-newest-first (record-publications [] pids) ≡ reverse pids
+record-reload-returns-reverse-publication-order pids _ =
+  cong reverse (record-publications-from-empty pids)
+
+-- Bridges the storage round-trip to the spec's `World.newest-first`.
+record-reload-matches-world-newest-first :
+  (w : World) (pids : List PostId) →
+  uniq pids →
+  World.newest-first w ≡ reload-newest-first (record-publications [] pids) →
+  World.newest-first w ≡ reverse pids
+record-reload-matches-world-newest-first w pids unique eq =
+  trans eq (record-reload-returns-reverse-publication-order pids unique)
+
+-- Aligns with prop_record_fresh_prepends_and_preserves_newest_first.
+-- Recording a fresh post ID into an existing newest-first list yields
+-- `fresh ∷ old`, preserving every existing ID and its relative order. This is
+-- the storage counterpart of `successful-post`'s newest-first premise.
+record-fresh-prepends-newest-first :
+  (old : List PostId) (fresh : PostId) →
+  uniq old →
+  fresh ∉ old →
+  reload-newest-first (record-publication (publication-order old) fresh)
+    ≡ fresh ∷ old
+record-fresh-prepends-newest-first old fresh _ _ =
+  trans
+    (reverse-publication (publication-order old) fresh)
+    (cong (fresh ∷_) (reverse-involutive old))
+
+-- Bridges the storage prepend to the spec's `World.newest-first`.
+record-fresh-prepends-matches-world-newest-first :
+  (before after : World) (old : List PostId) (fresh : PostId) →
+  uniq old →
+  fresh ∉ old →
+  World.newest-first before ≡ old →
+  World.newest-first after
+    ≡ reload-newest-first (record-publication (publication-order old) fresh) →
+  World.newest-first after ≡ fresh ∷ World.newest-first before
+record-fresh-prepends-matches-world-newest-first before after old fresh
+    unique not-member before-eq after-eq =
+  trans after-eq
+    (trans
+      (record-fresh-prepends-newest-first old fresh unique not-member)
+      (cong (fresh ∷_) (sym before-eq)))
