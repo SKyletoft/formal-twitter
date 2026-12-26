@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Run `ls -d /home` and capture its exit code
 - [ ] Run `ls -d /home` and capture its standard error output
 - [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
 - [ ] Verify that the path `/home` exists as a directory using `test -d /home`
@@ -235,6 +234,7 @@
 - [ ] Run `stat --version` in a terminal and capture its complete stdout output [needs to be split into smaller tasks]
 - [ ] Run `test -e /home` and report its exit status to determine whether `/home` exists.
 - [ ] Run `ls -A /` to list all entries in the root directory. [needs to be split into smaller tasks]
+- [ ] Run `ls -d /home` and capture its standard output [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
