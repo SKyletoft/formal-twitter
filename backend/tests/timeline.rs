@@ -31,41 +31,13 @@
 
 mod harness;
 
-use std::path::Path;
-
-use diesel::prelude::*;
-use formal_twitter::db::establish;
-use formal_twitter::schema::follows;
-use harness::{Server, seed_session};
+use harness::{Server, seed_self_follow, seed_session};
 
 /// The spec's request content type (`Interface.agda:57`:
 /// `Content-Type: text/plain; charset=utf-8`), shared by every `to-request`
 /// body — `post-tweet` (`Interface.agda:53-58`) and `private-timeline`
 /// (`Interface.agda:162-167`) alike.
 const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
-
-/// Seeds the `World.follows` self-row (`follows username username ≡ true`)
-/// directly in the database, before the test's first HTTP write (SQLite is
-/// single-writer — see [`harness::seed_session`]).
-///
-/// The personal timeline lists a post only when the session user follows its
-/// author (`follows-post-author`, `spec/Twitter.agda:364`), and a user's own
-/// tweet is readable only if that user follows themselves. `register` does not
-/// create such a row: `Step.create-account` (`spec/Twitter.agda:468`) constrains
-/// `World.follows` only for pairs of users other than the new username. The
-/// self-follow is legal — `Step.follow-user` (`spec/Twitter.agda:653`) only
-/// requires that the follower have a valid session — so seeding it directly is
-/// spec-compliant and needs no production change.
-fn seed_self_follow(db_path: &Path, username: &str) {
-	let mut conn = establish(db_path).expect("establish the database for seeding");
-	diesel::insert_into(follows::table)
-		.values((
-			follows::follower.eq(username),
-			follows::followee.eq(username),
-		))
-		.execute(&mut conn)
-		.expect("seed the self-follow");
-}
 
 /// An account and an active session are seeded in the temporary database, a
 /// tweet is published over HTTP, and the session's personal timeline lists the

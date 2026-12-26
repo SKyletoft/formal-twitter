@@ -18,6 +18,10 @@
 //!   the unit tests in `src/web.rs`). SQLite is single-writer, so seed before
 //!   issuing any request that writes — in practice, right after `start` (or
 //!   `stop`) and before the test's first HTTP request.
+//! - [`seed_self_follow`] seeds the `World.follows` self-row
+//!   (`follows username username ≡ true`) directly via `establish` +
+//!   `follows::table`, so the user's own posts are readable through their
+//!   personal timeline; seed it right after [`seed_session`].
 //!
 //! Each test gets its own port and database, so tests parallelize safely.
 //!
@@ -44,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use diesel::prelude::*;
 use formal_twitter::db::establish;
-use formal_twitter::schema::sessions;
+use formal_twitter::schema::{follows, sessions};
 use formal_twitter::sessions::SessionStatus;
 use formal_twitter::users::register;
 
@@ -388,4 +392,27 @@ pub fn seed_session(db_path: &Path, username: &str, session_id: i64, active: boo
 		))
 		.execute(&mut conn)
 		.expect("seed the session");
+}
+
+/// Seeds the `World.follows` self-row (`follows username username ≡ true`)
+/// directly in the database, before the test's first HTTP write (SQLite is
+/// single-writer — see [`seed_session`]).
+///
+/// The personal timeline lists a post only when the session user follows its
+/// author (`follows-post-author`, `spec/Twitter.agda:364`), and a user's own
+/// tweet is readable only if that user follows themselves. `register` does not
+/// create such a row: `Step.create-account` (`spec/Twitter.agda:468`) constrains
+/// `World.follows` only for pairs of users other than the new username. The
+/// self-follow is legal — `Step.follow-user` (`spec/Twitter.agda:653`) only
+/// requires that the follower have a valid session — so seeding it directly is
+/// spec-compliant and needs no production change.
+pub fn seed_self_follow(db_path: &Path, username: &str) {
+	let mut conn = establish(db_path).expect("establish the database for seeding");
+	diesel::insert_into(follows::table)
+		.values((
+			follows::follower.eq(username),
+			follows::followee.eq(username),
+		))
+		.execute(&mut conn)
+		.expect("seed the self-follow");
 }

@@ -1053,3 +1053,85 @@ private-timeline-returned-maps-to-timeline = refl
 private-timeline-expired-maps-to-session-expired :
   route-response expired ≡ route-session-expired
 private-timeline-expired-maps-to-session-expired = refl
+
+--------------------------------------------------------------------------------
+--  The global timeline
+--
+--  The `Step` rules that conclude with `read-global-timeline` are
+--  `get-private-global-timeline` (a valid session ⇒ the `can-read-post`
+--  pipeline, spec/Twitter.agda:566-574), `get-public-global-timeline`
+--  (anonymous ⇒ the `is-post-public` pipeline, lines 576-581), and
+--  `failed-access` (no valid session ⇒ `expired`); both session rules step
+--  `before → before`. The Rust counterpart is `src/posts.rs`
+--  (`read_global_timeline`); the QuickCheck properties are
+--  in `tests/properties.rs` (`global_timeline_private_matches_spec_pipeline`,
+--  `global_timeline_public_matches_spec_pipeline`,
+--  `global_timeline_preserves_world`).
+--------------------------------------------------------------------------------
+
+-- The spec pipeline of `Step.get-private-global-timeline`
+-- (spec/Twitter.agda:566-574), as a named helper:
+-- `take n ∘ filter (can-read-post w sid) ∘ World.newest-first`. Unlike the
+-- personal timeline there is no `follows-post-author` filter: every live post
+-- the session user can read is listed.
+global-pipeline : World → SessionId → Nat → List PostId
+global-pipeline w sid n =
+  take n (filter (can-read-post w sid) (World.newest-first w))
+
+-- With a `ValidSession` witness, the result of a sessioned
+-- `read-global-timeline` is exactly `returned-timeline` of the spec pipeline:
+-- inversion of `Step.get-private-global-timeline` (the rule's own
+-- `ValidSession` witness is the conclusion's witness, and its pipeline term
+-- is `global-pipeline` up to the definition of `_∘_`). The `failed-access`
+-- branch is contradictory — its hypothesis rules out the witness.
+--
+-- Property test: global_timeline_private_matches_spec_pipeline.
+global-timeline-valid-session-result-is-pipeline :
+  ∀ {before after : World} {sid : SessionId} {n : Nat} {result : Result} →
+  (∃[ acc ] ∃[ user ] ValidSession before sid acc user) →
+  Step before (read-global-timeline (just sid) n) after result →
+  ∃[ acc ] ∃[ user ]
+    ( ValidSession before sid acc user
+    ∧ result ≡ returned-timeline (global-pipeline before sid n) )
+global-timeline-valid-session-result-is-pipeline
+  (acc , user , vs)
+  (get-private-global-timeline {acc = acc'} {user = user'} w) =
+  acc' , user' , ( w , refl )
+global-timeline-valid-session-result-is-pipeline
+  {sid = sid}
+  (acc , user , vs)
+  (failed-access novalid) =
+  ⊥-elim (novalid {sid} refl (acc , user , vs))
+
+-- An anonymous `read-global-timeline` that concludes `returned-timeline`
+-- returns exactly `Step.get-public-global-timeline`'s pipeline:
+-- `take n ∘ filter (is-post-public w) ∘ World.newest-first` — the live
+-- `everyone`-visible posts, newest-first, truncated to `n`
+-- (spec/Twitter.agda:576-581). The theorem is conditional on a
+-- `returned-timeline` outcome because `failed-access` is vacuously
+-- applicable to the anonymous command (`extract-sid` is `nothing`, never
+-- `just sid`), so a `Step` derivation could also conclude `expired`; that
+-- branch cannot match the `returned-timeline xs` pattern here.
+--
+-- Property test: global_timeline_public_matches_spec_pipeline (the same
+-- conditional claim: the `returned-timeline` ids are the pipeline, and the
+-- vacuous `expired` branch is not pinned).
+global-timeline-anonymous-returned-is-pipeline :
+  ∀ {before after : World} {n : Nat} {xs : List PostId} →
+  Step before (read-global-timeline nothing n) after (returned-timeline xs) →
+  xs ≡ take n (filter (is-post-public before) (World.newest-first before))
+global-timeline-anonymous-returned-is-pipeline
+  (get-public-global-timeline) = refl
+
+-- Every `Step` rule for `read-global-timeline` steps `before → before`: the
+-- global-timeline read is pure — the anonymous and sessioned reads conclude
+-- with `before` in their rules, and `failed-access` writes nothing.
+--
+-- Property test: global_timeline_preserves_world.
+global-timeline-preserves-world :
+  ∀ {before after : World} {msid : Maybe SessionId} {n : Nat} {result : Result} →
+  Step before (read-global-timeline msid n) after result →
+  after ≡ before
+global-timeline-preserves-world (get-private-global-timeline _) = refl
+global-timeline-preserves-world (get-public-global-timeline)  = refl
+global-timeline-preserves-world (failed-access _)               = refl
