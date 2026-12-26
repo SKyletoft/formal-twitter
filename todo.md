@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Use `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` to confirm the path exists on disk and inspect its file type, size, and permissions.
 - [ ] Confirm that `stat` is available inside the project's Nix devShell
 - [ ] Confirm that the path `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is readable (e.g., `head -n 1` on it) to verify file accessibility.
 - [ ] Run `stat` on an existing file (e.g. `README.md` or `flake.nix`) and verify it exits successfully with file metadata
@@ -244,6 +243,7 @@
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
 - [ ] Confirm `stat` is executable by running `stat --version`
+- [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
