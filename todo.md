@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter R, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sf", "Sg", "Sh", "Si", "Sj", "Sk", or "Sl", together with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sm", "Sn", "So", "Sp", "Sq", or "Sr", together with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Ss", "St", "Su", "Sv", "Sw", "Sx", "Sy", or "Sz", together with its starting line number.
@@ -176,3 +175,4 @@
 - [x] List all file paths under the `backend/migrations` directory and report the full listing.
 - [x] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 20–25 and its starting line number, and report whether that name begins with the letter T.
 - [x] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter N, with its starting line number.
+- [x] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` macro invocation spanning lines 31–40 begins.
