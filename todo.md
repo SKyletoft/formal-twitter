@@ -244,6 +244,7 @@
 - [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a symlink and report the result.
 - [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a regular file and report the result.
 - [ ] Report the filesystem type of the entry at `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` using the file type information available on the system.
+- [ ] Run `command -v stat` in a shell and capture its output [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
