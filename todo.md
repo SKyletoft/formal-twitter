@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Complete request decoder and validator coverage with aligned `ImplProofs.agda` proofs: UTF-8 handling, LF/CRLF/mixed line endings, empty bodies and exact line counts, method/path matching, malformed branches, token/limit/tweet-id parsing (valid values, leading zeros, overflow, bounds), and single-line text constraints; audit existing unit, property, and integration tests for uncovered valid-body and malformed-shape cases and close every gap
 - [ ] Audit `spec/Interface.agda` `to-request` route paths and trailing-slash behavior against backend route matching; align routes and add unit/property tests and proofs for wrong paths, trailing slashes, case variants, query strings, duplicate slashes, and missing leading slashes, raising `SPEC_FIX` if the spec is silent
 - [ ] Add network integration tests under `backend/tests` covering all API endpoints over HTTP: valid and malformed requests, malformed method/route/line-count/UTF-8/framing cases, auth and session flows, timeline selection and hydration, and error responses
 - [ ] Add encode/decode round-trip unit tests, QuickCheck properties, and aligned `ImplProofs.agda` proofs for every request shape and for tweet summary JSON rendering/parsing, covering canonical wire forms, boundary token and text shapes, framing variants, and rejection of malformed payloads
@@ -244,6 +243,7 @@
 - [ ] Add valid and malformed request-shape unit and QuickCheck tests for `POST /api/post-tweet` covering malformed method, route, and line-count cases; valid token, text, and line-ending shapes; malformed framing, UTF-8, token, and text cases; and encode/decode round-trips, with aligned `ImplProofs.agda` proofs
 - [ ] Add automated performance benchmarks and repeated-request timing for timeline endpoints and frontend hydration under the Nix devShell
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/login`, `POST /api/signup`, and `POST /api/logout`
+- [ ] Add validation-order and failure-precedence tests, exact error-response mapping tests, and `Interface` `from-input`/`to-request`/`to-output` mapping tests with aligned `ImplProofs.agda` proofs
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
