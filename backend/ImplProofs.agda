@@ -6449,3 +6449,179 @@ used-post-id-insert-preserves-spec-membership w s matches pid =
       , (λ q wused →
           used-post-store-extend-keeps-spec-membership w s pid q matches wused)
       , (λ q ne → used-post-store-extend-diff s pid q ne))
+
+--------------------------------------------------------------------------------
+--                     REPLY STORAGE MODEL (TWITTER)                          --
+--------------------------------------------------------------------------------
+
+-- Storage mirror for the replies table. A row pairs a parent post ID with a
+-- child post ID. The row list models the table constraints:
+--   * FOREIGN KEY (parent_id) REFERENCES posts(id)
+--   * FOREIGN KEY (child_id)  REFERENCES posts(id)
+--   * UNIQUE (child_id)       (one parent per reply)
+--   * PRIMARY KEY (parent_id, child_id) and CHECK (parent_id <> child_id)
+-- The spec states the corresponding facts in `Post.replies`, `Post.parent`,
+-- `World.only-valid-replies`, and `World.no-duplicate-replies`
+-- (spec/Twitter.agda:47-107).
+
+ReplyRow : Set
+ReplyRow = PostId ×ₛ PostId
+
+all-children : List ReplyRow → List PostId
+all-children [] = []
+all-children ((_ , child) ∷ rows) = child ∷ all-children rows
+
+children-of : List ReplyRow → PostId → List PostId
+children-of [] _ = []
+children-of ((parent , child) ∷ rows) pid with parent ≟ₚ pid
+... | yes _ = child ∷ children-of rows pid
+... | no _  = children-of rows pid
+
+children-of-subset-all-children :
+  (rows : List ReplyRow) (pid child : PostId) →
+  child ∈ children-of rows pid →
+  child ∈ all-children rows
+children-of-subset-all-children [] _ _ ()
+children-of-subset-all-children ((parent , c) ∷ rows) pid child mem
+    with parent ≟ₚ pid
+... | yes _ = go mem
+  where
+    go : child ∈ c ∷ children-of rows pid → child ∈ c ∷ all-children rows
+    go here = here
+    go (there rest) =
+      there (children-of-subset-all-children rows pid child rest)
+... | no _ = there (children-of-subset-all-children rows pid child mem)
+
+children-of-here-or-row :
+  (rows : List ReplyRow) (pid child : PostId) →
+  child ∈ children-of rows pid →
+  (pid , child) ∈ rows
+children-of-here-or-row [] _ _ ()
+children-of-here-or-row ((parent , c) ∷ rows) pid child mem
+    with parent ≟ₚ pid
+... | yes eq = go eq mem
+  where
+    go : parent ≡ pid → child ∈ c ∷ children-of rows pid →
+         (pid , child) ∈ (parent , c) ∷ rows
+    go eq here =
+      subst (λ q → (pid , child) ∈ ((q , c) ∷ rows)) (sym eq) here
+    go eq (there rest) =
+      there (children-of-here-or-row rows pid child rest)
+... | no _ = there (children-of-here-or-row rows pid child mem)
+
+children-of-uniq :
+  (rows : List ReplyRow) (pid : PostId) →
+  uniq (all-children rows) →
+  uniq (children-of rows pid)
+children-of-uniq [] _ _ = tt
+children-of-uniq ((parent , child) ∷ rows) pid (child∉rest , uniq-rest)
+    with parent ≟ₚ pid
+... | yes _ =
+      (λ mem → child∉rest
+        (children-of-subset-all-children rows pid child mem))
+      , children-of-uniq rows pid uniq-rest
+... | no _ = children-of-uniq rows pid uniq-rest
+
+row∈-implies-child∈ :
+  (rows : List ReplyRow) (parent child : PostId) →
+  (parent , child) ∈ rows →
+  child ∈ all-children rows
+row∈-implies-child∈ [] _ _ ()
+row∈-implies-child∈ ((_ , _) ∷ _) _ _ here = here
+row∈-implies-child∈ ((_ , _) ∷ rows) parent child (there mem) =
+  there (row∈-implies-child∈ rows parent child mem)
+
+uniq-children-parent-unique :
+  (rows : List ReplyRow) → uniq (all-children rows) →
+  (p q c : PostId) →
+  (p , c) ∈ rows → (q , c) ∈ rows → p ≡ q
+uniq-children-parent-unique [] _ _ _ _ () ()
+uniq-children-parent-unique ((_ , c0) ∷ rows) (c0∉rest , uniq-rest) p q c
+    mem1 mem2 with mem1 | mem2
+... | here | here = refl
+... | here | there mem2' =
+      ⊥-elim (c0∉rest (row∈-implies-child∈ rows q c0 mem2'))
+... | there mem1' | here =
+      ⊥-elim (c0∉rest (row∈-implies-child∈ rows p c0 mem1'))
+... | there mem1' | there mem2' =
+      uniq-children-parent-unique rows uniq-rest p q c mem1' mem2'
+
+record ReplyRowsValid (r : RawWorld) (rows : List ReplyRow) : Set₁ where
+  constructor reply-rows-valid
+  field
+    row-refs : (parent child : PostId) → (parent , child) ∈ rows →
+      (Σ Post (λ parent-post →
+        RawWorld.raw-post-at r parent ≡ just parent-post))
+      ×ₛ (Σ Post (λ child-post →
+        RawWorld.raw-post-at r child ≡ just child-post
+        ×ₛ Post.parent child-post ≡ just parent
+        ×ₛ child ≢ parent))
+    unique-children : uniq (all-children rows)
+
+record ReplyRowsListMatches (r : RawWorld) (rows : List ReplyRow) : Set₁ where
+  constructor reply-rows-list-matches
+  field
+    replies-match : (pid : PostId) (post : Post) →
+      RawWorld.raw-post-at r pid ≡ just post →
+      Post.replies post ≡ children-of rows pid
+
+-- Aligns with prop_replies_roundtrip_preserves_spec_reply_invariants. Rows
+-- satisfying the replies table's foreign-key, uniqueness, and no-self-reply
+-- constraints reproduce exactly the spec's `only-valid-replies` and
+-- `no-duplicate-replies` invariants for the matched world posts.
+reply-rows-satisfy-spec-reply-invariants :
+  (r : RawWorld) (rows : List ReplyRow) →
+  ReplyRowsValid r rows → ReplyRowsListMatches r rows →
+  (∀ {parent-pid parent-post child-pid} →
+    child-pid ∈ Post.replies parent-post →
+    RawWorld.raw-post-at r parent-pid ≡ just parent-post →
+    Σ Post (λ child-post →
+      RawWorld.raw-post-at r child-pid ≡ just child-post
+      ∧ Post.parent child-post ≡ just parent-pid
+      ∧ child-pid ≢ parent-pid))
+  ×ₛ (∀ {pid post} →
+    RawWorld.raw-post-at r pid ≡ just post →
+    uniq (Post.replies post))
+reply-rows-satisfy-spec-reply-invariants r rows valid list-match =
+  (λ {parent-pid} {parent-post} {child-pid} child-mem parent-eq →
+      let reply-eq = ReplyRowsListMatches.replies-match list-match
+                       parent-pid parent-post parent-eq
+          child-in = subst (λ xs → child-pid ∈ xs) reply-eq child-mem
+          row-mem = children-of-here-or-row rows parent-pid child-pid child-in
+          _ , child-ref =
+            ReplyRowsValid.row-refs valid parent-pid child-pid row-mem
+      in child-ref)
+  , (λ {pid} {post} post-eq →
+      let reply-eq = ReplyRowsListMatches.replies-match list-match pid post post-eq
+          uniq-children = ReplyRowsValid.unique-children valid
+          uniq-here = children-of-uniq rows pid uniq-children
+      in subst (λ xs → uniq xs) (sym reply-eq) uniq-here)
+
+-- Aligns with prop_replies_constraints_reject_invalid_rows. The replies table
+-- constraints rule out self-replies, rows whose parent or child post is
+-- missing, and a child named by two different parents (UNIQUE child_id).
+reply-constraints-reject-invalid-rows :
+  (r : RawWorld) (rows : List ReplyRow) →
+  ReplyRowsValid r rows →
+  ((p : PostId) → (p , p) ∈ rows → ⊥)
+  ×ₛ ((p c : PostId) → (p , c) ∈ rows →
+        RawWorld.raw-post-at r p ≡ nothing → ⊥)
+  ×ₛ ((p c : PostId) → (p , c) ∈ rows →
+        RawWorld.raw-post-at r c ≡ nothing → ⊥)
+  ×ₛ ((p q c : PostId) → (p , c) ∈ rows → (q , c) ∈ rows → p ≡ q)
+reply-constraints-reject-invalid-rows r rows valid =
+  (λ p mem →
+      let _ , child-ref = ReplyRowsValid.row-refs valid p p mem
+          _ , _ , _ , ne = child-ref
+      in ne refl)
+  , (λ p c mem empty →
+      let parent-ref , _ = ReplyRowsValid.row-refs valid p c mem
+          _ , parent-eq = parent-ref
+      in just-not-nothing (trans (sym parent-eq) empty))
+  , (λ p c mem empty →
+      let _ , child-ref = ReplyRowsValid.row-refs valid p c mem
+          _ , child-eq , _ , _ = child-ref
+      in just-not-nothing (trans (sym child-eq) empty))
+  , (λ p q c mem1 mem2 →
+      uniq-children-parent-unique rows
+        (ReplyRowsValid.unique-children valid) p q c mem1 mem2)

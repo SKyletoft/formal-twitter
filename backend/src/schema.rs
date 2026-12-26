@@ -38,3 +38,10 @@ diesel::table! {
 		parent_id -> Nullable<Integer>,
 	}
 }
+
+diesel::table! {
+	replies (parent_id, child_id) {
+		parent_id -> Integer,
+		child_id -> Integer,
+	}
+}

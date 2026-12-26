@@ -28,6 +28,8 @@ const MIGRATION_CREATE_POSTS_UP: &str =
 	include_str!("../migrations/20261226000003_create_posts/up.sql");
 const MIGRATION_USED_POST_IDS_UP: &str =
 	include_str!("../migrations/20261226000004_create_used_post_ids/up.sql");
+const MIGRATION_CREATE_REPLIES_UP: &str =
+	include_str!("../migrations/20261226000005_create_replies/up.sql");
 
 /// Ordered migration registry. Applied IDs are recorded in `schema_migrations`
 /// and skipped on subsequent opens.
@@ -43,6 +45,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
 		"20261226000004_create_used_post_ids",
 		MIGRATION_USED_POST_IDS_UP,
 	),
+	("20261226000005_create_replies", MIGRATION_CREATE_REPLIES_UP),
 ];
 
 const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -240,6 +243,14 @@ mod tests {
 		parent_id: Option<i64>,
 	}
 
+	#[derive(Debug, diesel::QueryableByName)]
+	struct ReplyRow {
+		#[diesel(sql_type = BigInt)]
+		parent_id: i64,
+		#[diesel(sql_type = BigInt)]
+		child_id: i64,
+	}
+
 	fn open_memory_connection() -> Option<SqliteConnection> {
 		let mut connection = SqliteConnection::establish(":memory:").ok()?;
 		connection.batch_execute("PRAGMA foreign_keys = ON;").ok()?;
@@ -247,6 +258,12 @@ mod tests {
 		connection.batch_execute(POSTS_UP).ok()?;
 		connection.batch_execute(USED_POST_IDS_UP).ok()?;
 		Some(connection)
+	}
+
+	fn migrated_memory_connection() -> SqliteConnection {
+		let mut connection = open_connection(":memory:").expect("open migrated test database");
+		apply_migrations(&mut connection).expect("apply migrations");
+		connection
 	}
 
 	fn memory_connection_with_schema() -> SqliteConnection {
@@ -296,6 +313,55 @@ mod tests {
 		diesel::sql_query("INSERT INTO used_post_ids (post_id) VALUES (?)")
 			.bind::<BigInt, _>(id)
 			.execute(connection)
+	}
+
+	fn insert_reply(
+		connection: &mut SqliteConnection,
+		parent_id: i64,
+		child_id: i64,
+	) -> diesel::QueryResult<usize> {
+		diesel::sql_query("INSERT INTO replies (parent_id, child_id) VALUES (?, ?)")
+			.bind::<BigInt, _>(parent_id)
+			.bind::<BigInt, _>(child_id)
+			.execute(connection)
+	}
+
+	fn replies_table_sql(connection: &mut SqliteConnection) -> Option<String> {
+		diesel::sql_query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'replies'")
+			.load::<SqlTextRow>(connection)
+			.expect("read replies table definition")
+			.into_iter()
+			.next()
+			.map(|row| row.sql)
+	}
+
+	fn replies_table_columns(connection: &mut SqliteConnection) -> Vec<TableColumn> {
+		diesel::sql_query(
+			"SELECT name, type AS column_type, \"notnull\" AS not_null, \
+			 pk AS primary_key FROM pragma_table_info('replies') ORDER BY cid",
+		)
+		.load::<TableColumn>(connection)
+		.expect("read replies table columns")
+	}
+
+	fn replies_foreign_keys(connection: &mut SqliteConnection) -> Vec<ForeignKeyRow> {
+		diesel::sql_query(
+			"SELECT \"table\" AS target_table, \"from\" AS source_column, \
+			 \"to\" AS target_column FROM pragma_foreign_key_list('replies') \
+			 ORDER BY id, seq",
+		)
+		.load::<ForeignKeyRow>(connection)
+		.expect("read replies foreign keys")
+	}
+
+	fn load_replies(connection: &mut SqliteConnection) -> diesel::QueryResult<Vec<(i64, i64)>> {
+		Ok(diesel::sql_query(
+			"SELECT parent_id, child_id FROM replies ORDER BY parent_id, child_id",
+		)
+		.load::<ReplyRow>(connection)?
+		.into_iter()
+		.map(|row| (row.parent_id, row.child_id))
+		.collect())
 	}
 
 	fn raw_execute(connection: &mut SqliteConnection, sql: &str) -> diesel::QueryResult<usize> {
@@ -1222,5 +1288,304 @@ mod tests {
 			parent: parent_id.map(|parent| PostId::new(parent as u64)),
 		};
 		actual == expected
+	}
+
+	// The replies migration is storage-level, like the posts and used_post_ids
+	// migrations above. Its columns and constraints mirror the spec's
+	// `Post.replies` and `Post.parent` fields plus `World.only-valid-replies`
+	// and `World.no-duplicate-replies` from spec/Twitter.agda:47-107.
+	#[test]
+	fn replies_up_creates_strict_table_with_expected_columns_foreign_keys_unique_and_check() {
+		let mut connection = migrated_memory_connection();
+		let sql = replies_table_sql(&mut connection).expect("replies table must exist");
+		let upper = sql.to_uppercase();
+		assert!(upper.contains("STRICT"), "replies must be STRICT: {sql}");
+
+		let columns = replies_table_columns(&mut connection);
+		assert_eq!(columns.len(), 2);
+		let expected = [
+			("parent_id", "INTEGER", 1, 1),
+			("child_id", "INTEGER", 1, 2),
+		];
+		for (column, (name, column_type, not_null, primary_key)) in columns.iter().zip(expected) {
+			assert_eq!(column.name, name);
+			assert_eq!(column.column_type, column_type);
+			assert_eq!(column.not_null, not_null, "{name} must be NOT NULL");
+			assert_eq!(
+				column.primary_key, primary_key,
+				"{name} primary-key position"
+			);
+		}
+
+		let mut foreign_keys: Vec<(String, String, String)> = replies_foreign_keys(&mut connection)
+			.into_iter()
+			.map(|row| (row.target_table, row.source_column, row.target_column))
+			.collect();
+		foreign_keys.sort();
+		assert_eq!(
+			foreign_keys,
+			vec![
+				("posts".to_owned(), "child_id".to_owned(), "id".to_owned()),
+				("posts".to_owned(), "parent_id".to_owned(), "id".to_owned()),
+			]
+		);
+
+		let compact: String = upper.chars().filter(|c| !c.is_whitespace()).collect();
+		assert!(
+			compact.contains("UNIQUE"),
+			"replies.child_id must be UNIQUE: {sql}"
+		);
+		assert!(
+			compact.contains("CHECK(PARENT_ID<>CHILD_ID)"),
+			"replies must forbid self-replies with CHECK (parent_id <> child_id): {sql}"
+		);
+	}
+
+	#[test]
+	fn replies_constraints_accept_valid_rows_and_reject_invalid_rows() {
+		let mut connection = migrated_memory_connection();
+		insert_account(&mut connection, "alice").expect("insert alice account");
+		for (id, text, parent_id) in [
+			(1, "root", None),
+			(2, "reply", Some(1)),
+			(3, "other", None),
+			(4, "other-reply", Some(3)),
+		] {
+			insert_post(
+				&mut connection,
+				id,
+				"alice",
+				text,
+				"everyone",
+				"live",
+				parent_id,
+			)
+			.expect("insert post");
+		}
+
+		insert_reply(&mut connection, 1, 2).expect("valid reply accepted");
+		insert_reply(&mut connection, 3, 4).expect("valid second reply accepted");
+		assert!(
+			insert_reply(&mut connection, 1, 2).is_err(),
+			"duplicate reply pair must be rejected"
+		);
+		assert!(
+			insert_reply(&mut connection, 3, 2).is_err(),
+			"a child already named by another parent must be rejected"
+		);
+		assert!(
+			insert_reply(&mut connection, 1, 1).is_err(),
+			"self reply must be rejected by CHECK (parent_id <> child_id)"
+		);
+		assert!(
+			insert_reply(&mut connection, 1, 99).is_err(),
+			"reply with missing child post must be rejected"
+		);
+		assert!(
+			insert_reply(&mut connection, 99, 2).is_err(),
+			"reply with missing parent post must be rejected"
+		);
+		assert_eq!(
+			load_replies(&mut connection).expect("load replies"),
+			vec![(1, 2), (3, 4)]
+		);
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedReplySet {
+		parent: i64,
+		children: Vec<i64>,
+	}
+
+	impl Arbitrary for GeneratedReplySet {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let pool = [1i64, 2, 3, 4, 5];
+			let parent = *g.choose(&pool).expect("reply parent pool");
+			let children = pool
+				.iter()
+				.copied()
+				.filter(|&child| child != parent && bool::arbitrary(g))
+				.collect();
+			Self { parent, children }
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedReplyCase {
+		parent_a: i64,
+		parent_b: i64,
+		child: i64,
+	}
+
+	impl Arbitrary for GeneratedReplyCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let pool = [1i64, 2, 3, 4, 5];
+			let parent_a = *g.choose(&pool).expect("reply parent a pool");
+			let parent_b = loop {
+				let candidate = *g.choose(&pool).expect("reply parent b pool");
+				if candidate != parent_a {
+					break candidate;
+				}
+			};
+			let child = loop {
+				let candidate = *g.choose(&pool).expect("reply child pool");
+				if candidate != parent_a && candidate != parent_b {
+					break candidate;
+				}
+			};
+			Self {
+				parent_a,
+				parent_b,
+				child,
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.reply-rows-satisfy-spec-reply-invariants: the replies
+	// table rows reproduce the spec's reply lists such that every child exists,
+	// names its row's parent, differs from that parent, and is unique.
+	#[quickcheck]
+	fn prop_replies_roundtrip_preserves_spec_reply_invariants(case: GeneratedReplySet) -> bool {
+		let mut connection = match open_connection(":memory:") {
+			Ok(connection) => connection,
+			Err(_) => return false,
+		};
+		if apply_migrations(&mut connection).is_err() {
+			return false;
+		}
+		if insert_account(&mut connection, "alice").is_err() {
+			return false;
+		}
+		if insert_post(
+			&mut connection,
+			case.parent,
+			"alice",
+			"parent",
+			"everyone",
+			"live",
+			None,
+		)
+		.is_err()
+		{
+			return false;
+		}
+		for &child in &case.children {
+			if insert_post(
+				&mut connection,
+				child,
+				"alice",
+				"child",
+				"everyone",
+				"live",
+				Some(case.parent),
+			)
+			.is_err()
+			{
+				return false;
+			}
+		}
+		for &child in &case.children {
+			if insert_reply(&mut connection, case.parent, child).is_err() {
+				return false;
+			}
+		}
+
+		let rows = match load_replies(&mut connection) {
+			Ok(rows) => rows,
+			Err(_) => return false,
+		};
+		let mut expected_children = case.children.clone();
+		expected_children.sort_unstable();
+		let expected: Vec<(i64, i64)> = expected_children
+			.iter()
+			.map(|&child| (case.parent, child))
+			.collect();
+		if rows != expected {
+			return false;
+		}
+
+		let mut seen_children = Vec::new();
+		for &(parent_id, child_id) in &rows {
+			if parent_id == child_id || seen_children.contains(&child_id) {
+				return false;
+			}
+			seen_children.push(child_id);
+			match load_post(&mut connection, parent_id) {
+				Ok(Some(_)) => {}
+				_ => return false,
+			}
+			match load_post(&mut connection, child_id) {
+				Ok(Some(child)) if child.parent_id == Some(parent_id) => {}
+				_ => return false,
+			}
+		}
+		true
+	}
+
+	// Mirrors ImplProofs.reply-constraints-reject-invalid-rows: self-replies,
+	// duplicate reply pairs, children reused under another parent, and missing
+	// parent or child posts are rejected while the stored rows stay unchanged.
+	#[quickcheck]
+	fn prop_replies_constraints_reject_invalid_rows(case: GeneratedReplyCase) -> bool {
+		let mut connection = match open_connection(":memory:") {
+			Ok(connection) => connection,
+			Err(_) => return false,
+		};
+		if apply_migrations(&mut connection).is_err() {
+			return false;
+		}
+		if insert_account(&mut connection, "alice").is_err() {
+			return false;
+		}
+		for (id, parent_id) in [
+			(case.parent_a, None),
+			(case.parent_b, None),
+			(case.child, Some(case.parent_a)),
+		] {
+			if insert_post(
+				&mut connection,
+				id,
+				"alice",
+				"post",
+				"everyone",
+				"live",
+				parent_id,
+			)
+			.is_err()
+			{
+				return false;
+			}
+		}
+
+		if insert_reply(&mut connection, case.parent_a, case.child).is_err() {
+			return false;
+		}
+		if insert_reply(&mut connection, case.parent_a, case.child).is_ok() {
+			return false;
+		}
+		if insert_reply(&mut connection, case.parent_b, case.child).is_ok() {
+			return false;
+		}
+		if insert_reply(&mut connection, case.parent_a, case.parent_a).is_ok() {
+			return false;
+		}
+		if insert_reply(&mut connection, case.child, case.child).is_ok() {
+			return false;
+		}
+		if insert_reply(&mut connection, case.parent_a, 99).is_ok() {
+			return false;
+		}
+		if insert_reply(&mut connection, 99, case.child).is_ok() {
+			return false;
+		}
+		load_replies(&mut connection).is_ok_and(|rows| rows == vec![(case.parent_a, case.child)])
 	}
 }
