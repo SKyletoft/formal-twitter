@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a network integration test in `backend/tests` that authenticates a user, publishes tweets through `POST /api/post-tweet`, asserts returned TweetIds and persisted rows, and checks unauthenticated or expired-token rejection.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend likes, including composite uniqueness, foreign keys, and constraints matching World like fields and invariants.
 - [ ] Add Diesel SQLite schema declarations and migrations for backend posts, replies, and used post IDs, including foreign keys and constraints matching World post and reply fields and invariants.
@@ -244,6 +243,7 @@
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
 - [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for publish validation and transition behavior, covering valid sessions, expired or invalid sessions, malformed text, and optional parent posts.
 - [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that a published post persists and reloads with the exact author, text, default visibility, live status, empty likes and replies, and parent ID.
+- [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for post persistence round-trips and newest-first post loading in the formal Twitter Rust backend.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
