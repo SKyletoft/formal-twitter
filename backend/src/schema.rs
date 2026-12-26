@@ -167,15 +167,38 @@ fn diesel_table_blocks(schema_lines: &[&str]) -> Vec<DieselTableBlock> {
 	blocks
 }
 
+/// Reports the table name, 1-based start and end line, and whether the name
+/// begins with `T` for the `diesel::table!` block spanning
+/// `start_line..=end_line` in `_schema_lines`.
+pub fn table_declaration_in_line_range(
+	schema_lines: &[&str],
+	start_line: usize,
+	end_line: usize,
+) -> Option<(String, usize, usize, bool)> {
+	diesel_table_blocks(schema_lines)
+		.into_iter()
+		.find(|block| block.start + 1 == start_line && block.end + 1 == end_line)
+		.map(|block| {
+			let starts_with_t = block.name.starts_with('T');
+			(block.name, block.start + 1, block.end + 1, starts_with_t)
+		})
+}
+
 #[cfg(test)]
 mod tests {
+	use std::collections::HashSet;
+	use std::sync::Arc;
+
 	use quickcheck::{Arbitrary, Gen, empty_shrinker};
 	use quickcheck_macros::quickcheck;
 
 	use super::{
 		line_above_first_diesel_table, line_above_replies_table,
-		lines_between_replies_and_preceding_table,
+		lines_between_replies_and_preceding_table, table_declaration_in_line_range,
 	};
+	use crate::database::Database;
+	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
+	use crate::tweet_summary::TweetId;
 
 	fn schema_lines() -> Vec<&'static str> {
 		include_str!("schema.rs").lines().collect()
@@ -747,5 +770,228 @@ mod tests {
 				.to_owned(),
 		];
 		lines_between_replies_and_preceding_table(&as_refs(&lines)).is_none()
+	}
+
+	fn post_order_declaration() -> Option<(String, usize, usize, bool)> {
+		let lines = schema_lines();
+		table_declaration_in_line_range(&lines, 20, 25)
+	}
+
+	fn post_order_declaration_matches_schema() -> bool {
+		post_order_declaration() == Some(("post_order".to_owned(), 20, 25, false))
+	}
+
+	// Identifies the diesel::table! macro spanning lines 20-25 in schema.rs as
+	// post_order starting on line 20, and confirms the name does not begin with
+	// T.
+	#[test]
+	fn identifies_post_order_table_macro_spanning_lines_20_to_25() {
+		assert_eq!(
+			post_order_declaration(),
+			Some(("post_order".to_owned(), 20, 25, false))
+		);
+	}
+
+	fn generated_tweet_id(g: &mut Gen) -> TweetId {
+		const BOUNDARIES: [u64; 6] = [
+			0,
+			1,
+			i64::MAX as u64,
+			i64::MAX as u64 + 1,
+			u64::MAX - 1,
+			u64::MAX,
+		];
+		if bool::arbitrary(g) {
+			TweetId::new(
+				*g.choose(&BOUNDARIES)
+					.expect("boundary tweet id table is non-empty"),
+			)
+		} else {
+			TweetId::new(u64::arbitrary(g))
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct DistinctIds(Vec<TweetId>);
+
+	impl Arbitrary for DistinctIds {
+		fn arbitrary(g: &mut Gen) -> Self {
+			const LENGTHS: [usize; 7] = [0, 1, 2, 3, 4, 5, 8];
+			let length = *g.choose(&LENGTHS).expect("length table is non-empty");
+			let mut seen = HashSet::new();
+			let mut ids = Vec::with_capacity(length);
+			while ids.len() < length {
+				let mut id = generated_tweet_id(g);
+				while seen.contains(&id.value()) {
+					id = TweetId::new(id.value().wrapping_add(1));
+				}
+				seen.insert(id.value());
+				ids.push(id);
+			}
+			Self(ids)
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct PrependCase {
+		existing_newest_first: Vec<TweetId>,
+		fresh: TweetId,
+	}
+
+	impl Arbitrary for PrependCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let DistinctIds(existing_newest_first) = DistinctIds::arbitrary(g);
+			let mut fresh = generated_tweet_id(g);
+			while existing_newest_first.contains(&fresh) {
+				fresh = TweetId::new(fresh.value().wrapping_add(1));
+			}
+			Self {
+				existing_newest_first,
+				fresh,
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct TwoFreshCase {
+		existing_newest_first: Vec<TweetId>,
+		fresh1: TweetId,
+		fresh2: TweetId,
+	}
+
+	impl Arbitrary for TwoFreshCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let DistinctIds(existing_newest_first) = DistinctIds::arbitrary(g);
+			let mut fresh1 = generated_tweet_id(g);
+			while existing_newest_first.contains(&fresh1) {
+				fresh1 = TweetId::new(fresh1.value().wrapping_add(1));
+			}
+			let mut fresh2 = generated_tweet_id(g);
+			while fresh2 == fresh1 || existing_newest_first.contains(&fresh2) {
+				fresh2 = TweetId::new(fresh2.value().wrapping_add(1));
+			}
+			Self {
+				existing_newest_first,
+				fresh1,
+				fresh2,
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	fn in_memory_post_order_store() -> Option<SqlitePostOrderStore> {
+		Database::open(":memory:")
+			.ok()
+			.map(|database| SqlitePostOrderStore::from_database(Arc::new(database)))
+	}
+
+	fn records_reverse_publication_order(ids: &[TweetId]) -> bool {
+		let Some(store) = in_memory_post_order_store() else {
+			return false;
+		};
+		for id in ids {
+			if store.record_publication(*id) != Ok(()) {
+				return false;
+			}
+		}
+		let expected: Vec<TweetId> = ids.iter().rev().copied().collect();
+		store.load_newest_first() == Ok(expected)
+	}
+
+	fn records_fresh_prepend(existing_newest_first: &[TweetId], fresh: TweetId) -> bool {
+		let Some(store) = in_memory_post_order_store() else {
+			return false;
+		};
+		for id in existing_newest_first.iter().rev() {
+			if store.record_publication(*id) != Ok(()) {
+				return false;
+			}
+		}
+		if store.load_newest_first() != Ok(existing_newest_first.to_vec()) {
+			return false;
+		}
+		if store.record_publication(fresh) != Ok(()) {
+			return false;
+		}
+		let mut expected = Vec::with_capacity(existing_newest_first.len() + 1);
+		expected.push(fresh);
+		expected.extend_from_slice(existing_newest_first);
+		store.load_newest_first() == Ok(expected)
+	}
+
+	fn records_two_fresh_prepends(
+		existing_newest_first: &[TweetId],
+		fresh1: TweetId,
+		fresh2: TweetId,
+	) -> bool {
+		let Some(store) = in_memory_post_order_store() else {
+			return false;
+		};
+		for id in existing_newest_first.iter().rev() {
+			if store.record_publication(*id) != Ok(()) {
+				return false;
+			}
+		}
+		if store.load_newest_first() != Ok(existing_newest_first.to_vec()) {
+			return false;
+		}
+		if store.record_publication(fresh1) != Ok(()) {
+			return false;
+		}
+		let mut after_first = Vec::with_capacity(existing_newest_first.len() + 1);
+		after_first.push(fresh1);
+		after_first.extend_from_slice(existing_newest_first);
+		if store.load_newest_first() != Ok(after_first.clone()) {
+			return false;
+		}
+		if store.record_publication(fresh2) != Ok(()) {
+			return false;
+		}
+		let mut after_second = Vec::with_capacity(existing_newest_first.len() + 2);
+		after_second.push(fresh2);
+		after_second.extend(after_first);
+		store.load_newest_first() == Ok(after_second)
+	}
+
+	// Mirrors ImplProofs.post-order-table-matches-newest-first-persistence: the
+	// diesel::table! macro spanning schema.rs lines 20-25 declares post_order
+	// (starting on line 20, not T-prefixed), and its table persists arbitrary
+	// unique publications in the spec's newest-first order.
+	#[quickcheck]
+	fn prop_post_order_table_matches_newest_first_persistence(ids: DistinctIds) -> bool {
+		post_order_declaration_matches_schema() && records_reverse_publication_order(&ids.0)
+	}
+
+	// Mirrors ImplProofs.post-order-table-fresh-publication-matches-newest-first:
+	// the identified post_order table is the storage counterpart of the spec's
+	// World.newest-first, and recording a fresh post ID prepends it while
+	// preserving the existing newest-first list.
+	#[quickcheck]
+	fn prop_post_order_table_fresh_publication_prepends_newest_first(case: PrependCase) -> bool {
+		post_order_declaration_matches_schema()
+			&& records_fresh_prepend(&case.existing_newest_first, case.fresh)
+	}
+
+	// Mirrors ImplProofs.post-order-table-two-fresh-publications-match-newest-first:
+	// recording two fresh post IDs into the identified post_order table prepends
+	// both in order (`[fresh2, fresh1] ++ old`) and preserves the existing
+	// newest-first list.
+	#[quickcheck]
+	fn prop_post_order_table_two_fresh_publications_prepend_newest_first(
+		case: TwoFreshCase,
+	) -> bool {
+		post_order_declaration_matches_schema()
+			&& records_two_fresh_prepends(&case.existing_newest_first, case.fresh1, case.fresh2)
 	}
 }

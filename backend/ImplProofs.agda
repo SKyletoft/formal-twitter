@@ -1,4 +1,5 @@
 open import Agda.Builtin.Bool                       using (Bool; true; false)
+open import Agda.Builtin.Char                       using (Char)
 open import Agda.Builtin.Maybe                      using (Maybe; just; nothing)
 open import Agda.Builtin.Nat                        using (Nat)
 open import Agda.Builtin.String                     using (String; primStringAppend)
@@ -6675,3 +6676,127 @@ expected-migration-file-paths =
 migration-file-paths-match-expected-listing :
   migration-file-paths migration-directories ≡ expected-migration-file-paths
 migration-file-paths-match-expected-listing = refl
+
+--------------------------------------------------------------------------------
+--                DIESEL SCHEMA DECLARATION IDENTIFICATION                    --
+--------------------------------------------------------------------------------
+
+-- Schema metadata for the diesel::table! macro at backend/src/schema.rs:20-25.
+-- The declared table is `post_order`, which is the storage table for the spec's
+-- `World.newest-first` ordering (spec/Twitter.agda:70), so these declarations
+-- are tied to the spec's newest-first ordering properties below.
+record SchemaTableDeclaration : Set where
+  constructor schema-table-declaration
+  field
+    table-name : String
+    start-line : Nat
+    end-line   : Nat
+
+post-order-table-declaration : SchemaTableDeclaration
+post-order-table-declaration = schema-table-declaration "post_order" 20 25
+
+starts-with-T : String → Bool
+starts-with-T s with toList s
+... | 'T' ∷ _ = true
+... | _       = false
+
+-- Aligns with prop_post_order_table_matches_newest_first_persistence. The
+-- identified `post_order` table (not T-prefixed, starting on line 20) persists
+-- any unique publication sequence in the spec's `World.newest-first` order.
+post-order-table-matches-newest-first-persistence :
+  (w : World) (pids : List PostId) →
+  uniq pids →
+  World.newest-first w ≡ reload-newest-first (record-publications [] pids) →
+  SchemaTableDeclaration.table-name post-order-table-declaration ≡ "post_order"
+  ×ₛ SchemaTableDeclaration.start-line post-order-table-declaration ≡ 20
+  ×ₛ SchemaTableDeclaration.end-line post-order-table-declaration ≡ 25
+  ×ₛ starts-with-T (SchemaTableDeclaration.table-name post-order-table-declaration)
+       ≡ false
+  ×ₛ World.newest-first w ≡ reverse pids
+post-order-table-matches-newest-first-persistence w pids unique eq =
+  refl , refl , refl , refl ,
+  record-reload-matches-world-newest-first w pids unique eq
+
+-- Aligns with prop_post_order_table_fresh_publication_prepends_newest_first.
+-- Recording a fresh publication in the identified `post_order` table prepends
+-- it to the spec's `World.newest-first` list while preserving existing order.
+post-order-table-fresh-publication-matches-newest-first :
+  (before after : World) (old : List PostId) (fresh : PostId) →
+  uniq old →
+  fresh ∉ old →
+  World.newest-first before ≡ old →
+  World.newest-first after
+    ≡ reload-newest-first (record-publication (publication-order old) fresh) →
+  SchemaTableDeclaration.table-name post-order-table-declaration ≡ "post_order"
+  ×ₛ SchemaTableDeclaration.start-line post-order-table-declaration ≡ 20
+  ×ₛ SchemaTableDeclaration.end-line post-order-table-declaration ≡ 25
+  ×ₛ starts-with-T (SchemaTableDeclaration.table-name post-order-table-declaration)
+       ≡ false
+  ×ₛ World.newest-first after ≡ fresh ∷ World.newest-first before
+post-order-table-fresh-publication-matches-newest-first
+    before after old fresh unique not-member before-eq after-eq =
+  refl , refl , refl , refl ,
+  record-fresh-prepends-matches-world-newest-first
+    before after old fresh unique not-member before-eq after-eq
+
+reverse-cons :
+  (pid : PostId) (pids : List PostId) →
+  reverse (pid ∷ pids) ≡ reverse pids ∷ʳ pid
+reverse-cons pid pids = reverse-++ (pid ∷ []) pids
+
+record-fresh-twice-prepends-newest-first :
+  (old : List PostId) (fresh1 fresh2 : PostId) →
+  uniq old →
+  fresh1 ∉ old →
+  fresh2 ∉ (fresh1 ∷ old) →
+  reload-newest-first
+    (record-publication
+      (record-publication (publication-order old) fresh1) fresh2)
+    ≡ fresh2 ∷ fresh1 ∷ old
+record-fresh-twice-prepends-newest-first old fresh1 fresh2 unique not1 not2 =
+  subst
+    (λ log →
+      reload-newest-first (record-publication log fresh2)
+        ≡ fresh2 ∷ fresh1 ∷ old)
+    (reverse-cons fresh1 old)
+    (record-fresh-prepends-newest-first
+      (fresh1 ∷ old) fresh2 (not1 , unique) not2)
+
+-- Aligns with prop_post_order_table_two_fresh_publications_prepend_newest_first.
+-- Recording two fresh publications in the identified `post_order` table
+-- prepends both in order to the spec's `World.newest-first` list, preserving
+-- the existing newest-first list after each insertion.
+post-order-table-two-fresh-publications-match-newest-first :
+  (before middle after : World)
+  (old : List PostId) (fresh1 fresh2 : PostId) →
+  uniq old →
+  fresh1 ∉ old →
+  fresh2 ∉ (fresh1 ∷ old) →
+  World.newest-first before ≡ old →
+  World.newest-first middle
+    ≡ reload-newest-first (record-publication (publication-order old) fresh1) →
+  World.newest-first after
+    ≡ reload-newest-first
+        (record-publication
+          (record-publication (publication-order old) fresh1) fresh2) →
+  SchemaTableDeclaration.table-name post-order-table-declaration ≡ "post_order"
+  ×ₛ SchemaTableDeclaration.start-line post-order-table-declaration ≡ 20
+  ×ₛ SchemaTableDeclaration.end-line post-order-table-declaration ≡ 25
+  ×ₛ starts-with-T (SchemaTableDeclaration.table-name post-order-table-declaration)
+       ≡ false
+  ×ₛ World.newest-first middle ≡ fresh1 ∷ World.newest-first before
+  ×ₛ World.newest-first after
+       ≡ fresh2 ∷ fresh1 ∷ World.newest-first before
+post-order-table-two-fresh-publications-match-newest-first
+    before middle after old fresh1 fresh2 unique not1 not2
+    before-eq middle-eq after-eq =
+  refl , refl , refl , refl ,
+  trans middle-eq
+    (trans
+      (record-fresh-prepends-newest-first old fresh1 unique not1)
+      (cong (fresh1 ∷_) (sym before-eq))) ,
+  trans after-eq
+    (trans
+      (record-fresh-twice-prepends-newest-first
+        old fresh1 fresh2 unique not1 not2)
+      (cong (fresh2 ∷_) (cong (fresh1 ∷_) (sym before-eq))))
