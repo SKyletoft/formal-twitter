@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, add a `diesel::table!` block for the `replies` table keyed by the composite primary key `(parent_id, child_id)`.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with C or D, with its starting line number.
 - [ ] Report the exact line number where the `diesel::table!` block for the `replies` table begins in `backend/src/schema.rs`, if such a block exists.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with E or F, with its starting line number.
@@ -244,6 +243,7 @@
 - [ ] Add a SQLite migration and Diesel schema declaration in the formal Twitter Rust backend for posts, replies, and used post IDs, matching the `World.Post` fields, parent links, visibility, status, and invariant constraints.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `sessions` table with `id INTEGER NOT NULL PRIMARY KEY`, `status TEXT NOT NULL CHECK (status IN ('unused','active','revoked'))`, nullable `username TEXT REFERENCES accounts(username)`, and `CHECK ((status = 'active') = (username IS NOT NULL))`.
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
+- [ ] Implement likes, unlikes, follows, and unfollows with permission checks, duplicate-free like lists, and relationship updates
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
