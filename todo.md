@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add validation-order and failure-precedence tests, exact error-response mapping tests, and `Interface` `from-input`/`to-request`/`to-output` mapping tests with aligned `ImplProofs.agda` proofs
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/follow-user`, `POST /api/unfollow-user`, `POST /api/get-tweet`, `POST /api/global-timeline`, and `POST /api/private-timeline`
 - [ ] Audit `spec/Interface.agda` `to-request` route paths and trailing-slash behavior against backend route matching; align routes and add unit/property tests and proofs for wrong paths, trailing slashes, case variants, query strings, duplicate slashes, and missing leading slashes, raising `SPEC_FIX` if the spec is silent
 - [ ] Add encode/decode round-trip unit tests, QuickCheck properties, and aligned `ImplProofs.agda` proofs for every request shape and for tweet summary JSON rendering/parsing, covering canonical wire forms, boundary token and text shapes, framing variants, and rejection of malformed payloads
@@ -244,6 +243,7 @@
 - [ ] Update frontend timeline and reply rendering to consume hydrated tweet data instead of per-ID get-tweet requests, cache rendered tweet data across re-renders and reply expansion, replace `parseResponse`'s quote substitution and regex fallback with proper JSON parsing, and add integration tests verifying no N+1 get-tweet requests and correct handling of unavailable tweets
 - [ ] Add an auth-aware frontend timeline selector for public, authenticated-global, and private timelines; wire timeline fetching with auth enforcement; reset or fall back on login, logout, and session expiry; add tests for auth-dependent selection and defaults
 - [ ] Add valid and malformed request-shape unit and QuickCheck tests for `POST /api/post-tweet` covering malformed method, route, and line-count cases; valid token, text, and line-ending shapes; malformed framing, UTF-8, token, and text cases; and encode/decode round-trips, with aligned `ImplProofs.agda` proofs
+- [ ] Add automated performance benchmarks and repeated-request timing for timeline endpoints and frontend hydration under the Nix devShell
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
