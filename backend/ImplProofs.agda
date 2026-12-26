@@ -1229,6 +1229,143 @@ personal-pipeline-take-beyond {w} {sid} {acc} {user} {n} vs fself hall hlen =
   trans (personal-pipeline-self-follow vs fself hall)
         (take-of-length-or-more (World.newest-first w) hlen)
 
+--------------------------------------------------------------------------------
+--  The timeline world fixture (`tests/properties.rs`)
+--
+--  The fixture generates a whole `World` in one value: a list of accounts with
+--  default visibilities, `World.follows` rows over those names, posts with
+--  unique ids, an active session for one of the accounts, and a take length
+--  `n` sampled from `0` to `post_count + 2`. The lemmas below state what its
+--  invariants buy: that the world it describes is a valid `World`, and that
+--  both `take n` boundary stages of `Step.get-personal-timeline` are reached
+--  — for an *arbitrary* valid session, not only the focused self-follow world
+--  of `personal-pipeline-take-zero`/`personal-pipeline-take-beyond`.
+--------------------------------------------------------------------------------
+
+-- `active username ≢ unused`: the fixture's session is used, so the
+-- `session-at sid ≢ unused` side of `World.only-used-sids` is dischargeable.
+active≢unused : ∀ {username : String} → active username ≢ unused
+active≢unused ()
+
+-- The fixture's world is a valid `World` (`spec/Twitter.agda:63-107`): its
+-- account usernames are distinct and its session's username is one of them, so
+-- `World.account-at` is defined there and `World.only-valid-sessions` holds
+-- for the fixture's session; its post ids are unique, so the derived
+-- `World.newest-first` (`SELECT id FROM posts ORDER BY id DESC`) is
+-- duplicate-free (`World.no-duplicate-posts`) and every entry of it is a
+-- stored post (`World.only-valid-posts`); and it seeds no likes and no
+-- replies, so the reply and like clauses hold with empty lists.
+--
+-- The premises are exactly the fixture's guarantees (distinct usernames and
+-- unique ids, the session's account, the derived newest-first list, a stored
+-- post for every generated id, no likes or replies); the conclusions are the
+-- `World` clauses they discharge.
+--
+-- Property test: timeline_fixture_is_a_valid_world, and its unit-test instance
+-- timeline_fixture_seeds_the_world_it_describes. Both check these very
+-- clauses over the seeded schema, with the same local loaders the purity
+-- properties use (`all_accounts`, `all_session_rows`, `newest_first`,
+-- `all_follows`, `likes_of`, `replies_of`).
+timeline-fixture-is-a-valid-world :
+  ∀ {w : World} {user : String} {acc : Account} {sid : SessionId} {ids : List PostId} →
+  World.account-at w user ≡ just acc →
+  World.session-at w sid ≡ active user →
+  World.newest-first w ≡ ids →
+  uniq ids →
+  (∀ {pid} → pid ∈ ids → ∃[ post ] World.post-at w pid ≡ just post) →
+  (∀ {pid post} →
+     World.post-at w pid ≡ just post →
+     Post.likes post ≡ [] ∧ Post.replies post ≡ []) →
+  (∃[ acc' ] World.account-at w user ≡ just acc')
+    ∧ World.session-at w sid ≢ unused
+    ∧ uniq (World.newest-first w)
+    ∧ (∀ {pid} →
+         pid ∈ World.newest-first w →
+         ∃[ post ] World.post-at w pid ≡ just post)
+    ∧ (∀ {pid post} →
+         World.post-at w pid ≡ just post →
+         uniq (Post.replies post) ∧ uniq (Post.likes post))
+timeline-fixture-is-a-valid-world
+  {w} {user} {acc} {sid} {ids} eqacc eqsid eqnf uids posts-at no-lr =
+  (acc , eqacc) , session-used , uniq-newest-first , only-valid-posts , no-duplicates
+  where
+    -- `World.only-used-sids`: the fixture's session is not `unused`.
+    session-used : World.session-at w sid ≢ unused
+    session-used equ = active≢unused (trans (sym eqsid) equ)
+
+    -- `World.no-duplicate-posts`: the derived newest-first is duplicate-free,
+    -- because the fixture's ids are.
+    uniq-newest-first : uniq (World.newest-first w)
+    uniq-newest-first = subst uniq (sym eqnf) uids
+
+    -- `World.only-valid-posts`: every listed id has a stored post.
+    only-valid-posts :
+      ∀ {pid} →
+      pid ∈ World.newest-first w →
+      ∃[ post ] World.post-at w pid ≡ just post
+    only-valid-posts {pid} pid∈nf =
+      let pst , eq = posts-at (subst (λ l → pid ∈ l) eqnf pid∈nf)
+      in pst , eq
+
+    -- `World.no-duplicate-replies` / `World.no-duplicate-likes`: the fixture
+    -- stores no replies and no likes, and an empty list is duplicate-free.
+    no-duplicates :
+      ∀ {pid pst} →
+      World.post-at w pid ≡ just pst →
+      uniq (Post.replies pst) ∧ uniq (Post.likes pst)
+    no-duplicates {pid} {pst} eq =
+      let likes≡[] , replies≡[] = no-lr eq
+      in (subst uniq (sym replies≡[]) tt , subst uniq (sym likes≡[]) tt)
+
+-- The `n = 0` boundary stage of `Step.get-personal-timeline` for an arbitrary
+-- valid session: `take zero` of the pipeline is empty, so the outcome is
+-- `returned-timeline []` — the empty timeline — with no world change. This is
+-- `personal-pipeline-take-zero` without the focused world's hypotheses (the
+-- self-follow and "every post is the user's live post"), which is what the
+-- timeline fixture's multi-account worlds need.
+--
+-- Property test: timeline_fixture_take_boundaries (the `n = 0` read), and its
+-- unit-test instance timeline_fixture_take_boundaries_are_empty_then_full.
+personal-timeline-take-zero-any-session :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String} →
+  ValidSession w sid acc user →
+  Step w (read-personal-timeline sid zero) w (returned-timeline [])
+personal-timeline-take-zero-any-session {w} {sid} {acc} {user} vs =
+  get-personal-timeline {before = w} {n = zero} {sid = sid} {acc = acc} {user = user} vs
+
+-- The `take`-beyond boundary stage for an arbitrary valid session: once `n`
+-- reaches the number of posts the pipeline accepts, `take n` truncates nothing
+-- and the outcome is `returned-timeline` of the whole filtered newest-first
+-- list — the session user's timeline of every live post they follow.
+-- Generalizes `personal-pipeline-take-beyond` (which additionally collapsed
+-- the filters, for the focused self-follow world) to arbitrary worlds. The
+-- timeline fixture samples `n = post_count + 2`, which is beyond every
+-- possible length of the filtered list, so the premise always holds there.
+--
+-- Property test: timeline_fixture_take_boundaries (the `n = post_count + 2`
+-- read, whose expected list is the untruncated pipeline), and its unit-test
+-- instance timeline_fixture_take_boundaries_are_empty_then_full.
+personal-timeline-take-beyond-any-session :
+  ∀ {w : World} {sid : SessionId} {acc : Account} {user : String} {n : Nat} →
+  ValidSession w sid acc user →
+  length
+    (filterᵇ (follows-post-author w user)
+      (filter (can-read-post w sid) (World.newest-first w)))
+    ≤ n →
+  Step w (read-personal-timeline sid n) w
+    (returned-timeline
+      (filterᵇ (follows-post-author w user)
+        (filter (can-read-post w sid) (World.newest-first w))))
+personal-timeline-take-beyond-any-session {w} {sid} {acc} {user} {n} vs hlen =
+  subst (Step w (read-personal-timeline sid n) w)
+        (cong returned-timeline
+          (take-of-length-or-more
+            (filterᵇ (follows-post-author w user)
+              (filter (can-read-post w sid) (World.newest-first w)))
+            hlen))
+        (get-personal-timeline {before = w} {n = n} {sid = sid} {acc = acc}
+                               {user = user} vs)
+
 -- Both rules for `read-personal-timeline` step `before → before`: the
 -- timeline read is pure — the query mutates no row, and the expired path
 -- reads nothing else. Matches the read-only property test.
