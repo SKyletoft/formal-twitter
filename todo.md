@@ -1,5 +1,26 @@
 # Tasks
 
+- [ ] Add a Diesel SQLite migration pair creating a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
+- [ ] Add a `diesel::table!` declaration for `posts` in `backend/src/schema.rs` mapping `id`, `author`, `text`, `visibility`, `status`, and nullable `parent_id` to matching Diesel SQL types.
+- [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
+- [ ] Add a `diesel::table!` declaration for `replies` in `backend/src/schema.rs` mapping `parent_id` and `child_id` to matching Diesel SQL types.
+- [ ] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
+- [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
+- [ ] Implement a SQLite post loader in the Rust backend that reads every `posts` row and returns `Post` values containing author, text, visibility, and live/deleted status, reporting malformed stored values as errors.
+- [ ] Implement a SQLite post saver that inserts or updates one row in `posts` with author, text, visibility, deletion status, and parent ID while enforcing foreign-key and status constraints.
+- [ ] Implement SQLite loading of `posts.parent_id` into `Post.parent` as an optional post identifier and report references to missing parent posts as corruption errors.
+- [ ] Implement SQLite loading of all `replies` rows into each parent post's `Post.replies` list and report missing post references as corruption errors.
+- [ ] Implement SQLite saving of reply relationships by replacing the persisted `replies` rows for a post's reply list while preserving uniqueness and rejecting self-replies or duplicate children.
+- [ ] Implement SQLite loading of `used_post_ids` into a `BTreeSet<PostId>` and reject rows that are not parseable as canonical post identifiers.
+- [ ] Implement SQLite saving of the complete `used_post_ids` set, inserting missing identifiers and deleting identifiers no longer present while preserving existing post rows.
+- [ ] Implement a SQLite post-store round-trip operation that saves posts with authors, text, visibility, deletion status, parent links, reply references, and used post IDs into one database connection and reloads an equivalent post map and used-ID set.
+- [ ] Add unit tests in the Rust backend for loading and saving individual posts, covering every `Post` field and both live and deleted statuses.
+- [ ] Add unit tests in the Rust backend for loading and saving parent links, including posts with no parent, posts with a valid parent, and rows with missing parent references.
+- [ ] Add unit tests in the Rust backend for loading and saving reply references, including multiple replies to one post and rejection of duplicate, self-referential, or missing-post reply rows.
+- [ ] Add unit tests in the Rust backend for loading and saving used post IDs, including empty sets, multiple identifiers, duplicate rejection, and round-trip preservation.
+- [ ] Add a QuickCheck property test with a matching proof in `backend/ImplProofs.agda` asserting that any valid post map plus used-post-ID set reloads unchanged after SQLite persistence.
+- [ ] Add unit tests verifying that the `posts`, `replies`, and `used_post_ids` migrations reject invalid visibility, invalid deletion status, missing authors, missing parent or child posts, duplicate reply children, self-replies, and duplicate used post IDs.
+- [ ] Add network-level persistence integration tests verifying that posts saved with author, text, visibility, deletion status, parent, replies, and used IDs survive closing and reopening the SQLite database, with matching proofs in `backend/ImplProofs.agda` for internal persistence functions.
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/up.sql` containing `CREATE TABLE accounts` with `username TEXT NOT NULL COLLATE BINARY PRIMARY KEY`, `password TEXT NOT NULL`, and `default_visibility TEXT NOT NULL CHECK (default_visibility IN ('everyone','followers_only'))`, ending with `STRICT`
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/down.sql` containing a single statement that drops the `accounts` table (`DROP TABLE IF EXISTS accounts;`)
 - [ ] Add a `diesel::table!` block in `backend/src/schema.rs` defining `accounts (username)` with `username -> Text`, `password -> Text`, and `default_visibility -> Text`
