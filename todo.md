@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Read line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report the full line verbatim.
 - [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the identifier written at the start of line 32 immediately before the first `(`.
 - [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the token on line 32 that comes after `diesel::table! {` on line 31 and before `(` on line 32.
 - [ ] Check line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and answer with the single token before `(id) {`, confirming or correcting `posts`.
@@ -164,6 +163,7 @@
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sm", "Sn", "So", "Sp", "Sq", or "Sr", together with its starting line number.
 - [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
 - [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
+- [ ] Open the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
