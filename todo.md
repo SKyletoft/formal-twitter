@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [ ] Implement public, authenticated-global, and personal timelines with filtering-before-truncation and newest-first order, plus auth-dependent availability, default selection, dispatch to the timeline read functions, and explicit rejection of unavailable or unauthenticated selections; cover with unit/property tests and aligned `ImplProofs.agda` proofs
 - [ ] Wire all API endpoints into the Rocket server and serve the static frontend
 - [ ] Configure `nix run` for the backend and frontend and verify flake packaging
@@ -244,6 +243,7 @@
 - [ ] Implement tweet reading in the formal Twitter Rust backend so public and followers-only visibility plus live/deleted status checks are enforced, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement reply publishing in the formal Twitter Rust backend so replies inherit their parent tweet's visibility and are returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement login in the Rust backend to validate credentials and issue a session.
+- [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
