@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Open `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading and confirm access is granted
 - [ ] Report the readable status of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` based on a filesystem permission check
 - [ ] Output the copied text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim as the final answer
 - [ ] Check line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and answer with the single token before `(id) {`, confirming or correcting `posts`.
@@ -244,6 +243,7 @@
 - [ ] Run `command -v stat` in a shell and capture its output [needs to be split into smaller tasks]
 - [ ] Run the shell command `test -d /home` and record the exit status it returns. [needs to be split into smaller tasks]
 - [ ] Report the verbatim contents of lines 34–36 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
+- [ ] Verify that reading the first line of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` returns content without an error
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
