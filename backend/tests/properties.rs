@@ -2287,8 +2287,9 @@ fn personal_timeline_take_boundaries(case: FocusedSelfFollowTimelineCase) -> Tes
 // generated post count. It feeds the `take n` boundary stages of
 // `Step.get-personal-timeline` (`spec/Twitter.agda:555-564`) that the focused
 // one-account world cannot reach with an arbitrary `n`, and it is used by
-// `timeline_fixture_is_a_valid_world`, `timeline_fixture_take_boundaries`, and
-// the two concrete unit tests below. Matching proofs:
+// `timeline_fixture_is_a_valid_world`, `timeline_fixture_take_boundaries`,
+// `personal_timeline_take_zero_returns_empty_timeline`, and the two concrete
+// unit tests below. Matching proofs:
 // `ImplProofs.timeline-fixture-is-a-valid-world`,
 // `ImplProofs.personal-timeline-take-zero-any-session`,
 // `ImplProofs.personal-timeline-take-beyond-any-session`.
@@ -2661,6 +2662,34 @@ fn timeline_fixture_take_boundaries(case: TimelineWorldFixture) -> TestResult {
 	let full = spec_personal_timeline(&case.posts, &case.follows, &case.user, usize::MAX);
 
 	TestResult::from_bool(pids == full && full.len() <= beyond)
+}
+
+/// The `n = 0` boundary stage of `Step.get-personal-timeline`
+/// (`spec/Twitter.agda:555-564`) over the timeline fixture: `take 0` of the
+/// pipeline is the empty list, so a valid session always concludes
+/// `returned-timeline []` — the empty timeline — regardless of how many
+/// readable, followed, live posts the world holds. Mirrors
+/// `ImplProofs.personal-timeline-take-zero-any-session`.
+#[quickcheck]
+fn personal_timeline_take_zero_returns_empty_timeline(case: TimelineWorldFixture) -> TestResult {
+	let mut conn = seed_timeline_fixture(&case);
+	// The world's untruncated pipeline output, for the failure message only:
+	// it shows how many readable, followed, live posts the seeded world held.
+	let full = spec_personal_timeline(&case.posts, &case.follows, &case.user, usize::MAX);
+	match read_personal_timeline(&mut conn, case.sid, 0) {
+		Ok(TimelineOutcome::Returned { pids }) if pids.is_empty() => TestResult::passed(),
+		Ok(TimelineOutcome::Returned { pids }) => TestResult::error(format!(
+			"take 0 returned a non-empty timeline {pids:?} in a world holding {} \
+			 readable, followed, live post(s); seeded world: {case:?}",
+			full.len()
+		)),
+		Ok(TimelineOutcome::Expired) => TestResult::error(format!(
+			"a valid session concluded expired for the n = 0 read; seeded world: {case:?}"
+		)),
+		Err(err) => TestResult::error(format!(
+			"the n = 0 read errored: {err}; seeded world: {case:?}"
+		)),
+	}
 }
 
 /// Concrete instance of `ImplProofs.personal-timeline-take-zero-any-session`
