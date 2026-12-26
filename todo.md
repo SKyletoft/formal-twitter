@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add optional timeline hydration on the backend: response serialization with an optional `tweets` map, `hydrate` support on timeline endpoints, and a batch tweet lookup endpoint, with tests and aligned `ImplProofs.agda` proofs
 - [ ] Configure `nix run` for the backend and frontend and verify flake packaging
 - [ ] Add an auth-aware frontend timeline selector for public, authenticated-global, and private timelines; wire timeline fetching with auth enforcement; reset or fall back on login, logout, and session expiry; add tests for auth-dependent selection and defaults
 - [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
@@ -244,6 +243,7 @@
 - [ ] Implement tweet reading in the formal Twitter Rust backend so public and followers-only visibility plus live/deleted status checks are enforced, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
 - [ ] Implement logout in the Rust backend to terminate the active session.
+- [ ] Verify and complete request/response encoding and all `Action`/`Command`/`Result` mappings from `spec/Interface.agda`; document a spec-derived request-field reference table for every endpoint and add unit tests asserting parsed fields, ordering, and framing match the spec
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
