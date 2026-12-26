@@ -293,9 +293,25 @@ pub fn schema_file_is_regular_readable(facts: SchemaFileFacts) -> bool {
 		&& !facts.is_directory
 }
 
+/// Filesystem facts used to confirm that the Diesel schema source has read
+/// permission and opens for reading without errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaReadPermissionFacts {
+	pub has_read_permission: bool,
+	pub opens_for_reading: bool,
+	pub reads_without_error: bool,
+}
+
+/// Confirms that `facts` show read permission and a successful open and read
+/// of the schema source file.
+pub fn schema_file_has_read_permission_and_opens(facts: SchemaReadPermissionFacts) -> bool {
+	facts.has_read_permission && facts.opens_for_reading && facts.reads_without_error
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
+	use std::io::Read;
 	use std::path::Path;
 	use std::sync::Arc;
 
@@ -303,8 +319,9 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		SchemaFileFacts, identifier_before_first_paren_on_line, line_above_first_diesel_table,
-		line_above_replies_table, lines_between_replies_and_preceding_table,
+		SchemaFileFacts, SchemaReadPermissionFacts, identifier_before_first_paren_on_line,
+		line_above_first_diesel_table, line_above_replies_table,
+		lines_between_replies_and_preceding_table, schema_file_has_read_permission_and_opens,
 		schema_file_is_regular_readable, schema_line_32_verbatim, schema_line_verbatim,
 		schema_lines_in_range, table_declaration_in_line_range,
 	};
@@ -1644,5 +1661,129 @@ mod tests {
 	#[quickcheck]
 	fn prop_schema_file_confirmation_requires_regular(facts: SchemaFileFacts) -> bool {
 		facts.is_regular_file || !schema_file_is_regular_readable(facts)
+	}
+
+	fn actual_schema_read_permission_facts() -> SchemaReadPermissionFacts {
+		use std::os::unix::fs::PermissionsExt;
+
+		let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("src")
+			.join("schema.rs");
+		let metadata = std::fs::metadata(&path).expect("schema.rs metadata must be readable");
+		let has_read_permission = metadata.permissions().mode() & 0o444 != 0;
+		let opened = std::fs::File::open(&path);
+		let opens_for_reading = opened.is_ok();
+		let reads_without_error = opened.is_ok_and(|mut file| {
+			let mut contents = Vec::new();
+			file.read_to_end(&mut contents).is_ok()
+		});
+		SchemaReadPermissionFacts {
+			has_read_permission,
+			opens_for_reading,
+			reads_without_error,
+		}
+	}
+
+	impl Arbitrary for SchemaReadPermissionFacts {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				has_read_permission: bool::arbitrary(g),
+				opens_for_reading: bool::arbitrary(g),
+				reads_without_error: bool::arbitrary(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	fn expected_schema_read_permission_confirmation(facts: SchemaReadPermissionFacts) -> bool {
+		facts.has_read_permission && facts.opens_for_reading && facts.reads_without_error
+	}
+
+	// Mirrors ImplProofs.real-schema-file-read-permission-matches-spec-post-table:
+	// the real schema.rs has read permission and opens and reads without errors
+	// for the Diesel storage table of spec Post records (spec/Twitter.agda:47-56).
+	#[test]
+	fn confirms_real_schema_file_has_read_permission_and_opens() {
+		let facts = actual_schema_read_permission_facts();
+		assert_eq!(
+			facts,
+			SchemaReadPermissionFacts {
+				has_read_permission: true,
+				opens_for_reading: true,
+				reads_without_error: true,
+			}
+		);
+		assert!(schema_file_has_read_permission_and_opens(facts));
+	}
+
+	// Mirrors ImplProofs.schema-read-permission-rejected-facts-match-spec-post-table:
+	// facts lacking read permission, an open, or a successful read are not
+	// confirmed for spec Post table storage.
+	#[test]
+	fn rejects_missing_read_permission_or_failed_open_or_read_facts() {
+		let rejected = [
+			SchemaReadPermissionFacts {
+				has_read_permission: false,
+				opens_for_reading: true,
+				reads_without_error: true,
+			},
+			SchemaReadPermissionFacts {
+				has_read_permission: true,
+				opens_for_reading: false,
+				reads_without_error: true,
+			},
+			SchemaReadPermissionFacts {
+				has_read_permission: true,
+				opens_for_reading: true,
+				reads_without_error: false,
+			},
+		];
+		for facts in rejected {
+			assert!(!schema_file_has_read_permission_and_opens(facts));
+		}
+	}
+
+	// Mirrors ImplProofs.schema-read-permission-confirmation-matches-spec-post-table:
+	// confirmation holds exactly when read permission, open-for-reading, and
+	// error-free reading hold for the schema source storing spec Post records.
+	#[quickcheck]
+	fn prop_schema_read_permission_confirmation_matches_facts(
+		facts: SchemaReadPermissionFacts,
+	) -> bool {
+		schema_file_has_read_permission_and_opens(facts)
+			== expected_schema_read_permission_confirmation(facts)
+	}
+
+	// Mirrors ImplProofs.schema-read-permission-confirmation-requires-read-permission:
+	// schema source facts without read permission are never confirmed for spec
+	// Post table storage.
+	#[quickcheck]
+	fn prop_schema_read_permission_confirmation_requires_read_permission(
+		facts: SchemaReadPermissionFacts,
+	) -> bool {
+		facts.has_read_permission || !schema_file_has_read_permission_and_opens(facts)
+	}
+
+	// Mirrors ImplProofs.schema-read-permission-confirmation-requires-open:
+	// schema source facts that do not open for reading are never confirmed for
+	// spec Post table storage.
+	#[quickcheck]
+	fn prop_schema_read_permission_confirmation_requires_open(
+		facts: SchemaReadPermissionFacts,
+	) -> bool {
+		facts.opens_for_reading || !schema_file_has_read_permission_and_opens(facts)
+	}
+
+	// Mirrors ImplProofs.schema-read-permission-confirmation-requires-successful-read:
+	// schema source facts whose read fails are never confirmed for spec Post
+	// table storage.
+	#[quickcheck]
+	fn prop_schema_read_permission_confirmation_requires_successful_read(
+		facts: SchemaReadPermissionFacts,
+	) -> bool {
+		facts.reads_without_error || !schema_file_has_read_permission_and_opens(facts)
 	}
 }

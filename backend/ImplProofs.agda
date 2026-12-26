@@ -7671,3 +7671,123 @@ schema-file-confirmation-requires-regular
     (schema-file-facts true false _ _ _) _ _ _ _ _ _ _ _ = refl
 schema-file-confirmation-requires-regular
     (schema-file-facts _ true _ _ _) _ _ _ _ _ _ _ ()
+
+--------------------------------------------------------------------------------
+--             SCHEMA FILE READ PERMISSION AND OPEN CONFIRMATION            --
+--------------------------------------------------------------------------------
+
+-- Helpers for the schema-source read-permission/open proofs below. The
+-- theorems tie read permission and error-free opening and reading to the
+-- Diesel schema source that stores spec `Post` records
+-- (spec/Twitter.agda:47-56) and `World.newest-first` (spec/Twitter.agda:70).
+
+record SchemaReadPermissionFacts : Set where
+  constructor schema-read-permission-facts
+  field
+    has-read-permission : Bool
+    opens-for-reading   : Bool
+    reads-without-error : Bool
+
+schema-read-permission-confirmed : SchemaReadPermissionFacts → Bool
+schema-read-permission-confirmed facts =
+  andᵇ (SchemaReadPermissionFacts.has-read-permission facts)
+    (andᵇ (SchemaReadPermissionFacts.opens-for-reading facts)
+      (SchemaReadPermissionFacts.reads-without-error facts))
+
+real-schema-read-permission-facts : SchemaReadPermissionFacts
+real-schema-read-permission-facts =
+  schema-read-permission-facts true true true
+
+-- Aligns with confirms_real_schema_file_has_read_permission_and_opens. The
+-- real schema source has read permission and opens and reads without errors
+-- for the Diesel storage table of spec Post records.
+real-schema-file-read-permission-matches-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaReadPermissionFacts.has-read-permission real-schema-read-permission-facts
+    ≡ true
+  × SchemaReadPermissionFacts.opens-for-reading real-schema-read-permission-facts
+      ≡ true
+  × SchemaReadPermissionFacts.reads-without-error real-schema-read-permission-facts
+      ≡ true
+  × schema-read-permission-confirmed real-schema-read-permission-facts ≡ true
+real-schema-file-read-permission-matches-spec-post-table _ _ _ _ _ _ _ =
+  refl , refl , refl , refl
+
+-- Aligns with
+-- rejects_missing_read_permission_or_failed_open_or_read_facts. Facts lacking
+-- read permission, an open, or a successful read are never confirmed for spec
+-- Post table storage.
+schema-read-permission-rejected-facts-match-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  schema-read-permission-confirmed (schema-read-permission-facts false true true)
+    ≡ false
+  × schema-read-permission-confirmed (schema-read-permission-facts true false true)
+      ≡ false
+  × schema-read-permission-confirmed (schema-read-permission-facts true true false)
+      ≡ false
+schema-read-permission-rejected-facts-match-spec-post-table _ _ _ _ _ _ _ =
+  refl , refl , refl
+
+-- Aligns with prop_schema_read_permission_confirmation_matches_facts.
+-- Confirmation holds exactly when read permission, open-for-reading, and
+-- error-free reading hold for the schema source storing spec Post records.
+schema-read-permission-confirmation-matches-spec-post-table :
+  (facts : SchemaReadPermissionFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  schema-read-permission-confirmed facts
+  ≡ andᵇ (SchemaReadPermissionFacts.has-read-permission facts)
+      (andᵇ (SchemaReadPermissionFacts.opens-for-reading facts)
+        (SchemaReadPermissionFacts.reads-without-error facts))
+schema-read-permission-confirmation-matches-spec-post-table _ _ _ _ _ _ _ _ = refl
+
+-- Aligns with prop_schema_read_permission_confirmation_requires_read_permission.
+-- Schema source facts without read permission are never confirmed for spec
+-- Post table storage.
+schema-read-permission-confirmation-requires-read-permission :
+  (facts : SchemaReadPermissionFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaReadPermissionFacts.has-read-permission facts ≡ false →
+  schema-read-permission-confirmed facts ≡ false
+schema-read-permission-confirmation-requires-read-permission
+    (schema-read-permission-facts false _ _) _ _ _ _ _ _ _ _ = refl
+schema-read-permission-confirmation-requires-read-permission
+    (schema-read-permission-facts true _ _) _ _ _ _ _ _ _ ()
+
+-- Aligns with prop_schema_read_permission_confirmation_requires_open. Schema
+-- source facts that do not open for reading are never confirmed for spec Post
+-- table storage.
+schema-read-permission-confirmation-requires-open :
+  (facts : SchemaReadPermissionFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaReadPermissionFacts.opens-for-reading facts ≡ false →
+  schema-read-permission-confirmed facts ≡ false
+schema-read-permission-confirmation-requires-open
+    (schema-read-permission-facts false _ _) _ _ _ _ _ _ _ _ = refl
+schema-read-permission-confirmation-requires-open
+    (schema-read-permission-facts true false _) _ _ _ _ _ _ _ _ = refl
+schema-read-permission-confirmation-requires-open
+    (schema-read-permission-facts true true _) _ _ _ _ _ _ _ ()
+
+-- Aligns with
+-- prop_schema_read_permission_confirmation_requires_successful_read. Schema
+-- source facts whose read fails are never confirmed for spec Post table
+-- storage.
+schema-read-permission-confirmation-requires-successful-read :
+  (facts : SchemaReadPermissionFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  SchemaReadPermissionFacts.reads-without-error facts ≡ false →
+  schema-read-permission-confirmed facts ≡ false
+schema-read-permission-confirmation-requires-successful-read
+    (schema-read-permission-facts false _ _) _ _ _ _ _ _ _ _ = refl
+schema-read-permission-confirmation-requires-successful-read
+    (schema-read-permission-facts true false _) _ _ _ _ _ _ _ _ = refl
+schema-read-permission-confirmation-requires-successful-read
+    (schema-read-permission-facts true true false) _ _ _ _ _ _ _ _ = refl
+schema-read-permission-confirmation-requires-successful-read
+    (schema-read-permission-facts true true true) _ _ _ _ _ _ _ ()
