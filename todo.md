@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm that `stat` is available inside the project's Nix devShell
 - [ ] List the contents of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/` to see whether `schema.rs` appears in the directory listing.
 - [ ] If `stat` is missing from the Nix devShell, add `coreutils` to the devShell build inputs in `flake.nix`
 - [ ] Use `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` to confirm the path exists on disk and inspect its file type, size, and permissions.
@@ -244,6 +243,7 @@
 - [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
 - [ ] Report whether a `stat` executable is available on the system PATH [needs to be split into smaller tasks]
 - [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
+- [ ] Confirm `stat` is executable by running `stat --version`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
