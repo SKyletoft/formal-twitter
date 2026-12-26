@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify the `replies` schema declaration builds and lints with `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` in the Nix devShell.
 - [ ] Verify `backend/src/schema.rs` formatting with `cargo fmt` and `cargo fmt -- --check` in the Nix devShell.
 - [ ] Confirm the `replies` comment in `backend/src/schema.rs` uses valid Rust comment syntax, matches the existing schema comment style, and leaves the `diesel::table!` macro body unchanged.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `parent_id -> Integer`.
@@ -244,6 +243,7 @@
 - [ ] Verify `backend/src/schema.rs` has both required statements in the comment immediately above the `replies` `diesel::table!` macro and that no unrelated changes were made.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `UNIQUE (child_id)` constraint and that the `replies` migration is authoritative.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `STRICT` enforcement and that the `replies` migration is authoritative.
+- [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's foreign keys to `posts(id)` and that the `replies` migration is authoritative.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
