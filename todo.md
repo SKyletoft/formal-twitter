@@ -1,9 +1,8 @@
 # Tasks
 
-- [ ] Add a Diesel SQLite migration pair creating a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
-- [ ] Add a `diesel::table!` declaration for `posts` in `backend/src/schema.rs` mapping `id`, `author`, `text`, `visibility`, `status`, and nullable `parent_id` to matching Diesel SQL types.
-- [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
-- [ ] Add a `diesel::table!` declaration for `replies` in `backend/src/schema.rs` mapping `parent_id` and `child_id` to matching Diesel SQL types.
+- [ ] Inspect the backend migration defining the `replies` table and confirm that `parent_id` and `child_id` are non-null SQLite `INTEGER` columns whose matching Diesel SQL type is `Integer`.
+- [ ] Add a `diesel::table!` declaration for the `replies` table in `backend/src/schema.rs` with composite primary key `(parent_id, child_id)` and columns `parent_id -> Integer` and `child_id -> Integer`.
+- [ ] Add a comment in `backend/src/schema.rs` noting that the `replies` migration is authoritative for the `CHECK (parent_id <> child_id)` constraint, the `UNIQUE` constraint on `child_id`, the foreign keys to `posts(id)`, and STRICT table enforcement, which Diesel does not represent.
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
 - [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
 - [ ] Implement a SQLite post loader in the Rust backend that reads every `posts` row and returns `Post` values containing author, text, visibility, and live/deleted status, reporting malformed stored values as errors.
