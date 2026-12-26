@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Report the exit code of `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Run `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and record whether it exits successfully
 - [ ] Verify that `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src` exists and report whether it is a directory
 - [ ] Report the permissions, ownership, and timestamps shown by `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
@@ -244,6 +243,7 @@
 - [ ] Verify that the path `/home/u3836/git` exists on the filesystem
 - [ ] Verify that the path `/home/u3836` exists on the filesystem
 - [ ] Verify that the path `/home/u3836/git/formal-twitter.git/maki-loop-8` exists on the filesystem
+- [ ] Verify that the path `/home/u3836/git/formal-twitter.git` exists on the filesystem
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
