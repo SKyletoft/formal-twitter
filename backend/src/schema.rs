@@ -197,6 +197,28 @@ pub fn tables_starting_with_n(schema_lines: &[&str]) -> Vec<(String, usize)> {
 		.collect()
 }
 
+fn starts_with_r_or_lowercase(block: &DieselTableBlock) -> bool {
+	block
+		.name
+		.chars()
+		.next()
+		.is_some_and(|ch| ch == 'R' || ch == 'r')
+}
+
+/// Lists every table name declared by a `diesel::table!` macro in
+/// `schema_lines` whose name begins with ASCII `R` or `r`, paired with the
+/// 1-based line number of the macro's `diesel::table!` declaration line (the
+/// same start-line convention as [`table_declaration_in_line_range`]) and
+/// preserving declaration order. Only parsed `diesel::table!` declarations are
+/// reported.
+pub fn tables_starting_with_r(schema_lines: &[&str]) -> Vec<(String, usize)> {
+	diesel_table_blocks(schema_lines)
+		.into_iter()
+		.filter(starts_with_r_or_lowercase)
+		.map(|block| (block.name, block.start + 1))
+		.collect()
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
@@ -208,7 +230,7 @@ mod tests {
 	use super::{
 		diesel_table_blocks, line_above_first_diesel_table, line_above_replies_table,
 		lines_between_replies_and_preceding_table, table_declaration_in_line_range,
-		tables_starting_with_n,
+		tables_starting_with_n, tables_starting_with_r,
 	};
 	use crate::database::Database;
 	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
@@ -1239,6 +1261,255 @@ mod tests {
 	) -> bool {
 		let (lines, _) = render_n_prefixed_schema_parts(&case.parts);
 		let listed = tables_starting_with_n(&as_refs(&lines));
+		listed.windows(2).all(|pair| pair[0].1 < pair[1].1)
+	}
+
+	fn r_prefixed_table_name(g: &mut Gen) -> String {
+		let suffix = u64::arbitrary(g) % 10_000;
+		match u8::arbitrary(g) % 4 {
+			0 => format!("R{suffix}"),
+			1 => format!("Replies_{suffix}"),
+			2 => format!("r_{suffix}"),
+			_ => format!("replies_{suffix}"),
+		}
+	}
+
+	fn non_r_prefixed_table_name(g: &mut Gen) -> String {
+		let suffix = u64::arbitrary(g) % 10_000;
+		match u8::arbitrary(g) % 5 {
+			0 => format!("notes_{suffix}"),
+			1 => format!("posts_{suffix}"),
+			2 => format!("Accounts{suffix}"),
+			3 => format!("my_replies_{suffix}"),
+			_ => format!("table_{suffix}"),
+		}
+	}
+
+	fn mixed_r_table_name(g: &mut Gen) -> String {
+		if bool::arbitrary(g) {
+			r_prefixed_table_name(g)
+		} else {
+			non_r_prefixed_table_name(g)
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	enum GeneratedRPrefixedSchemaPart {
+		Line(String),
+		Table { name: String, inline: bool },
+	}
+
+	impl Arbitrary for GeneratedRPrefixedSchemaPart {
+		fn arbitrary(g: &mut Gen) -> Self {
+			if bool::arbitrary(g) {
+				Self::Line(gap_line(g))
+			} else {
+				Self::Table {
+					name: mixed_r_table_name(g),
+					inline: bool::arbitrary(g),
+				}
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedRPrefixedSchemaCase {
+		parts: Vec<GeneratedRPrefixedSchemaPart>,
+	}
+
+	impl Arbitrary for GeneratedRPrefixedSchemaCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let length = usize::arbitrary(g) % 5;
+			Self {
+				parts: (0..length)
+					.map(|_| GeneratedRPrefixedSchemaPart::arbitrary(g))
+					.collect(),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedNonRPrefixedSchemaCase {
+		parts: Vec<GeneratedRPrefixedSchemaPart>,
+	}
+
+	impl Arbitrary for GeneratedNonRPrefixedSchemaCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let length = usize::arbitrary(g) % 5;
+			Self {
+				parts: (0..length)
+					.map(|_| {
+						if bool::arbitrary(g) {
+							GeneratedRPrefixedSchemaPart::Line(gap_line(g))
+						} else {
+							GeneratedRPrefixedSchemaPart::Table {
+								name: non_r_prefixed_table_name(g),
+								inline: bool::arbitrary(g),
+							}
+						}
+					})
+					.collect(),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	fn render_r_prefixed_schema_parts(
+		parts: &[GeneratedRPrefixedSchemaPart],
+	) -> (Vec<String>, Vec<(String, usize)>) {
+		let mut lines = Vec::new();
+		let mut expected = Vec::new();
+		for part in parts {
+			match part {
+				GeneratedRPrefixedSchemaPart::Line(line) => lines.push(line.clone()),
+				GeneratedRPrefixedSchemaPart::Table { name, inline } => {
+					let start_line = lines.len() + 1;
+					if name.starts_with('R') || name.starts_with('r') {
+						expected.push((name.clone(), start_line));
+					}
+					if *inline {
+						lines.push(inline_table_line(name));
+					} else {
+						lines.extend(table_block_lines(name, "id", &["id"]));
+					}
+				}
+			}
+		}
+		(lines, expected)
+	}
+
+	// Mirrors ImplProofs.real-schema-r-prefixed-tables: schema.rs declares
+	// accounts, post_order, posts, and replies; only replies begins with R, and
+	// its macro starts on line 42. The replies table is the storage counterpart
+	// of the spec's Post.replies, whose row invariants are proved in
+	// ImplProofs.reply-rows-satisfy-spec-reply-invariants.
+	#[test]
+	fn reports_r_prefixed_tables_in_real_schema() {
+		assert_eq!(
+			tables_starting_with_r(&schema_lines()),
+			vec![("replies".to_owned(), 42)]
+		);
+	}
+
+	// Mirrors ImplProofs.lists-r-prefixed-tables-with-start-lines: uppercase-
+	// and lowercase-R table declarations are reported with the 1-based macro
+	// start line in declaration order, while comments and nonmatching names are
+	// excluded.
+	#[test]
+	fn lists_r_prefixed_tables_with_their_start_lines_in_order() {
+		let lines = vec![
+			"// diesel::table! { CommentedTable (id) { id -> Integer, } }".to_owned(),
+			"diesel::table! {".to_owned(),
+			"\tRTop (id) {".to_owned(),
+			"\t\tid -> Integer,".to_owned(),
+			"\t}".to_owned(),
+			"}".to_owned(),
+			"".to_owned(),
+			inline_table_line("Replies"),
+			"diesel::table! {".to_owned(),
+			"\tposts (id) {".to_owned(),
+			"\t\tid -> Integer,".to_owned(),
+			"\t}".to_owned(),
+			"}".to_owned(),
+			"diesel::table! {".to_owned(),
+			"\treplies (parent_id, child_id) {".to_owned(),
+			"\t\tparent_id -> Integer,".to_owned(),
+			"\t\tchild_id -> Integer,".to_owned(),
+			"\t}".to_owned(),
+			"}".to_owned(),
+			"diesel::table! {".to_owned(),
+			"\tposts_replies (id) {".to_owned(),
+			"\t\tid -> Integer,".to_owned(),
+			"\t}".to_owned(),
+			"}".to_owned(),
+			"diesel::table! {".to_owned(),
+			"\tr_after (id) {".to_owned(),
+			"\t\tid -> Integer,".to_owned(),
+			"\t}".to_owned(),
+			"}".to_owned(),
+		];
+		assert_eq!(
+			tables_starting_with_r(&as_refs(&lines)),
+			vec![
+				("RTop".to_owned(), 2),
+				("Replies".to_owned(), 8),
+				("replies".to_owned(), 14),
+				("r_after".to_owned(), 25),
+			]
+		);
+	}
+
+	// Mirrors ImplProofs.comments-and-non-r-ignored: commented-out macro text,
+	// constants, and table names with R or r only in a later position are not
+	// reported.
+	#[test]
+	fn ignores_comments_and_non_r_prefixed_table_names() {
+		let lines = [
+			"// diesel::table! { Replies (id) { id -> Integer, } }",
+			"const R: u8 = 0;",
+			"diesel::table! { posts (id) { id -> Integer, } }",
+			"diesel::table! { posts_replies (id) { id -> Integer, } }",
+			"diesel::table! { accounts (id) { id -> Integer, } }",
+		];
+		assert_eq!(tables_starting_with_r(&lines), Vec::new());
+	}
+
+	// Mirrors ImplProofs.non-r-prefixed-tables-are-excluded: schemas with only
+	// non-R table names produce an empty listing.
+	#[test]
+	fn reports_no_r_prefixed_tables_when_none_are_declared() {
+		let mut lines = table_block_lines("accounts", "username", &["username"]);
+		lines.extend(table_block_lines("posts", "id", &["id"]));
+		assert_eq!(tables_starting_with_r(&as_refs(&lines)), Vec::new());
+	}
+
+	// Mirrors ImplProofs.r-prefixed-tables-match-schema-listing: generated
+	// schemas mixing R- and r-prefixed names, nonmatching names, comments, and
+	// inline or multi-line blocks report exactly the R-prefixed declarations
+	// with their macro starting line numbers.
+	#[quickcheck]
+	fn prop_r_prefixed_tables_match_generated_schema(case: GeneratedRPrefixedSchemaCase) -> bool {
+		let (lines, expected) = render_r_prefixed_schema_parts(&case.parts);
+		tables_starting_with_r(&as_refs(&lines)) == expected
+	}
+
+	// Mirrors ImplProofs.r-prefixed-table-names-start-with-r: every reported
+	// table name begins with uppercase R or lowercase r.
+	#[quickcheck]
+	fn prop_r_prefixed_table_names_start_with_r(case: GeneratedRPrefixedSchemaCase) -> bool {
+		let (lines, _) = render_r_prefixed_schema_parts(&case.parts);
+		tables_starting_with_r(&as_refs(&lines))
+			.iter()
+			.all(|(name, _)| name.starts_with('R') || name.starts_with('r'))
+	}
+
+	// Mirrors ImplProofs.non-r-prefixed-tables-are-excluded: schemas without
+	// any R- or r-prefixed table name produce an empty listing.
+	#[quickcheck]
+	fn prop_non_r_prefixed_tables_are_not_listed(case: GeneratedNonRPrefixedSchemaCase) -> bool {
+		let (lines, _) = render_r_prefixed_schema_parts(&case.parts);
+		tables_starting_with_r(&as_refs(&lines)).is_empty()
+	}
+
+	// Mirrors ImplProofs.r-prefixed-table-start-lines-increase: reported
+	// starting line numbers strictly increase in declaration order.
+	#[quickcheck]
+	fn prop_r_prefixed_table_start_lines_are_strictly_increasing(
+		case: GeneratedRPrefixedSchemaCase,
+	) -> bool {
+		let (lines, _) = render_r_prefixed_schema_parts(&case.parts);
+		let listed = tables_starting_with_r(&as_refs(&lines));
 		listed.windows(2).all(|pair| pair[0].1 < pair[1].1)
 	}
 }

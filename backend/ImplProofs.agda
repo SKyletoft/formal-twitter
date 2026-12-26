@@ -7376,3 +7376,249 @@ comment-lines =
 comments-and-lowercase-n-ignored :
   tables-starting-with-n-lines comment-lines ≡ []
 comments-and-lowercase-n-ignored = refl
+
+--------------------------------------------------------------------------------
+--              DIESEL SCHEMA R-PREFIXED TABLE LISTING                       --
+--------------------------------------------------------------------------------
+
+-- Aligns with reports_r_prefixed_tables_in_real_schema. Filtering the four
+-- diesel::table! declarations in backend/src/schema.rs by names beginning
+-- with ASCII R or r leaves only `replies` (macro lines 42-47), the storage
+-- table for the spec's Post.replies field (spec/Twitter.agda:55), whose row
+-- invariants are established in reply-rows-satisfy-spec-reply-invariants.
+starts-with-R-string : String → Bool
+starts-with-R-string s with toList s
+... | 'R' ∷ _ = true
+... | 'r' ∷ _ = true
+... | _       = false
+
+real-schema-r-prefixed-tables :
+  filterᵇ (λ d → starts-with-R-string (SchemaTableDeclaration.table-name d))
+    schema-table-declarations ≡
+  schema-table-declaration "replies" 42 47 ∷ []
+real-schema-r-prefixed-tables = refl
+
+-- The first character of a parsed table name selects R- or r-prefixed tables.
+starts-with-R-char : Line → Bool
+starts-with-R-char ('R' ∷ _) = true
+starts-with-R-char ('r' ∷ _) = true
+starts-with-R-char _ = false
+
+keep-r-block : ParsedTableBlock → Bool
+keep-r-block b = starts-with-R-char (ParsedTableBlock.block-name b)
+
+tables-from-r : Nat → Nat → List Line → List (Line ×ₛ Nat)
+tables-from-r fuel lineNo lines =
+  map block-entry (filterᵇ keep-r-block (parse-blocks-from fuel lineNo lines))
+
+tables-starting-with-r-lines : List Line → List (Line ×ₛ Nat)
+tables-starting-with-r-lines lines = tables-from-r (length lines) 1 lines
+
+expected-r-listing : Nat → List GeneratedSchemaPart → List (Line ×ₛ Nat)
+expected-r-listing lineNo [] = []
+expected-r-listing lineNo (gap-line _ _ ∷ rest) =
+  expected-r-listing (suc lineNo) rest
+expected-r-listing lineNo (table-decl name _ inline ∷ rest)
+  with starts-with-R-char name
+... | true =
+      (name , lineNo) ∷ expected-r-listing (next-line inline lineNo) rest
+... | false = expected-r-listing (next-line inline lineNo) rest
+
+parse-render-matches-r :
+  (parts : List GeneratedSchemaPart) (lineNo fuel : Nat) →
+  length (render-schema-parts parts) ≤ fuel →
+  tables-from-r fuel lineNo (render-schema-parts parts)
+  ≡ expected-r-listing lineNo parts
+parse-render-matches-r [] lineNo zero _ = refl
+parse-render-matches-r [] lineNo (suc fuel) _ = refl
+parse-render-matches-r (gap-line line not-diesel ∷ parts) lineNo zero ()
+parse-render-matches-r (gap-line line not-diesel ∷ parts) lineNo (suc fuel)
+    (s≤s len≤)
+  rewrite not-diesel =
+  parse-render-matches-r parts (suc lineNo) fuel len≤
+parse-render-matches-r (table-decl name ne true ∷ parts) lineNo zero ()
+parse-render-matches-r (table-decl name ne true ∷ parts) lineNo (suc fuel)
+    (s≤s len≤)
+  rewrite starts-diesel-inline-helper name
+        | find-block-end-inline name (nonempty-all ne) lineNo
+            (render-schema-parts parts)
+        | extract-name-inline name ne (head-line (render-schema-parts parts))
+  with starts-with-R-char name
+... | true =
+      cong ((name , lineNo) ∷_)
+        (parse-render-matches-r parts (suc lineNo) fuel len≤)
+... | false = parse-render-matches-r parts (suc lineNo) fuel len≤
+parse-render-matches-r (table-decl name ne false ∷ parts) lineNo zero ()
+parse-render-matches-r (table-decl name ne false ∷ parts) lineNo (suc fuel)
+    (s≤s lenBound)
+  rewrite starts-diesel-multiline-helper name
+        | find-block-end-multiline name (nonempty-all ne) lineNo
+            (render-schema-parts parts)
+        | extract-name-multiline name ne
+  with starts-with-R-char name
+... | true =
+      cong ((name , lineNo) ∷_)
+        (parse-render-matches-r parts
+          (suc (suc (suc (suc (suc lineNo))))) fuel
+          (le-trans (le-suc4 (length (render-schema-parts parts))) lenBound))
+... | false =
+      parse-render-matches-r parts
+        (suc (suc (suc (suc (suc lineNo))))) fuel
+        (le-trans (le-suc4 (length (render-schema-parts parts))) lenBound)
+
+tables-starting-with-r-render-matches :
+  (parts : List GeneratedSchemaPart) →
+  tables-starting-with-r-lines (render-schema-parts parts)
+  ≡ expected-r-listing 1 parts
+tables-starting-with-r-render-matches parts =
+  parse-render-matches-r parts 1 (length (render-schema-parts parts))
+    (le-refl (length (render-schema-parts parts)))
+
+all-entries-start-with-R : List (Line ×ₛ Nat) → Bool
+all-entries-start-with-R [] = true
+all-entries-start-with-R ((name , _) ∷ rest) with starts-with-R-char name
+... | true = all-entries-start-with-R rest
+... | false = false
+
+expected-r-all-start-R : (lineNo : Nat) (parts : List GeneratedSchemaPart) →
+  all-entries-start-with-R (expected-r-listing lineNo parts) ≡ true
+expected-r-all-start-R lineNo [] = refl
+expected-r-all-start-R lineNo (gap-line _ _ ∷ parts) =
+  expected-r-all-start-R (suc lineNo) parts
+expected-r-all-start-R lineNo (table-decl name _ inline ∷ parts)
+  with starts-with-R-char name in eq
+... | true rewrite eq = expected-r-all-start-R (next-line inline lineNo) parts
+... | false = expected-r-all-start-R (next-line inline lineNo) parts
+
+r-prefixed-tables-match-schema-listing :
+  (parts : List GeneratedSchemaPart) →
+  tables-starting-with-r-lines (render-schema-parts parts)
+  ≡ expected-r-listing 1 parts
+r-prefixed-tables-match-schema-listing = tables-starting-with-r-render-matches
+
+r-prefixed-table-names-start-with-r :
+  (parts : List GeneratedSchemaPart) →
+  all-entries-start-with-R
+    (tables-starting-with-r-lines (render-schema-parts parts)) ≡ true
+r-prefixed-table-names-start-with-r parts =
+  trans
+    (cong all-entries-start-with-R
+      (tables-starting-with-r-render-matches parts))
+    (expected-r-all-start-R 1 parts)
+
+data AllTablesNonR : List GeneratedSchemaPart → Set where
+  all-non-r-nil : AllTablesNonR []
+  all-non-r-gap : {line : Line} {not-diesel : starts-diesel line ≡ false}
+    {rest : List GeneratedSchemaPart} →
+    AllTablesNonR rest → AllTablesNonR (gap-line line not-diesel ∷ rest)
+  all-non-r-table : {name : Line} {ne : NonEmptyIdent name}
+    {inline : Bool} {rest : List GeneratedSchemaPart} →
+    starts-with-R-char name ≡ false →
+    AllTablesNonR rest →
+    AllTablesNonR (table-decl name ne inline ∷ rest)
+
+expected-r-listing-empty : (lineNo : Nat) (parts : List GeneratedSchemaPart) →
+  AllTablesNonR parts → expected-r-listing lineNo parts ≡ []
+expected-r-listing-empty lineNo [] _ = refl
+expected-r-listing-empty lineNo (gap-line _ _ ∷ parts) (all-non-r-gap rest) =
+  expected-r-listing-empty (suc lineNo) parts rest
+expected-r-listing-empty lineNo (table-decl name ne inline ∷ parts)
+    (all-non-r-table not-r rest)
+  rewrite not-r = expected-r-listing-empty (next-line inline lineNo) parts rest
+
+non-r-prefixed-tables-are-excluded :
+  (parts : List GeneratedSchemaPart) → AllTablesNonR parts →
+  tables-starting-with-r-lines (render-schema-parts parts) ≡ []
+non-r-prefixed-tables-are-excluded parts all-non-r =
+  trans
+    (tables-starting-with-r-render-matches parts)
+    (expected-r-listing-empty 1 parts all-non-r)
+
+expected-r-starts-greater : (bound lineNo : Nat)
+  (parts : List GeneratedSchemaPart) →
+  bound <ₙ lineNo →
+  AllGreater bound
+    (map (λ entry → proj₂ entry) (expected-r-listing lineNo parts))
+expected-r-starts-greater bound lineNo [] _ = ag-empty
+expected-r-starts-greater bound lineNo (gap-line _ _ ∷ parts) lt =
+  expected-r-starts-greater bound (suc lineNo) parts
+    (le-trans lt (le-suc lineNo))
+expected-r-starts-greater bound lineNo (table-decl name _ inline ∷ parts) lt
+  with starts-with-R-char name
+... | true =
+      ag-cons lt
+        (expected-r-starts-greater bound (next-line inline lineNo) parts
+          (le-trans lt
+            (le-trans (le-suc lineNo) (next-line-greater inline lineNo))))
+... | false =
+      expected-r-starts-greater bound (next-line inline lineNo) parts
+        (le-trans lt
+          (le-trans (le-suc lineNo) (next-line-greater inline lineNo)))
+
+expected-r-starts-increase : (lineNo : Nat)
+  (parts : List GeneratedSchemaPart) →
+  StrictlyIncreasing
+    (map (λ entry → proj₂ entry) (expected-r-listing lineNo parts))
+expected-r-starts-increase lineNo [] = si-empty
+expected-r-starts-increase lineNo (gap-line _ _ ∷ parts) =
+  expected-r-starts-increase (suc lineNo) parts
+expected-r-starts-increase lineNo (table-decl name _ inline ∷ parts)
+  with starts-with-R-char name
+... | true =
+      si-cons lineNo
+        (expected-r-starts-greater lineNo (next-line inline lineNo) parts
+          (next-line-greater inline lineNo))
+        (expected-r-starts-increase (next-line inline lineNo) parts)
+... | false = expected-r-starts-increase (next-line inline lineNo) parts
+
+r-prefixed-table-start-lines-increase :
+  (parts : List GeneratedSchemaPart) →
+  StrictlyIncreasing
+    (map (λ entry → proj₂ entry)
+      (tables-starting-with-r-lines (render-schema-parts parts)))
+r-prefixed-table-start-lines-increase parts =
+  subst (λ entries →
+    StrictlyIncreasing (map (λ entry → proj₂ entry) entries))
+    (sym (tables-starting-with-r-render-matches parts))
+    (expected-r-starts-increase 1 parts)
+
+-- Concrete unit test inputs from backend/src/schema.rs.
+
+lists-r-lines : List Line
+lists-r-lines =
+  toList "// diesel::table! { CommentedTable (id) { id -> Integer, } }" ∷
+  multiline-table-lines (toList "RTop") ++ₗ
+  toList "" ∷
+  inline-table-line (toList "Replies") ∷
+  multiline-table-lines (toList "posts") ++ₗ
+  toList "diesel::table! {" ∷
+  ('\t' ∷ (toList "replies (parent_id, child_id) {")) ∷
+  toList "\t\tparent_id -> Integer," ∷
+  toList "\t\tchild_id -> Integer," ∷
+  toList "\t}" ∷
+  toList "}" ∷
+  multiline-table-lines (toList "posts_replies") ++ₗ
+  multiline-table-lines (toList "r_after")
+
+lists-r-expected : List (Line ×ₛ Nat)
+lists-r-expected =
+  (toList "RTop" , 2) ∷
+  (toList "Replies" , 8) ∷
+  (toList "replies" , 14) ∷
+  (toList "r_after" , 25) ∷ []
+
+lists-r-prefixed-tables-with-start-lines :
+  tables-starting-with-r-lines lists-r-lines ≡ lists-r-expected
+lists-r-prefixed-tables-with-start-lines = refl
+
+r-comment-lines : List Line
+r-comment-lines =
+  toList "// diesel::table! { Replies (id) { id -> Integer, } }" ∷
+  toList "const R: u8 = 0;" ∷
+  inline-table-line (toList "posts") ∷
+  inline-table-line (toList "posts_replies") ∷
+  inline-table-line (toList "accounts") ∷ []
+
+comments-and-non-r-ignored :
+  tables-starting-with-r-lines r-comment-lines ≡ []
+comments-and-non-r-ignored = refl
