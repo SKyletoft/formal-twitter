@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Extract only the first line from the output of `stat --version`
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [ ] Report whether a `stat` executable is available on the system PATH [needs to be split into smaller tasks]
@@ -244,6 +243,7 @@
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] State which `stat` implementation the `stat --version` output identifies
 - [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory. [needs to be split into smaller tasks]
+- [ ] Verify that the path `/home` can be opened as a directory without error
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
