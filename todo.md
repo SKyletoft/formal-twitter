@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Open `backend/src/schema.rs` and read line 31 to confirm it contains the text `diesel::table! {`.
+- [ ] Read line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report the full line verbatim.
+- [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the identifier written at the start of line 32 immediately before the first `(`.
+- [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the token on line 32 that comes after `diesel::table! {` on line 31 and before `(` on line 32.
+- [ ] Check line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and answer with the single token before `(id) {`, confirming or correcting `posts`.
 - [ ] Determine the closing brace line number of the `diesel::table!` macro invocation that starts on line 31 of `backend/src/schema.rs`.
 - [ ] Identify the table name and primary key declared inside the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
 - [ ] List all column definitions (name and type) contained in the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
