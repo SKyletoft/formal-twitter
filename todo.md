@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement a SQLite post-store round-trip operation that saves posts with authors, text, visibility, deletion status, parent links, reply references, and used post IDs into one database connection and reloads an equivalent post map and used-ID set.
 - [ ] Add unit tests verifying that the `posts`, `replies`, and `used_post_ids` migrations reject invalid visibility, invalid deletion status, missing authors, missing parent or child posts, duplicate reply children, self-replies, and duplicate used post IDs.
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/up.sql` containing `CREATE TABLE accounts` with `username TEXT NOT NULL COLLATE BINARY PRIMARY KEY`, `password TEXT NOT NULL`, and `default_visibility TEXT NOT NULL CHECK (default_visibility IN ('everyone','followers_only'))`, ending with `STRICT`
 - [ ] Add a `diesel::table!` block in `backend/src/schema.rs` defining `accounts (username)` with `username -> Text`, `password -> Text`, and `default_visibility -> Text`
@@ -244,6 +243,7 @@
 - [ ] Implement SQLite saving of the complete `used_post_ids` set, inserting missing identifiers and deleting identifiers no longer present while preserving existing post rows.
 - [ ] Implement SQLite loading of all `replies` rows into each parent post's `Post.replies` list and report missing post references as corruption errors.
 - [ ] Add unit tests in the Rust backend for loading and saving individual posts, covering every `Post` field and both live and deleted statuses.
+- [ ] Add network-level persistence integration tests verifying that posts saved with author, text, visibility, deletion status, parent, replies, and used IDs survive closing and reopening the SQLite database, with matching proofs in `backend/ImplProofs.agda` for internal persistence functions.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
