@@ -244,6 +244,7 @@
 - [ ] Implement SQLite loading and saving for accounts and sessions, including default visibility, session statuses, used session IDs, and duplicate-username handling.
 - [ ] Implement SQLite loading and saving for posts and replies, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
 - [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
+- [ ] Implement reconstruction of a complete `World` from SQLite, including newest-first post ordering and validation against all `World` invariants.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
