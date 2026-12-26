@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Check whether the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk
 - [ ] Confirm whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a regular file (not a directory or broken symlink)
 - [ ] Open `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading and confirm access is granted
 - [ ] Verify that reading the first line of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` returns content without an error
@@ -169,6 +168,7 @@
 - [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
 - [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
 - [ ] Open the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading
+- [ ] Check whether the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
