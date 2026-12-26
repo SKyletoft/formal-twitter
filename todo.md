@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sm", "Sn", "So", "Sp", "Sq", or "Sr", together with its starting line number.
+- [ ] Read lines 31–40 of backend/src/schema.rs in the current worktree
+- [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
+- [ ] Extract the table name token written between `diesel::table! {` and `(` inside the block on lines 31–40 of backend/src/schema.rs
+- [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
+- [ ] Report whether the first letter of the table name declared on line 32 of backend/src/schema.rs is `T`
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Ss", "St", "Su", "Sv", "Sw", "Sx", "Sy", or "Sz", together with its starting line number.
 - [ ] Search all files under `backend/migrations` for the case-insensitive string `CREATE TABLE` and report every matching file path with line numbers.
 - [ ] Search all files under `backend/migrations` for the case-insensitive identifier `replies` and report every matching file path with line numbers.
