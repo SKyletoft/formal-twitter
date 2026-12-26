@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Open `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and locate line 32
 - [ ] Copy the exact text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, preserving all whitespace, punctuation, and characters
 - [ ] Output the copied text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim as the final answer
 - [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the token on line 32 that comes after `diesel::table! {` on line 31 and before `(` on line 32.
@@ -206,3 +205,4 @@
 - [x] Read lines 36–40 of backend/src/schema.rs in /home/u3836/git/formal-twitter.git/maki-loop-8 and report their contents
 - [x] Verify that the file `backend/src/schema.rs` exists in the repository worktree and is readable.
 - [x] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the identifier written at the start of line 32 immediately before the first `(`.
+- [x] Open `backend/src/schema.rs` and read line 31 to confirm it contains the text `diesel::table! {`.
