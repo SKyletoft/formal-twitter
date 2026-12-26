@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
 - [ ] State which `stat` implementation the `stat --version` output identifies
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
@@ -235,6 +234,7 @@
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory. [needs to be split into smaller tasks]
+- [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
