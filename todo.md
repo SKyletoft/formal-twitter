@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Run the shell command `test -d /home` and record the exit status it returns.
+- [ ] Run `command -v stat` in a shell and capture its output
+- [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
+- [ ] Determine the absolute path of the `stat` executable using `command -v stat`
+- [ ] Confirm `stat` is executable by running `stat --version`
+- [ ] Report whether a `stat` executable is available on the system PATH
 - [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
 - [ ] Interpret a nonzero exit status from `test -d /home` as indicating that `/home` is missing or not a directory.
 - [ ] Confirm that `stat` is available inside the project's Nix devShell
