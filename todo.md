@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement SQLite loading of `used_post_ids` into a `BTreeSet<PostId>` and reject rows that are not parseable as canonical post identifiers.
 - [ ] Add unit tests in the Rust backend for loading and saving individual posts, covering every `Post` field and both live and deleted statuses.
 - [ ] Add unit tests in the Rust backend for loading and saving reply references, including multiple replies to one post and rejection of duplicate, self-referential, or missing-post reply rows.
 - [ ] Add unit tests in the Rust backend for loading and saving parent links, including posts with no parent, posts with a valid parent, and rows with missing parent references.
@@ -244,6 +243,7 @@
 - [ ] Implement a SQLite post saver that inserts or updates one row in `posts` with author, text, visibility, deletion status, and parent ID while enforcing foreign-key and status constraints.
 - [ ] Implement a SQLite post loader in the Rust backend that reads every `posts` row and returns `Post` values containing author, text, visibility, and live/deleted status, reporting malformed stored values as errors.
 - [ ] Implement SQLite saving of the complete `used_post_ids` set, inserting missing identifiers and deleting identifiers no longer present while preserving existing post rows.
+- [ ] Implement SQLite loading of `posts.parent_id` into `Post.parent` as an optional post identifier and report references to missing parent posts as corruption errors.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
