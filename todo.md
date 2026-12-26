@@ -244,6 +244,7 @@
 - [ ] In `backend/src/schema.rs`, add a `diesel::table!` block for the `replies` table keyed by the composite primary key `(parent_id, child_id)`.
 - [ ] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` block defining the `replies` table begins
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with C or D, with its starting line number.
+- [ ] Report the exact line number where the `diesel::table!` block for the `replies` table begins in `backend/src/schema.rs`, if such a block exists.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
