@@ -14,9 +14,11 @@ use quickcheck::{Arbitrary, Gen, TestResult};
 use quickcheck_macros::quickcheck;
 use rocket::http::{ContentType, Status};
 
-use formal_twitter::api::post_tweet_response;
+use formal_twitter::api::{post_tweet_response, private_timeline_response};
 use formal_twitter::db::{MIGRATIONS, establish};
-use formal_twitter::posts::{Post, PostStatus, PublishOutcome, publish};
+use formal_twitter::posts::{
+	Post, PostStatus, PublishOutcome, TimelineOutcome, publish, read_personal_timeline,
+};
 use formal_twitter::schema::{accounts, follows, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
@@ -1894,4 +1896,287 @@ fn post_tweet_expired_maps_to_session_expired(pid: i64) -> TestResult {
 		"{\"error\": \"session_expired\"}".to_string(),
 	);
 	TestResult::from_bool(expired == expected && expired.0 != created.0)
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/private-timeline: the personal timeline
+// (Step.get-personal-timeline / Step.failed-access)
+//
+// The route wires `spec/Interface.agda`'s `private-timeline` action over
+// HTTP: it parses the `show tk ∷ show len ∷ []` body (lines 162-171), runs
+// `read-personal-timeline` (`from-input`, line 347), and maps the outcome —
+// `returned-timeline xs` → 200 `{"timeline": [...]}` (`to-output`/
+// `to-response`, lines 335, 258-267, with `show-tweets`'s bare-id rendering,
+// lines 219-222), `expired` → 401 `{"error": "session_expired"}` (lines 332,
+// 240-248). The properties below have matching proofs in `ImplProofs.agda`
+// (`private-timeline-valid-session-result-is-pipeline`,
+// `private-timeline-preserves-world`,
+// `private-timeline-returned-maps-to-timeline`,
+// `private-timeline-expired-maps-to-session-expired`).
+//
+// Request parsing has no property here: the API is "entirely unvalidated on
+// purpose" (`Interface.agda:33`) and the wire helpers are postulated, so
+// there is no spec theorem to mirror; the string-level parse contract is
+// pinned by the unit tests in `src/api.rs`.
+// ---------------------------------------------------------------------------
+
+/// A generated personal-timeline world: accounts with random default
+/// visibility, `World.follows` rows over the account names (including
+/// self-follows — a user's own posts appear only with one), posts with random
+/// visibility/status, an active session for one of the accounts, and a take
+/// length `n`.
+#[derive(Clone, Debug)]
+struct PersonalTimelineCase {
+	/// `(username, password, default-visibility)` — the `World.account-at`
+	/// entries; the session's account is among them.
+	accounts: Vec<(String, String, Visibility)>,
+	/// The `true` entries of `World.follows` (unique pairs).
+	follows: Vec<(String, String)>,
+	/// `(id, author, visibility, status)` — the `World.post-at` entries with
+	/// unique ids.
+	posts: Vec<(i64, String, Visibility, PostStatus)>,
+	/// The queried session id, with an active session for `user`.
+	sid: i64,
+	/// The session's username — the `ValidSession` witness's user.
+	user: String,
+	/// The `take n` length of `Step.get-personal-timeline`.
+	n: usize,
+}
+
+impl Arbitrary for PersonalTimelineCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let accounts: Vec<(String, String, Visibility)> =
+			unique_pairs(1 + usize::arbitrary(g) % 4, g)
+				.into_iter()
+				.map(|(u, p)| (u, p, random_visibility(g)))
+				.collect();
+		let names: Vec<String> = accounts.iter().map(|(u, ..)| u.clone()).collect();
+		// Follows rows: unique (follower, followee) pairs over the account
+		// names, including self-follows.
+		let mut follows = Vec::new();
+		let mut seen = BTreeSet::new();
+		for _ in 0..(usize::arbitrary(g) % (names.len() * names.len())) {
+			let pair = (
+				names[usize::arbitrary(g) % names.len()].clone(),
+				names[usize::arbitrary(g) % names.len()].clone(),
+			);
+			if seen.insert(pair.clone()) {
+				follows.push(pair);
+			}
+		}
+		// Posts: unique ids in ascending order, authors from the account set,
+		// random visibility and status.
+		let n_posts = usize::arbitrary(g) % 8;
+		let mut ids: Vec<i64> = Vec::new();
+		while ids.len() < n_posts {
+			let id = 1 + (i64::arbitrary(g) % 12);
+			if !ids.contains(&id) {
+				ids.push(id);
+			}
+		}
+		ids.sort_unstable();
+		let posts: Vec<(i64, String, Visibility, PostStatus)> = ids
+			.into_iter()
+			.map(|id| {
+				(
+					id,
+					names[usize::arbitrary(g) % names.len()].clone(),
+					random_visibility(g),
+					if u32::arbitrary(g) % 2 == 0 {
+						PostStatus::Live
+					} else {
+						PostStatus::Deleted
+					},
+				)
+			})
+			.collect();
+		let user = names[usize::arbitrary(g) % names.len()].clone();
+		Self {
+			accounts,
+			follows,
+			posts,
+			// The session id is generated, not fixed, so neither a hardcoded
+			// session token nor a hardcoded user can pass.
+			sid: i64::from(u32::arbitrary(g) % 8) + 1,
+			user,
+			n: usize::arbitrary(g) % 10,
+		}
+	}
+}
+
+fn seed_personal_timeline_case(conn: &mut SqliteConnection, case: &PersonalTimelineCase) {
+	for (username, password, visibility) in &case.accounts {
+		seed_account_with_visibility(conn, username, password, *visibility);
+	}
+	seed_active_session(conn, case.sid, &case.user);
+	for (id, author, visibility, status) in &case.posts {
+		diesel::insert_into(posts::table)
+			.values((
+				posts::id.eq(id),
+				posts::author.eq(author),
+				posts::text.eq("seed"),
+				posts::visibility.eq(visibility),
+				posts::status.eq(status),
+				posts::parent_id.eq(None::<i64>),
+			))
+			.execute(conn)
+			.expect("seed post");
+	}
+	for (follower, followee) in &case.follows {
+		diesel::insert_into(follows::table)
+			.values((
+				follows::follower.eq(follower),
+				follows::followee.eq(followee),
+			))
+			.execute(conn)
+			.expect("seed follow");
+	}
+}
+
+/// The reference implementation of `Step.get-personal-timeline`'s result
+/// (`spec/Twitter.agda:555-564`):
+/// `take n ∘ filterᵇ (follows-post-author before user) ∘ filter (can-read-post
+/// before sid) ∘ World.newest-first`, over the generated world.
+///
+/// - `World.newest-first` is the derived `ORDER BY id DESC` list;
+/// - `filter (can-read-post before sid)` (line 283): the session is valid
+///   (seeded active with an account), the post exists (every seeded id does),
+///   and the post is `live` and either `everyone`-visible or
+///   `followers-only` with `follows user author`;
+/// - `filterᵇ (follows-post-author before user)` (line 364):
+///   `follows user author`;
+/// - `take n` truncates.
+fn spec_personal_timeline(
+	posts: &[(i64, String, Visibility, PostStatus)],
+	follows: &[(String, String)],
+	user: &str,
+	n: usize,
+) -> Vec<i64> {
+	let follows = |follower: &str, followee: &str| {
+		follows.iter().any(|(f, e)| f == follower && e == followee)
+	};
+	let post_of = |pid: &i64| {
+		posts
+			.iter()
+			.find(|(id, ..)| id == pid)
+			.expect("post exists")
+	};
+	// World.newest-first: ids descending (the derived ORDER BY id DESC).
+	let mut newest_first: Vec<i64> = posts.iter().map(|(id, ..)| *id).collect();
+	newest_first.sort_unstable_by(|a, b| b.cmp(a));
+	newest_first
+		.into_iter()
+		.filter(|pid| {
+			let (_, author, visibility, status) = post_of(pid);
+			status == &PostStatus::Live
+				&& (*visibility == Visibility::Everyone
+					|| (*visibility == Visibility::FollowersOnly && follows(user, author)))
+		})
+		.filter(|pid| {
+			let (_, author, _, _) = post_of(pid);
+			follows(user, author)
+		})
+		.take(n)
+		.collect()
+}
+
+/// Mirrors `ImplProofs.private-timeline-valid-session-result-is-pipeline`
+/// (the `forall` of `Step.get-personal-timeline`): with a valid session,
+/// `read_personal_timeline` returns `returned-timeline` of exactly
+/// `take n ∘ filterᵇ (follows-post-author before user) ∘ filter (can-read-post
+/// before sid) ∘ World.newest-first` — live posts whose author the session
+/// user follows, newest-first, truncated to `n`. Deleted posts, posts by
+/// unfollowed authors (including the user's own posts without a self-follow),
+/// and the ordering are all checked over the generated world.
+#[quickcheck]
+fn personal_timeline_matches_spec_pipeline(case: PersonalTimelineCase) -> TestResult {
+	let mut conn = mem();
+	seed_personal_timeline_case(&mut conn, &case);
+
+	let outcome = read_personal_timeline(&mut conn, case.sid, case.n as i64)
+		.expect("reading the personal timeline must not error");
+	// A valid session concludes `returned-timeline`, never `expired`
+	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`).
+	let TimelineOutcome::Returned { pids } = outcome else {
+		return TestResult::failed();
+	};
+
+	TestResult::from_bool(
+		pids == spec_personal_timeline(&case.posts, &case.follows, &case.user, case.n),
+	)
+}
+
+/// Mirrors `ImplProofs.private-timeline-preserves-world`: both
+/// `Step` rules for `read-personal-timeline` (`get-personal-timeline` and
+/// `failed-access`) step `before → before`, so the read is pure — the whole
+/// materialized `World` (`World.post-at` with derived `likes`/`replies`,
+/// `newest-first`, `account-at`, `session-at`, `follows`) is identical before
+/// and after the call, for a valid and an expired session alike.
+#[quickcheck]
+fn private_timeline_preserves_world(case: PersonalTimelineCase) -> TestResult {
+	let mut conn = mem();
+	seed_personal_timeline_case(&mut conn, &case);
+
+	let before = world_view(&mut conn);
+	let _ = read_personal_timeline(&mut conn, case.sid, case.n as i64);
+	let after = world_view(&mut conn);
+
+	TestResult::from_bool(
+		after.posts == before.posts
+			&& after.newest_first == before.newest_first
+			&& after.accounts == before.accounts
+			&& after.sessions == before.sessions
+			&& after.follows == before.follows,
+	)
+}
+
+/// Mirrors `ImplProofs.private-timeline-returned-maps-to-timeline`: the
+/// `returned-timeline pids` outcome (`Step.get-personal-timeline`) maps to the
+/// 200 `{"timeline": [...]}` response with `Content-Type: application/json`
+/// (`Interface.agda:335,258-267`) — bare decimal ids, `", "` separator, no
+/// quotes (`show-tweets`, lines 219-222), and `{"timeline": []}` for the empty
+/// list. The pipeline behind the ids is
+/// `ImplProofs.private-timeline-valid-session-result-is-pipeline` (checked by
+/// `personal_timeline_matches_spec_pipeline`); this property pins the response
+/// mapping.
+#[quickcheck]
+fn private_timeline_returned_maps_to_timeline_json(pids: Vec<i64>) -> TestResult {
+	// Positive ids, as the AUTOINCREMENT allocator hands them out.
+	let pids: Vec<i64> = pids
+		.into_iter()
+		.map(|pid| (pid.unsigned_abs() % 1_000_000) as i64)
+		.collect();
+	let rendered = pids
+		.iter()
+		.map(|pid| pid.to_string())
+		.collect::<Vec<String>>()
+		.join(", ");
+	let expected = (
+		Status::Ok,
+		ContentType::JSON,
+		format!("{{\"timeline\": [{rendered}]}}"),
+	);
+	TestResult::from_bool(
+		private_timeline_response(&TimelineOutcome::Returned { pids }) == expected,
+	)
+}
+
+/// Mirrors `ImplProofs.private-timeline-expired-maps-to-session-expired`: the
+/// `expired` outcome (`Step.failed-access`) maps to the 401
+/// `{"error": "session_expired"}` response with `Content-Type:
+/// application/json` (`Interface.agda:332, 240-248`), and is distinguished
+/// from the returned-timeline response (the route never reports an expired
+/// session as a timeline). The "writes nothing" side condition is
+/// `ImplProofs.private-timeline-preserves-world` (checked by
+/// `private_timeline_preserves_world`).
+#[quickcheck]
+fn private_timeline_expired_maps_to_session_expired(_: i64) -> TestResult {
+	let expired = private_timeline_response(&TimelineOutcome::Expired);
+	let returned = private_timeline_response(&TimelineOutcome::Returned { pids: vec![1] });
+	let expected = (
+		Status::Unauthorized,
+		ContentType::JSON,
+		"{\"error\": \"session_expired\"}".to_string(),
+	);
+	TestResult::from_bool(expired == expected && expired.0 != returned.0)
 }

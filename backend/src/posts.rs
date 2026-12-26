@@ -27,6 +27,10 @@
 //! The reply rules (`Step.successful-reply` / `Step.failed-reply`, `Maybe`
 //! parent) are a separate task; this module implements the tweet path only.
 //!
+//! The personal timeline (`Step.get-personal-timeline`, line 555, and
+//! `Step.failed-access`) is [`read_personal_timeline`], the read-only query
+//! behind `POST /api/private-timeline` (`spec/Interface.agda:347`).
+//!
 //! Proofs: `ImplProofs.published-tweet-fields`,
 //! `ImplProofs.published-tweet-inherits-default-visibility`,
 //! `ImplProofs.published-tweet-visibility-determined-by-account`,
@@ -86,6 +90,20 @@ pub enum PublishOutcome {
 	Expired,
 }
 
+/// The outcome of [`read_personal_timeline`], mirroring the only two
+/// `Step` rules that conclude with `read-personal-timeline`
+/// (`ImplProofs.private-timeline-never-denied`):
+/// `Returned { pids }` is `returned-timeline pids`
+/// (`Step.get-personal-timeline`), `Expired` is `expired`
+/// (`Step.failed-access`, which leaves the world unchanged). There is no
+/// `denied` outcome: every `denied` rule in the spec presupposes
+/// `ValidSession` and mentions other commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimelineOutcome {
+	Returned { pids: Vec<i64> },
+	Expired,
+}
+
 /// Implements `publish sid txt nothing`: resolves the session (via
 /// [`crate::sessions::resolve_session`]) and, on the `ValidSession` witness,
 /// inserts one `posts` row with the session's username as author, the given
@@ -133,6 +151,78 @@ pub fn publish(conn: &mut SqliteConnection, sid: i64, text: &str) -> QueryResult
 		.expect("a successful INSERT always records a rowid")
 		.get();
 	Ok(PublishOutcome::Created { pid })
+}
+
+/// Implements `read-personal-timeline sid n` (`spec/Twitter.agda`): resolves
+/// the session (via [`crate::sessions::resolve_session`]) and, on the
+/// `ValidSession` witness, returns the poster's personal timeline —
+///
+/// - `Step.get-personal-timeline` (line 555): result
+///   `returned-timeline (take n ∘ filterᵇ (follows-post-author before user)
+///   ∘ filter (can-read-post before sid) ∘ World.newest-first $ before)`,
+///   world **unchanged** (`before → before`).
+/// - `Step.failed-access` (line 462): no valid session ⇒ result `expired`,
+///   world unchanged — [`TimelineOutcome::Expired`], reading nothing else.
+///
+/// Derivation of the pipeline over the Diesel schema (read-only — no row is
+/// mutated):
+///
+/// - `World.newest-first` is derived as `ORDER BY id DESC`
+///   (`schema.rs:14-18`);
+/// - `filter (can-read-post before sid)` (line 283) requires a valid session
+///   (already resolved), an existing post, status `live`, and
+///   (`everyone` ∨ (`followers-only` ∧ `follows user author`));
+/// - `filterᵇ (follows-post-author before user)` (line 364) requires
+///   `follows user author`.
+///
+/// Composition: live posts whose author the session user follows — the
+/// `follows` join supplies the follows clause for both visibilities, so the
+/// visibility clause is implied. The `follows` PK `(follower, followee)`
+/// (`schema.rs:79-83`) guarantees no duplicate ids; `LIMIT n` is `take n`.
+///
+/// `n` must be non-negative (the spec's `n : Nat`; the route's parser rejects
+/// a negative length), so `LIMIT n` never degenerates into SQLite's
+/// "no limit" sentinel.
+pub fn read_personal_timeline(
+	conn: &mut SqliteConnection,
+	sid: i64,
+	n: i64,
+) -> QueryResult<TimelineOutcome> {
+	use crate::schema::follows;
+	use crate::sessions::{SessionOutcome, resolve_session};
+
+	// `Step.failed-access`: no valid session ⇒ result `expired`, world
+	// unchanged (`before → before`). Return before querying anything else, so
+	// the Expired path reads nothing but the session.
+	let SessionOutcome::Active { username, .. } = resolve_session(conn, sid)? else {
+		return Ok(TimelineOutcome::Expired);
+	};
+
+	// `Step.get-personal-timeline`'s pipeline, as one read-only query:
+	//
+	// - `World.newest-first` → `ORDER BY posts.id DESC`;
+	// - `filter (can-read-post before sid)` → the session is valid (resolved
+	//   above), the post exists (the join's left side), status `live`
+	//   (`posts.status = 'live'`), and (`everyone` ∨ (`followers-only` ∧
+	//   `follows user author`));
+	// - `filterᵇ (follows-post-author before user)` → `follows user author`,
+	//   i.e. the inner join `posts.author = follows.followee` restricted to
+	//   `follows.follower = username` — which also supplies the followers-only
+	//   clause, so the visibility filter is implied and need not be repeated;
+	// - `take n` → `LIMIT n`.
+	//
+	// The `follows` PK `(follower, followee)` makes the join duplicate-free
+	// for a fixed follower, so `posts.id` stays unique (`World.no-duplicate-posts`).
+	let pids = posts::table
+		.inner_join(follows::table.on(posts::author.eq(follows::followee)))
+		.filter(follows::follower.eq(username))
+		.filter(posts::status.eq(PostStatus::Live))
+		.select(posts::id)
+		.order(posts::id.desc())
+		.limit(n)
+		.load::<i64>(conn)?;
+
+	Ok(TimelineOutcome::Returned { pids })
 }
 
 #[cfg(test)]

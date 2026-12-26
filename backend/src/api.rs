@@ -35,12 +35,17 @@
 //! theorem to prove against (the API is "entirely unvalidated on purpose",
 //! line 33); the unit tests below pin its string-level contract.
 //!
-//! The route is mounted by `main.rs` (`rocket::routes![index, post_tweet]`),
-//! next to the health check.
+//! The route is mounted by `main.rs` (`rocket::routes![index, post_tweet,
+//! private_timeline]`), next to the health check.
+//!
+//! This module also hosts the `POST /api/private-timeline` route (the HTTP
+//! wiring of the spec's `private-timeline` action; see the
+//! [`private_timeline`] docs and the `read_personal_timeline` docs in
+//! [`crate::posts`]).
 
 use rocket::http::{ContentType, Status};
 
-use crate::posts::{PublishOutcome, publish};
+use crate::posts::{PublishOutcome, TimelineOutcome, publish, read_personal_timeline};
 use crate::web::DbRef;
 
 /// A request body that is not a well-formed `post-tweet` body.
@@ -164,6 +169,131 @@ pub fn post_tweet(db: DbRef<'_>, body: String) -> (Status, (ContentType, String)
 	}
 }
 
+/// Parse a `private-timeline` request body into `(token, length)`.
+///
+/// The body is the `unlines-crlf $ show tk ∷ show len ∷ []` of
+/// `Interface.agda:162-171`: a token line (the decimal `LoginToken`, a
+/// `sessions.id`), then the length line (the decimal `Nat` of `take n`),
+/// joined by CRLF. The parser is lenient about the line-ending style — it
+/// accepts both the spec's CRLF (`unlines-crlf`) and the frontend's LF — by
+/// splitting at the first `\n`, stripping the `\r` of a CRLF line, and
+/// requiring the whole remainder (minus exactly one trailing framing
+/// newline) to parse as the length (same policy as
+/// [`parse_post_tweet_body`]).
+///
+/// Returns [`Err`] when the body is not a well-formed `token ∷ len` pair:
+/// empty body, missing or empty lines, non-numeric token or length, a
+/// negative length (the spec's `n : Nat`), or extra embedded content. Those
+/// are implementation-boundary conditions (the API is "entirely unvalidated
+/// on purpose", `Interface.agda:33`); the route answers them with
+/// 400 `{"error": "bad_request"}`.
+pub fn parse_private_timeline_body(body: &str) -> Result<(i64, i64), BadBody> {
+	// Split at the first `\n`: everything before it is the token line,
+	// everything after it must be exactly the length line.
+	let (token_line, rest) = body.split_once('\n').ok_or(BadBody)?;
+	// A CRLF-framed token line (`unlines-crlf`) ends with `\r`; an LF-framed
+	// one (the frontend) does not. Both are accepted.
+	let token_line = token_line.strip_suffix('\r').unwrap_or(token_line);
+	let token: i64 = token_line.parse().map_err(|_| BadBody)?;
+	// The body is exactly two lines (`show tk ∷ show len ∷ []`): remove
+	// exactly one trailing framing newline, then require the whole remainder
+	// to parse as the length — extra embedded content is not a length.
+	let len_line = rest.strip_suffix('\n').unwrap_or(rest);
+	let len_line = len_line.strip_suffix('\r').unwrap_or(len_line);
+	let len: i64 = len_line.parse().map_err(|_| BadBody)?;
+	// The spec's `take n` takes a `Nat` (`n : Nat`, `Interface.agda:44`), so
+	// a negative length is not a well-formed body.
+	if len < 0 {
+		return Err(BadBody);
+	}
+	Ok((token, len))
+}
+
+/// Map a [`crate::posts::read_personal_timeline`] outcome to the route's
+/// HTTP response `(status, content-type, body)`.
+///
+/// Mirrors `Interface.to-output`'s two clauses reachable from
+/// `read-personal-timeline` (`Interface.agda:332,335`) and their renderings
+/// (`to-response`, lines 240-267):
+///
+/// - [`TimelineOutcome::Returned { pids }`] (`returned-timeline pids`,
+///   `Step.get-personal-timeline`) → 200, `application/json`,
+///   `{"timeline": [...]}` with the ids rendered by `show-tweets`
+///   (`Interface.agda:219-222`): **bare decimal ids, `", "` separator, no
+///   quotes** (note: this differs from the quoted `tweet_id`), empty list →
+///   `{"timeline": []}`.
+/// - [`TimelineOutcome::Expired`] (`expired`, `Step.failed-access`) → 401,
+///   `application/json`, `{"error": "session_expired"}`.
+///
+/// The spec's `to-response (timeline xs)` also sets `Cache-Control: no-store`
+/// (`Interface.agda:262`) and `Date` (line 261); as for `post_tweet`, the
+/// route does not model those headers (Rocket supplies its own `Date`).
+pub fn private_timeline_response(outcome: &TimelineOutcome) -> (Status, ContentType, String) {
+	match outcome {
+		// `show-tweets` (`Interface.agda:219-222`): bare decimal ids, `", "`
+		// separator, no quotes; the empty list renders as `""`, i.e.
+		// `{"timeline": []}`.
+		TimelineOutcome::Returned { pids } => {
+			let rendered = pids
+				.iter()
+				.map(|pid| pid.to_string())
+				.collect::<Vec<String>>()
+				.join(", ");
+			(
+				Status::Ok,
+				ContentType::JSON,
+				format!("{{\"timeline\": [{rendered}]}}"),
+			)
+		}
+		TimelineOutcome::Expired => (
+			Status::Unauthorized,
+			ContentType::JSON,
+			"{\"error\": \"session_expired\"}".to_string(),
+		),
+	}
+}
+
+/// `POST /api/private-timeline`.
+///
+/// Parses the body ([`parse_private_timeline_body`]), runs
+/// `read-personal-timeline` (`Interface.agda:347`) on the managed connection,
+/// and maps the outcome ([`private_timeline_response`]). A malformed body is
+/// answered with 400 `{"error": "bad_request"}` (an implementation extension;
+/// see the module docs).
+///
+/// The handler takes a [`DbRef`] guard for the same `Send` reason documented
+/// on [`post_tweet`]: it locks the connection inside its synchronous body,
+/// right before the database work.
+#[rocket::post("/api/private-timeline", data = "<body>")]
+pub fn private_timeline(db: DbRef<'_>, body: String) -> (Status, (ContentType, String)) {
+	let (sid, len) = match parse_private_timeline_body(&body) {
+		Ok(parsed) => parsed,
+		// Not a well-formed `show tk ∷ show len ∷ []` body: an implementation-level
+		// condition (the spec's `to-request` always emits a well-formed one),
+		// so there is no spec outcome to report.
+		Err(_) => return json_error(Status::BadRequest, "bad_request"),
+	};
+
+	// Lock the connection only now, right before the database work: the route
+	// future must stay `Send` across the body read (see [`DbRef`]).
+	let mut conn = match db.lock() {
+		Ok(conn) => conn,
+		Err(_) => return json_error(Status::InternalServerError, "internal_error"),
+	};
+
+	// `from-input (private-timeline tk n) = read-personal-timeline tk n`
+	// (`Interface.agda:347`): a read-only query — the world is unchanged
+	// (`Step.get-personal-timeline` and `Step.failed-access` both step
+	// `before → before`), so nothing is persisted and no transaction is needed.
+	match read_personal_timeline(&mut conn, sid, len) {
+		Ok(outcome) => {
+			let (status, content_type, body) = private_timeline_response(&outcome);
+			(status, (content_type, body))
+		}
+		Err(_) => json_error(Status::InternalServerError, "internal_error"),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::path::Path;
@@ -174,10 +304,13 @@ mod tests {
 	use rocket::http::{ContentType, Status};
 	use rocket::local::blocking::Client;
 
-	use super::{BadBody, parse_post_tweet_body, post_tweet, post_tweet_response};
+	use super::{
+		BadBody, parse_post_tweet_body, parse_private_timeline_body, post_tweet,
+		post_tweet_response, private_timeline, private_timeline_response,
+	};
 	use crate::db::establish;
-	use crate::posts::{Post, PostStatus, PublishOutcome};
-	use crate::schema::{accounts, posts, sessions};
+	use crate::posts::{Post, PostStatus, PublishOutcome, TimelineOutcome};
+	use crate::schema::{accounts, follows, posts, sessions};
 	use crate::sessions::SessionStatus;
 	use crate::users::Visibility;
 
@@ -337,11 +470,11 @@ mod tests {
 			.expect("load posts")
 	}
 
-	/// A Rocket instance with the `post_tweet` route mounted on `conn`.
+	/// A Rocket instance with the API routes mounted on `conn`.
 	fn rocket_with(conn: SqliteConnection) -> rocket::Rocket<rocket::Build> {
 		rocket::build()
 			.manage(Mutex::new(conn))
-			.mount("/", rocket::routes![post_tweet])
+			.mount("/", rocket::routes![post_tweet, private_timeline])
 	}
 
 	/// The spec's request content type (`Interface.agda:57`).
@@ -508,6 +641,421 @@ mod tests {
 				resp.status(),
 				Status::BadRequest,
 				"body {body:?} carries no session token"
+			);
+			assert_eq!(resp.content_type(), Some(ContentType::JSON));
+			assert_eq!(
+				resp.into_string(),
+				Some("{\"error\": \"bad_request\"}".to_string()),
+				"the malformed-body response"
+			);
+		}
+
+		let mut conn = client
+			.rocket()
+			.state::<Mutex<SqliteConnection>>()
+			.expect("managed db")
+			.lock()
+			.expect("lock");
+		assert!(
+			all_posts(&mut conn).is_empty(),
+			"a malformed body writes nothing"
+		);
+	}
+
+	// -- parse_private_timeline_body ----------------------------------------
+	//
+	// Parsing is the unvalidated implementation boundary
+	// (`Interface.agda:33`), so there is no spec theorem to mirror; these
+	// unit tests pin the string-level contract of the spec's body format
+	// (`show tk ∷ show len ∷ []`, `Interface.agda:162-171`): a well-formed
+	// body (CRLF or LF framed) parses back to its token and length.
+
+	/// The spec's body format (`unlines-crlf $ show tk ∷ show len ∷ []`,
+	/// `Interface.agda:162-171`): CRLF-separated, with a trailing CRLF.
+	#[test]
+	fn parse_timeline_accepts_crlf_body() {
+		assert_eq!(
+			parse_private_timeline_body("1\r\n10\r\n"),
+			Ok((1, 10)),
+			"a CRLF-framed body parses to (token, length)"
+		);
+	}
+
+	/// The frontend's body format (`join('\n') + '\n'`): LF-separated, with a
+	/// trailing LF. The parser is lenient about the line-ending style, and
+	/// also accepts the body without the trailing framing newline.
+	#[test]
+	fn parse_timeline_accepts_lf_body() {
+		assert_eq!(
+			parse_private_timeline_body("1\n10\n"),
+			Ok((1, 10)),
+			"an LF-framed body parses to (token, length)"
+		);
+		assert_eq!(
+			parse_private_timeline_body("7\n0"),
+			Ok((7, 0)),
+			"a body without the trailing framing newline parses too"
+		);
+	}
+
+	/// Malformed bodies are rejected; the route answers them with 400. These
+	/// are implementation-boundary cases (the API is "entirely unvalidated on
+	/// purpose", `Interface.agda:33`), not spec outcomes. A negative length is
+	/// rejected because the spec's `take n` takes a `Nat` (`n : Nat`,
+	/// `Interface.agda:44`), and extra embedded content is rejected because
+	/// the body is exactly two lines (`show tk ∷ show len ∷ []`).
+	#[test]
+	fn parse_timeline_rejects_malformed_bodies() {
+		assert_eq!(
+			parse_private_timeline_body(""),
+			Err(BadBody),
+			"an empty body has no token line"
+		);
+		assert_eq!(
+			parse_private_timeline_body("abc\n10\n"),
+			Err(BadBody),
+			"a non-numeric token line is not a session token"
+		);
+		assert_eq!(
+			parse_private_timeline_body("\n10\n"),
+			Err(BadBody),
+			"an empty token line is not a session token"
+		);
+		assert_eq!(
+			parse_private_timeline_body("1\nabc\n"),
+			Err(BadBody),
+			"a non-numeric length line is not a length"
+		);
+		assert_eq!(
+			parse_private_timeline_body("1\n\n"),
+			Err(BadBody),
+			"an empty length line is not a length"
+		);
+		assert_eq!(
+			parse_private_timeline_body("1\n-5\n"),
+			Err(BadBody),
+			"a negative length is not a Nat"
+		);
+		assert_eq!(
+			parse_private_timeline_body("1\n10\nextra\n"),
+			Err(BadBody),
+			"extra embedded content is not part of the body"
+		);
+	}
+
+	// -- private_timeline_response ------------------------------------------
+	//
+	// The wire-level counterpart of
+	// `ImplProofs.private-timeline-returned-maps-to-timeline` and
+	// `ImplProofs.private-timeline-expired-maps-to-session-expired`.
+
+	/// `returned-timeline pids` → 200 `{"timeline": [...]}` with
+	/// `Content-Type: application/json` (`Interface.agda:335,258-267`). The
+	/// ids are rendered by `show-tweets` (`Interface.agda:219-222`): bare
+	/// decimals, `", "` separator, no quotes — note this differs from the
+	/// quoted `tweet_id` of the post-tweet route. Newest-first order is the
+	/// query's (`Step.get-personal-timeline` reads `World.newest-first`).
+	#[test]
+	fn timeline_response_is_timeline_json() {
+		let (status, content_type, body) =
+			private_timeline_response(&TimelineOutcome::Returned { pids: vec![3, 1] });
+		assert_eq!(status, Status::Ok, "returned-timeline is HTTP 200");
+		assert_eq!(content_type, ContentType::JSON, "the response is JSON");
+		assert_eq!(
+			body, "{\"timeline\": [3, 1]}",
+			"the body is the timeline JSON: bare ids, \", \" separator"
+		);
+	}
+
+	/// An empty timeline renders as `{"timeline": []}`
+	/// (`show-tweets [] = ""`, `Interface.agda:220`).
+	#[test]
+	fn empty_timeline_response_is_empty_list() {
+		let (status, content_type, body) =
+			private_timeline_response(&TimelineOutcome::Returned { pids: vec![] });
+		assert_eq!(status, Status::Ok, "an empty timeline is HTTP 200");
+		assert_eq!(content_type, ContentType::JSON, "the response is JSON");
+		assert_eq!(
+			body, "{\"timeline\": []}",
+			"the empty-list rendering of show-tweets"
+		);
+	}
+
+	/// `expired` → 401 `{"error": "session_expired"}` with
+	/// `Content-Type: application/json` (`Interface.agda:332,240-248`),
+	/// distinct from the returned-timeline response.
+	#[test]
+	fn timeline_expired_response_is_session_expired_json() {
+		let (status, content_type, body) = private_timeline_response(&TimelineOutcome::Expired);
+		assert_eq!(status, Status::Unauthorized, "expired is HTTP 401");
+		assert_eq!(content_type, ContentType::JSON, "the response is JSON");
+		assert_eq!(
+			body, "{\"error\": \"session_expired\"}",
+			"the body is the session-expired JSON"
+		);
+		let returned = private_timeline_response(&TimelineOutcome::Returned { pids: vec![1] });
+		assert_ne!(
+			status, returned.0,
+			"the expired response is distinct from the timeline response"
+		);
+	}
+
+	// -- the private-timeline route end-to-end ------------------------------
+	//
+	// These exercise the mounted `private_timeline` route over the Rocket
+	// local client: a valid session yields the poster's personal timeline
+	// (`Step.get-personal-timeline`: live posts whose author the session user
+	// follows, newest-first, truncated to n; the world is unchanged), an
+	// expired session yields 401 and writes nothing (`Step.failed-access`).
+
+	/// Seed a `World.follows` row: `follows follower followee ≡ true`.
+	fn seed_follow(conn: &mut SqliteConnection, follower: &str, followee: &str) {
+		diesel::insert_into(follows::table)
+			.values((
+				follows::follower.eq(follower),
+				follows::followee.eq(followee),
+			))
+			.execute(conn)
+			.expect("seed follow");
+	}
+
+	/// Seed one post under an explicit id, with the given author, visibility,
+	/// and status: a post that is already in `World.post-at` (and hence in
+	/// `World.newest-first`).
+	fn seed_post_with_id(
+		conn: &mut SqliteConnection,
+		id: i64,
+		author: &str,
+		visibility: Visibility,
+		status: PostStatus,
+	) {
+		diesel::insert_into(posts::table)
+			.values((
+				posts::id.eq(id),
+				posts::author.eq(author),
+				posts::text.eq("seed"),
+				posts::visibility.eq(visibility),
+				posts::status.eq(status),
+				posts::parent_id.eq(None::<i64>),
+			))
+			.execute(conn)
+			.expect("seed post");
+	}
+
+	/// A valid session: `POST /api/private-timeline` returns 200
+	/// `{"timeline": [...]}` with the live posts whose author the session
+	/// user follows, newest-first (`Step.get-personal-timeline`). Deleted
+	/// posts (`can-read-post`'s status clause) and posts by authors the user
+	/// does not follow (`follows-post-author`) are excluded; a followers-only
+	/// post by a followed author is included. The world is unchanged.
+	#[test]
+	fn route_private_timeline_returns_followed_authors_newest_first() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		// alice follows herself, so her own posts are readable.
+		seed_follow(&mut conn, "alice", "alice");
+		seed_post_with_id(
+			&mut conn,
+			1,
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Live,
+		);
+		seed_post_with_id(
+			&mut conn,
+			2,
+			"alice",
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		);
+		seed_post_with_id(
+			&mut conn,
+			3,
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		);
+		// bob has no account and alice does not follow him.
+		seed_post_with_id(&mut conn, 4, "bob", Visibility::Everyone, PostStatus::Live);
+		let client = Client::tracked(rocket_with(conn)).expect("valid rocket instance");
+
+		let resp = client
+			.post("/api/private-timeline")
+			.header(spec_content_type())
+			.body("1\n10\n")
+			.dispatch();
+
+		assert_eq!(
+			resp.status(),
+			Status::Ok,
+			"a valid session returns the personal timeline"
+		);
+		assert_eq!(
+			resp.content_type(),
+			Some(ContentType::JSON),
+			"the response is JSON"
+		);
+		assert_eq!(
+			resp.into_string(),
+			Some("{\"timeline\": [2, 1]}".to_string()),
+			"newest-first, live, followed authors only (3 is deleted, 4 is unfollowed)"
+		);
+	}
+
+	/// `take n` truncation (`Step.get-personal-timeline`'s `take n`): `n = 1`
+	/// keeps only the newest, `n = 0` the empty list, and `n` beyond the list
+	/// keeps all of it.
+	#[test]
+	fn route_private_timeline_take_n_truncates() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		seed_follow(&mut conn, "alice", "alice");
+		seed_post_with_id(
+			&mut conn,
+			1,
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Live,
+		);
+		seed_post_with_id(
+			&mut conn,
+			2,
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Live,
+		);
+		let client = Client::tracked(rocket_with(conn)).expect("valid rocket instance");
+
+		for (n, expected) in [
+			("1", "{\"timeline\": [2]}"),
+			("0", "{\"timeline\": []}"),
+			("10", "{\"timeline\": [2, 1]}"),
+		] {
+			let resp = client
+				.post("/api/private-timeline")
+				.header(spec_content_type())
+				.body(format!("1\n{n}\n"))
+				.dispatch();
+			assert_eq!(resp.status(), Status::Ok, "n = {n} is a valid request");
+			assert_eq!(
+				resp.into_string(),
+				Some(expected.to_string()),
+				"take {n} truncates the newest-first timeline"
+			);
+		}
+	}
+
+	/// `filterᵇ (follows-post-author before user)` (`Twitter.agda:364`): a
+	/// user's own posts appear in the personal timeline only when a
+	/// `(user, user)` follows row exists — the follows clause is required
+	/// even for one's own posts and for `everyone`-visible ones.
+	#[test]
+	fn route_private_timeline_own_posts_need_a_self_follow() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		// No self-follow row.
+		seed_post_with_id(
+			&mut conn,
+			1,
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Live,
+		);
+		let client = Client::tracked(rocket_with(conn)).expect("valid rocket instance");
+
+		let resp = client
+			.post("/api/private-timeline")
+			.header(spec_content_type())
+			.body("1\n10\n")
+			.dispatch();
+
+		assert_eq!(resp.status(), Status::Ok, "the session is valid");
+		assert_eq!(
+			resp.into_string(),
+			Some("{\"timeline\": []}".to_string()),
+			"without a self-follow, one's own posts are not in the timeline"
+		);
+	}
+
+	/// An expired session (unused or revoked): `POST /api/private-timeline`
+	/// returns 401 `{"error": "session_expired"}` and writes nothing
+	/// (`Step.failed-access` steps `before → before`; the read-only query
+	/// mutates no row either way).
+	#[test]
+	fn route_private_timeline_expired_returns_401_and_writes_nothing() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		seed_session(&mut conn, 2, "alice", SessionStatus::Revoked);
+		seed_post_with_id(
+			&mut conn,
+			1,
+			"alice",
+			Visibility::Everyone,
+			PostStatus::Live,
+		);
+		let before = all_posts(&mut conn);
+		let client = Client::tracked(rocket_with(conn)).expect("valid rocket instance");
+
+		// An unused sid (42) and a revoked sid (2) both expire.
+		for token in ["42", "2"] {
+			let resp = client
+				.post("/api/private-timeline")
+				.header(spec_content_type())
+				.body(format!("{token}\n10\n"))
+				.dispatch();
+			assert_eq!(
+				resp.status(),
+				Status::Unauthorized,
+				"token {token} has no valid session"
+			);
+			assert_eq!(resp.content_type(), Some(ContentType::JSON));
+			assert_eq!(
+				resp.into_string(),
+				Some("{\"error\": \"session_expired\"}".to_string()),
+				"the expired-session response"
+			);
+		}
+
+		let mut conn = client
+			.rocket()
+			.state::<Mutex<SqliteConnection>>()
+			.expect("managed db")
+			.lock()
+			.expect("lock");
+		assert_eq!(
+			all_posts(&mut conn),
+			before,
+			"the expired path writes nothing"
+		);
+	}
+
+	/// A malformed body — no token line, a non-numeric line, a negative
+	/// length, or extra content — is an implementation-boundary condition
+	/// (the API is "entirely unvalidated on purpose", `Interface.agda:33`):
+	/// the route answers 400 `{"error": "bad_request"}` and writes nothing.
+	/// The two graded outcomes (`returned-timeline`, `expired`) are the tests
+	/// above.
+	#[test]
+	fn route_private_timeline_malformed_body_returns_400() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		let client = Client::tracked(rocket_with(conn)).expect("valid rocket instance");
+
+		for body in ["", "abc\n10\n", "1\nabc\n", "1\n-5\n", "1\n10\nextra\n"] {
+			let resp = client
+				.post("/api/private-timeline")
+				.header(spec_content_type())
+				.body(body)
+				.dispatch();
+			assert_eq!(
+				resp.status(),
+				Status::BadRequest,
+				"body {body:?} is not a well-formed token ∷ length pair"
 			);
 			assert_eq!(resp.content_type(), Some(ContentType::JSON));
 			assert_eq!(
