@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement SQLite saving of the complete `used_post_ids` set, inserting missing identifiers and deleting identifiers no longer present while preserving existing post rows.
 - [ ] Implement SQLite saving of reply relationships by replacing the persisted `replies` rows for a post's reply list while preserving uniqueness and rejecting self-replies or duplicate children.
 - [ ] Implement SQLite loading of `posts.parent_id` into `Post.parent` as an optional post identifier and report references to missing parent posts as corruption errors.
 - [ ] Implement SQLite loading of all `replies` rows into each parent post's `Post.replies` list and report missing post references as corruption errors.
@@ -244,6 +243,7 @@
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `UNIQUE` constraint on `replies.child_id` and that the `replies` migration is authoritative for it.
 - [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `replies` foreign keys to `posts(id)` and that the `replies` migration is authoritative for them.
+- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent `STRICT` table enforcement on the `replies` table and that the `replies` migration is authoritative for it.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
