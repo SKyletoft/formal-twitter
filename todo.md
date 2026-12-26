@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Extract only the first line from the output of `stat --version`
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
@@ -244,6 +243,7 @@
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Verify that the path `/home` can be opened as a directory without error
+- [ ] Verify that the path `/home` has directory file type rather than regular-file type
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
