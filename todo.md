@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Report the readable status of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` based on a filesystem permission check
 - [ ] Output the copied text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim as the final answer
 - [ ] Report the verbatim contents of lines 39–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Identify the table name and primary key declared inside the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
@@ -244,6 +243,7 @@
 - [ ] Run `command -v stat` in a shell and capture its output [needs to be split into smaller tasks]
 - [ ] Run the shell command `test -d /home` and record the exit status it returns. [needs to be split into smaller tasks]
 - [ ] Report the verbatim contents of lines 34–36 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
+- [ ] Report the verbatim contents of lines 37–38 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
