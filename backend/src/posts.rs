@@ -518,10 +518,14 @@ mod tests {
 		);
 	}
 
-	/// The program must be reentrant: a post published on a persistent
-	/// database must still be there after re-establishing the connection
-	/// (`World.post-at` is persistent state, and the spec's `after` world
-	/// survives across runs).
+	/// The program must be reentrant: a post published on a persistent database
+	/// must still be there after re-establishing the connection — stored at its
+	/// pid with the `new-post` fields, and its pid still a member of the derived
+	/// `World.newest-first` (`Step.successful-post`'s prepend clause).
+	///
+	/// Spec content: `ImplProofs.published-post-survives-restart` — a post
+	/// written before serving survives database re-establishment; the property
+	/// test is `bootstrap_persists_published_post`.
 	#[test]
 	fn post_survives_reestablish() {
 		let db = temp_db("posts-reentrant");
@@ -544,6 +548,64 @@ mod tests {
 		assert_eq!(post.text, "persisted");
 		assert_eq!(post.status, PostStatus::Live);
 		assert_eq!(post.parent_id, None);
+		let newest = newest_first(&mut conn);
+		assert!(
+			newest.contains(&pid),
+			"the post must still be in newest-first after re-establishment"
+		);
+		std::fs::remove_dir_all(db.parent().expect("db has a parent")).ok();
+	}
+
+	/// Persist-before-serving across two restarts, with a pre-existing world:
+	/// a post published *before* the server starts serving is committed by
+	/// `publish` itself (one autocommitted INSERT, no in-memory cache), so both
+	/// the earlier post and the published one are still there when a fresh
+	/// connection re-establishes the file — `World.post-at after' pid ≢ nothing`
+	/// and `pid ∈ World.newest-first after'` for each, and the published pid
+	/// heads the derived `newest-first` in front of the pre-existing world.
+	///
+	/// Spec content: `ImplProofs.published-post-survives-restart` (the created
+	/// post) and `ImplProofs.migration-preserves-post-invariants` (the
+	/// pre-existing world, unchanged by the reentrant startup); the property
+	/// test over arbitrary stored worlds is
+	/// `bootstrap_persists_published_post`.
+	#[test]
+	fn published_post_survives_reentrant_startup() {
+		let db = temp_db("posts-persist-before-serving");
+		let pid;
+		{
+			let mut conn = establish(&db).expect("first establish");
+			register(&mut conn, "alice", "secret").expect("register");
+			seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+			seed_post(&mut conn, 1);
+			let PublishOutcome::Created { pid: created } =
+				publish(&mut conn, 1, "served").expect("publish")
+			else {
+				panic!("a valid session must create a post")
+			};
+			pid = created;
+		}
+
+		// Two restarts: each re-establishment must be the identity on the
+		// stored world.
+		for _ in 0..2 {
+			let mut conn = establish(&db).expect("reentrant establish");
+			let served = post_at(&mut conn, pid).expect("the served post must be stored");
+			assert_eq!(served.author, "alice");
+			assert_eq!(served.text, "served");
+			assert_eq!(served.status, PostStatus::Live);
+			assert!(
+				post_at(&mut conn, 1).is_some(),
+				"the pre-existing post must survive too"
+			);
+			let newest = newest_first(&mut conn);
+			assert_eq!(
+				newest.first(),
+				Some(&pid),
+				"the served post heads newest-first"
+			);
+			assert_eq!(newest, vec![pid, 1], "prepend across the restart");
+		}
 		std::fs::remove_dir_all(db.parent().expect("db has a parent")).ok();
 	}
 }

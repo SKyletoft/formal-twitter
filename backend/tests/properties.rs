@@ -1651,50 +1651,125 @@ fn bootstrap_restart_preserves_stored_world(frag: WorldFragment) -> TestResult {
 	)
 }
 
-/// Mirrors `ImplProofs.published-tweet-fields` together with the reentrancy
-/// preservation above: a post created through the spec's `publish` path
-/// (`Step.successful-post`, persisted before serving) is part of the stored
-/// `World` and survives a reentrant restart — still present at its fresh pid,
-/// with the spec's fields (`new-post`: author = the session's username, text
-/// as given, visibility = `Account.default-visibility user`, status `live`,
-/// likes and replies empty, no parent), and the derived `newest-first`
-/// exactly the singleton `[pid]` (the spec's prepend on the empty
-/// before-world).
+/// A generated `publish` on top of an arbitrary stored world: a
+/// `WorldFragment` (post rows with replies and set-style likes) that the
+/// `publish` prepends onto, plus the accounts/session/text of that publish.
+/// The fragment's ids are ≤ 12, so the `AUTOINCREMENT`-allocated pid is always
+/// fresh (`PostIsNew.was-absent`).
+#[derive(Clone, Debug)]
+struct RestartPersistenceCase {
+	frag: WorldFragment,
+	publish: PublishTweetCase,
+}
+
+impl Arbitrary for RestartPersistenceCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		Self {
+			frag: WorldFragment::arbitrary(g),
+			publish: PublishTweetCase::arbitrary(g),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.published-post-survives-restart`, over an arbitrary
+/// stored world: a post written through the spec's `publish` path
+/// (`Step.successful-post`, committed before the response is served) is part of
+/// the stored `World`, and a reentrant restart of the managed persistent
+/// database leaves it there.
+///
+/// The two preservation hypotheses of the lemma — `World.post-at` and the
+/// derived `World.newest-first` are unchanged by the restart (the embedded
+/// migrations are idempotent, so re-establishing the database on an existing
+/// file is the identity on stored data) — are checked on the whole materialized
+/// `World` (`world_view`: `post-at` with derived `Post.likes` / `Post.replies`,
+/// `newest-first`, `account-at`, `session-at`, `follows`), on top of a
+/// generated `WorldFragment` of pre-existing posts, replies and likes plus the
+/// publisher's account and session.
+///
+/// Its conclusion is checked on the created post itself: still stored at its
+/// fresh pid with the `new-post` fields (`published-tweet-fields`: author = the
+/// session's username, text as given, visibility =
+/// `Account.default-visibility user`, status `live`, likes and replies empty,
+/// no parent), and its pid still in the derived `newest-first`, at the head
+/// (`Step.successful-post`'s prepend clause).
+///
+/// The write is committed by `publish` itself (one autocommitted INSERT, no
+/// in-memory cache) before the response reporting it is served, which is what
+/// the restart below reads back; the unit-level counterparts are
+/// `posts::tests::published_post_survives_reentrant_startup` and
+/// `web::tests::published_post_is_served_after_reentrant_bootstrap`.
 #[quickcheck]
-fn bootstrap_persists_published_post(case: PublishTweetCase) -> TestResult {
+fn bootstrap_persists_published_post(case: RestartPersistenceCase) -> TestResult {
 	let path = unique_temp_db("bootstrap-publish");
 	let db = bootstrap(&path).expect("bootstrap");
-	let pid = {
+	let (pid, before_write) = {
 		let mut conn = db.lock().expect("lock managed connection");
-		for (u, p, v) in &case.accounts {
+		for (u, p, v) in &case.publish.accounts {
 			seed_account_with_visibility(&mut conn, u, p, *v);
 		}
-		seed_active_session(&mut conn, case.session_sid, &case.session_username);
-		let outcome = publish(&mut conn, case.session_sid, &case.text)
+		seed_active_session(
+			&mut conn,
+			case.publish.session_sid,
+			&case.publish.session_username,
+		);
+		seed_fragment(&mut conn, &case.frag);
+		// `World.newest-first before`: the generated world the publish
+		// prepends onto.
+		let before_write = world_view(&mut conn);
+		let outcome = publish(&mut conn, case.publish.session_sid, &case.publish.text)
 			.expect("publishing with a valid session must not error");
 		let PublishOutcome::Created { pid } = outcome else {
 			return TestResult::failed();
 		};
-		pid
+		(pid, before_write)
+	};
+
+	// The stored world after the write and before the restart: everything the
+	// restart must preserve.
+	let before = {
+		let mut conn = db.lock().expect("lock managed connection");
+		world_view(&mut conn)
 	};
 	drop(db);
 
-	// Restart: the created post must still be stored (persist-before-serving).
+	// Restart: re-establish the database from the existing file.
 	let db2 = bootstrap(&path).expect("bootstrap from an existing database");
 	let mut conn2 = db2.lock().expect("lock managed connection");
+	let after = world_view(&mut conn2);
+
+	// The preservation hypotheses of the lemma: `World.post-at` (with its
+	// derived `Post.likes` / `Post.replies`), `World.newest-first`,
+	// `World.account-at`, `World.session-at` and `World.follows` are all
+	// identical — the reentrant startup is the identity on stored data.
+	let restart_is_identity = after.posts == before.posts
+		&& after.newest_first == before.newest_first
+		&& after.accounts == before.accounts
+		&& after.sessions == before.sessions
+		&& after.follows == before.follows;
+
+	// The lemma's conclusion, on the created post: present at its fresh pid
+	// (`World.post-at after' pid ≢ nothing`) with the `new-post` fields, and its
+	// pid still a member of `World.newest-first after'`.
 	let post = published_post(&mut conn2, pid);
-	let newest = newest_first(&mut conn2);
-	TestResult::from_bool(
-		post.is_some_and(|p| {
-			p.author == case.session_username
-				&& p.text == case.text
-				&& p.visibility == *session_account(&case)
-				&& p.status == PostStatus::Live
-				&& p.parent_id.is_none()
-		}) && likes_of(&mut conn2, pid).is_empty()
-			&& replies_of(&mut conn2, pid).is_empty()
-			&& newest == vec![pid],
-	)
+	let (likes, replies) = (likes_of(&mut conn2, pid), replies_of(&mut conn2, pid));
+	let survives = post.is_some_and(|p| {
+		p.author == case.publish.session_username
+			&& p.text == case.publish.text
+			&& p.visibility == *session_account(&case.publish)
+			&& p.status == PostStatus::Live
+			&& p.parent_id.is_none()
+	}) && likes.is_empty()
+		&& replies.is_empty();
+	let in_newest_first = after.newest_first.contains(&pid);
+
+	// The spec's prepend clause (`pid ∷ World.newest-first before ≡
+	// World.newest-first after`) carried across the restart: the pid heads the
+	// derived `newest-first`, in front of the pre-existing world.
+	let mut expected_newest_first = vec![pid];
+	expected_newest_first.extend(before_write.newest_first.iter().copied());
+	let prepended = after.newest_first == expected_newest_first;
+
+	TestResult::from_bool(restart_is_identity && survives && in_newest_first && prepended)
 }
 
 /// Mirrors `ImplProofs.chain-pids-distinct`,

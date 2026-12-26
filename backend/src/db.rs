@@ -54,6 +54,22 @@ pub fn establish(path: &Path) -> QueryResult<SqliteConnection> {
 	Ok(conn)
 }
 
+// Persist-before-serving is structural here rather than a separate call: every
+// write in this crate (e.g. `crate::posts::publish`) runs as a single
+// autocommitted statement on the persistent connection `establish` opened, so
+// the row is committed — and therefore visible to a process that bootstraps the
+// same file again — before the request reporting it is served. There is no
+// in-memory cache in front of the database.
+//
+// The property this gives is checked by `bootstrap_persists_published_post`
+// (`tests/properties.rs`),
+// `posts::tests::published_post_survives_reentrant_startup` and
+// `web::tests::published_post_is_served_after_reentrant_bootstrap`; its proof
+// is `ImplProofs.published-post-survives-restart`, whose two hypotheses (a
+// reentrant startup is the identity on the stored `World`) hold because the
+// embedded migrations are idempotent and run no statement on an already
+// migrated database.
+
 #[cfg(test)]
 mod tests {
 	use std::path::Path;
