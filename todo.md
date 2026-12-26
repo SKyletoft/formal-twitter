@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Report the filesystem type of the entry at `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` using the file type information available on the system.
 - [ ] Run `command -v stat` in a shell and capture its output [needs to be split into smaller tasks]
 - [ ] Run the shell command `test -d /home` and record the exit status it returns. [needs to be split into smaller tasks]
 - [ ] Report the verbatim contents of lines 34–36 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
@@ -244,6 +243,7 @@
 - [ ] Verify that the exit status of `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is 0, indicating a regular file.
 - [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is readable.
 - [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a symlink and report the result.
+- [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a directory and report the result.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
