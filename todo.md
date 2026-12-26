@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a network integration-test harness: helper that launches the backend server as a subprocess against a temporary SQLite database, waits for readiness, and sends/receives HTTP requests (reusable by all future integration tests)
 - [ ] Implement the `POST /api/private-timeline` route per `spec/Interface.agda` (body: session token line + length; resolve session; respond `{"timeline": [...]}` with the poster's personal timeline, newest-first, per `get-personal-timeline` in `spec/Twitter.agda`), with unit tests and a matching proof in `backend/ImplProofs.agda`
 - [ ] Write the integration test: seed an account and active session in a temporary database, publish a tweet over HTTP via `POST /api/post-tweet`, then request that session's personal timeline via `POST /api/private-timeline` and assert the new tweet id is present
 - [ ] Integration test: timeline endpoint returns tweets in most-recent-first order across multiple publishes
@@ -43,3 +42,4 @@
 - [x] Unit tests, QuickCheck property tests, and matching Agda proofs for visibility default: posts created via publish inherit `Account.default-visibility`, with a property test for arbitrary accounts/visibilities and a corresponding proof in `backend/ImplProofs.agda`.
 - [x] Unit tests, QuickCheck property tests, and matching Agda proofs for post ordering: successive publishes yield fresh ascending ids such that `ORDER BY id DESC` reproduces the spec's prepend order, with a property test over arbitrary publish sequences and a corresponding proof in `backend/ImplProofs.agda`.
 - [x] Unit tests, QuickCheck property tests, and matching Agda proofs for persistence: posts written before serving survive database re-establishment/restart (reentrant startup), with a property test over arbitrary stored worlds and a corresponding proof in `backend/ImplProofs.agda`.
+- [x] Add a network integration-test harness: helper that launches the backend server as a subprocess against a temporary SQLite database, waits for readiness, and sends/receives HTTP requests (reusable by all future integration tests)
