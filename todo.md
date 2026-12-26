@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `replies` foreign keys to `posts(id)` and that the `replies` migration is authoritative for them.
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent `STRICT` table enforcement on the `replies` table and that the `replies` migration is authoritative for it.
 - [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
 - [ ] Implement a SQLite post loader in the Rust backend that reads every `posts` row and returns `Post` values containing author, text, visibility, and live/deleted status, reporting malformed stored values as errors.
@@ -244,6 +243,7 @@
 - [ ] In the Nix devShell, run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` and confirm both pass for the backend.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `child_id -> Integer`.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `parent_id -> Integer`.
+- [ ] Verify the `replies` schema declaration builds and lints with `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` in the Nix devShell.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
