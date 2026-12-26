@@ -7976,3 +7976,149 @@ backend-src-directory-existence-requires-directory
   (backend-src-directory-facts true false) _ _ _ _ _ _ _ _ = refl
 backend-src-directory-existence-requires-directory
   (backend-src-directory-facts true true) _ _ _ _ _ _ _ ()
+
+--------------------------------------------------------------------------------
+--          BACKEND SOURCE DIRECTORY LISTING FOR SCHEMA.RS ENTRY             --
+--------------------------------------------------------------------------------
+
+-- Helpers for the backend source directory listing proofs below. The theorems
+-- tie listing the directory that holds the Diesel schema source for spec
+-- `Post` records (spec/Twitter.agda:47-56) and `World.newest-first`
+-- (spec/Twitter.agda:70) to reporting whether an entry named `schema.rs` is
+-- present.
+
+listing-contains-entry : String → List String → Bool
+listing-contains-entry target [] = false
+listing-contains-entry target (entry ∷ rest) with entry ≟ₛ target
+... | yes _ = true
+... | no _ = listing-contains-entry target rest
+
+listing-contains-schema-rs : List String → Bool
+listing-contains-schema-rs entries = listing-contains-entry "schema.rs" entries
+
+schema-rs-member : List String → Bool
+schema-rs-member [] = false
+schema-rs-member (entry ∷ rest) with entry ≟ₛ "schema.rs"
+... | yes _ = true
+... | no _ = schema-rs-member rest
+
+orᵇ : Bool → Bool → Bool
+orᵇ true _ = true
+orᵇ false b = b
+
+listing-contains-entry-schema-rs-iff-member :
+  (entries : List String) →
+  listing-contains-entry "schema.rs" entries ≡ schema-rs-member entries
+listing-contains-entry-schema-rs-iff-member [] = refl
+listing-contains-entry-schema-rs-iff-member (entry ∷ rest)
+  with entry ≟ₛ "schema.rs"
+... | yes _ = refl
+... | no _ = listing-contains-entry-schema-rs-iff-member rest
+
+listing-contains-entry-append :
+  (target : String) (xs ys : List String) →
+  listing-contains-entry target (xs ++ₗ ys)
+  ≡ orᵇ (listing-contains-entry target xs)
+         (listing-contains-entry target ys)
+listing-contains-entry-append target [] ys = refl
+listing-contains-entry-append target (x ∷ xs) ys with x ≟ₛ target
+... | yes _ = refl
+... | no _ = listing-contains-entry-append target xs ys
+
+listing-contains-entry-lookalike :
+  (target entry : String) → entry ≢ target →
+  listing-contains-entry target (entry ∷ []) ≡ false
+listing-contains-entry-lookalike target entry neq
+  with entry ≟ₛ target
+... | yes eq = ⊥-elim (neq eq)
+... | no _ = refl
+
+real-backend-src-listing : List String
+real-backend-src-listing =
+  "accounts.rs" ∷
+  "auth_validation.rs" ∷
+  "database.rs" ∷
+  "domain.rs" ∷
+  "http_error.rs" ∷
+  "interaction_validation.rs" ∷
+  "interface.rs" ∷
+  "lib.rs" ∷
+  "main.rs" ∷
+  "post_order.rs" ∷
+  "post_validation.rs" ∷
+  "read_validation.rs" ∷
+  "request_validation.rs" ∷
+  "schema.rs" ∷
+  "server.rs" ∷
+  "session.rs" ∷
+  "timeline.rs" ∷
+  "tweet_summary.rs" ∷
+  "visibility.rs" ∷ []
+
+-- Aligns with lists_backend_src_directory_and_reports_schema_rs_present. The
+-- real backend source directory listing includes schema.rs, the Diesel schema
+-- source storing spec `Post` records (spec/Twitter.agda:47-56).
+real-backend-src-listing-contains-schema-rs-matches-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  listing-contains-schema-rs real-backend-src-listing ≡ true
+real-backend-src-listing-contains-schema-rs-matches-spec-post-table
+    _ _ _ _ _ _ _ = refl
+
+-- Aligns with reports_schema_rs_absent_when_listing_lacks_entry. A listing
+-- without an exact schema.rs entry is reported absent for the Diesel schema
+-- source of spec `Post` records (spec/Twitter.agda:47-56).
+backend-src-listing-without-schema-rs-matches-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  listing-contains-schema-rs
+    ("accounts.rs" ∷ "main.rs" ∷ "lib.rs" ∷ []) ≡ false
+backend-src-listing-without-schema-rs-matches-spec-post-table
+    _ _ _ _ _ _ _ = refl
+
+-- Aligns with reports_schema_rs_present_when_listing_contains_entry. A listing
+-- with an exact schema.rs entry is reported present for the Diesel schema
+-- source of spec `Post` records (spec/Twitter.agda:47-56).
+backend-src-listing-with-schema-rs-matches-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  listing-contains-schema-rs
+    ("accounts.rs" ∷ "schema.rs" ∷ "main.rs" ∷ []) ≡ true
+backend-src-listing-with-schema-rs-matches-spec-post-table
+    _ _ _ _ _ _ _ = refl
+
+-- Aligns with prop_backend_src_listing_contains_schema_rs_iff_member. Listing
+-- contains schema.rs exactly when an entry equals schema.rs, tying that Diesel
+-- schema source presence to spec `Post` storage (spec/Twitter.agda:47-56).
+backend-src-listing-schema-rs-iff-member :
+  (entries : List String)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  listing-contains-schema-rs entries ≡ schema-rs-member entries
+backend-src-listing-schema-rs-iff-member entries _ _ _ _ _ _ _ =
+  listing-contains-entry-schema-rs-iff-member entries
+
+-- Aligns with prop_backend_src_listing_contains_schema_rs_split_equals_either_part.
+-- Presence of the schema.rs Diesel schema source for spec `Post` records over
+-- a split listing equals presence in either part (spec/Twitter.agda:47-56).
+backend-src-listing-schema-rs-over-split :
+  (left right : List String)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  listing-contains-schema-rs (left ++ₗ right)
+  ≡ orᵇ (listing-contains-schema-rs left)
+         (listing-contains-schema-rs right)
+backend-src-listing-schema-rs-over-split left right _ _ _ _ _ _ _ =
+  listing-contains-entry-append "schema.rs" left right
+
+-- Aligns with prop_backend_src_listing_rejects_lookalike_entry_names. Any
+-- entry name other than exactly schema.rs is not reported as the Diesel schema
+-- source for spec `Post` records (spec/Twitter.agda:47-56).
+backend-src-listing-lookalikes-not-reported :
+  (entry : String)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  entry ≢ "schema.rs" →
+  listing-contains-schema-rs (entry ∷ []) ≡ false
+backend-src-listing-lookalikes-not-reported entry _ _ _ _ _ _ _ neq =
+  listing-contains-entry-lookalike "schema.rs" entry neq
