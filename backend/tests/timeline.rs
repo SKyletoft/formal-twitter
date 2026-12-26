@@ -11,6 +11,11 @@
 //! [`three_posts_appear_newest_first_in_personal_timeline`] is the multi-tweet
 //! variant: three published tweets come back from the personal timeline in
 //! `World.newest-first` order.
+//! [`count_truncates_to_newest_tweets_in_personal_timeline`] pins the `take n`
+//! stage: with three posts published, a count of 2 returns the two newest ids
+//! and drops the oldest, so the truncation is observed rather than passing
+//! vacuously (the other two tests ask for more tweets than exist, which `take n`
+//! serves unchanged).
 //!
 //! Spec content: no new proofs. The personal timeline is
 //! `Step.get-personal-timeline` (`spec/Twitter.agda:555`), whose pipeline is
@@ -158,6 +163,76 @@ fn three_posts_appear_newest_first_in_personal_timeline() {
 	assert_eq!(
 		resp.body_str(),
 		"{\"timeline\": [3, 2, 1]}",
+		"reading the timeline leaves the world unchanged"
+	);
+}
+
+/// Three tweets are published over HTTP, and a personal-timeline request with
+/// count 2 returns the two *newest* ids — `{"timeline": [3, 2]}` — so the
+/// `take n` stage of the pipeline truncates from the newest end and drops the
+/// oldest post.
+///
+/// The two tests above request more tweets than exist (count 10), which `take n`
+/// serves unchanged and so never observes the truncation. Here the pipeline's
+/// order matters: `Step.get-personal-timeline` (`spec/Twitter.agda:555-564`)
+/// filters `World.newest-first` (`spec/Twitter.agda:70`) and *then* applies
+/// `take n`, so the ids kept are the first `n` of the newest-first list — pids
+/// 3 and 2 — and pid 1 falls off the end. Already proved by
+/// `ImplProofs.private-timeline-valid-session-result-is-pipeline` (`backend/ImplProofs.agda:1001`,
+/// whose `personal-pipeline` includes `take n`), with the `{"timeline": …}`
+/// rendering proved by `ImplProofs.private-timeline-returned-maps-to-timeline`
+/// (`backend/ImplProofs.agda:1040`); the matching QuickCheck properties are
+/// `personal_timeline_matches_spec_pipeline` and
+/// `private_timeline_returned_maps_to_timeline_json` in `tests/properties.rs`.
+/// No new proof is needed, only a network-level check of the truncation.
+#[test]
+fn count_truncates_to_newest_tweets_in_personal_timeline() {
+	let server = Server::start();
+	seed_session(server.db_path(), "alice", 1, true);
+	seed_self_follow(server.db_path(), "alice");
+
+	// Publish three tweets, exactly as in
+	// [`three_posts_appear_newest_first_in_personal_timeline`]: the fresh
+	// database hands out pids 1, 2, 3, so the newest-first list is
+	// `[3, 2, 1]` before truncation.
+	let tweets = ["1\ntweet-a\n", "1\ntweet-b\n", "1\ntweet-c\n"];
+	let expected_ids = ["1", "2", "3"];
+	for (body, tweet_id) in tweets.iter().zip(&expected_ids) {
+		let resp = server.post("/api/post-tweet", CONTENT_TYPE, body);
+		assert_eq!(resp.status_code(), 200, "a valid session creates the post");
+		assert_eq!(resp.header("content-type"), Some("application/json"));
+		assert_eq!(
+			resp.body_str(),
+			format!("{{\"tweet_id\": \"{tweet_id}\"}}"),
+			"the created post's id is reported (fresh db ⇒ successive pids)"
+		);
+	}
+
+	// Request a personal timeline with count 2: the request body is the token
+	// line plus the count (`Interface.agda:162-170`). `take 2` keeps the first
+	// two entries of `World.newest-first` — the newest tweets — so the oldest
+	// post's id is absent from the response
+	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`).
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n2\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session returns the personal timeline"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2]}",
+		"take 2 keeps the newest two posts and drops the oldest (pid 1)"
+	);
+
+	// Reading changed nothing (`ImplProofs.private-timeline-preserves-world`):
+	// the same truncated timeline is served again.
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n2\n");
+	assert_eq!(resp.status_code(), 200, "the timeline is served again");
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2]}",
 		"reading the timeline leaves the world unchanged"
 	);
 }
