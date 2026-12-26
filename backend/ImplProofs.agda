@@ -1324,8 +1324,9 @@ timeline-fixture-is-a-valid-world
 -- self-follow and "every post is the user's live post"), which is what the
 -- timeline fixture's multi-account worlds need.
 --
--- Property test: timeline_fixture_take_boundaries (the `n = 0` read), and its
--- unit-test instance timeline_fixture_take_boundaries_are_empty_then_full.
+-- Property test: timeline_fixture_take_boundaries (the `n = 0` read),
+-- personal_timeline_take_zero_returns_empty_timeline (dedicated `n = 0`), and
+-- its unit-test instance timeline_fixture_take_boundaries_are_empty_then_full.
 personal-timeline-take-zero-any-session :
   ∀ {w : World} {sid : SessionId} {acc : Account} {user : String} →
   ValidSession w sid acc user →
