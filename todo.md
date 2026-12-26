@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Check whether `backend/migrations/` contains a migration directory for creating the `replies` table; if present, report its full directory name
 - [ ] Determine whether any `replies` table or `replies` migration is absent from the repository and report the missing artifact
 - [ ] In `backend/src/schema.rs`, confirm the new comment on the `replies` table does not modify any column, primary key, or foreign key declarations in the `table!` block.
 - [ ] Run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in the Nix devShell after updating `backend/src/schema.rs` to confirm the comment change is clean.
@@ -244,6 +243,7 @@
 - [ ] List the column names and SQL types of any `replies` Diesel table defined in `backend/src/schema.rs` (or state that none exists).
 - [ ] Inspect and report the contents of the `down.sql` file in the `backend/migrations/` migration that creates the `replies` table
 - [ ] Report whether `backend/src/schema.rs` includes a `table!` macro for `replies` and any `joinable!` or `allow_tables_to_appear_in_same_query!` entries that mention `replies`.
+- [ ] Report the primary key, nullable columns, and foreign-key references of any `replies` Diesel table defined in `backend/src/schema.rs` (or state that none exists).
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
