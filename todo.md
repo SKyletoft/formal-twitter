@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Identify the identifier token that appears immediately after `diesel::table! {` and before the `(` on line 32 of `backend/src/schema.rs`.
+- [ ] Open the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading
+- [ ] Determine the exact total number of lines in `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
+- [ ] Read only line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
+- [ ] Record the exact text of line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim, including leading and trailing whitespace and punctuation
+- [ ] Output the recorded exact contents of line 31 as the final answer
 - [ ] State the exact table name token found between `diesel::table! {` and `(` in the block on lines 31–40 of `backend/src/schema.rs`.
 - [ ] Read line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
 - [ ] Read line 33 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report its exact contents
