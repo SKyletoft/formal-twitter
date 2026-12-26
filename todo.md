@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Report the exact line numbers and full text of any `replies` table definition found in `backend/src/schema.rs` (or state that none exists).
 - [ ] List the column names and SQL types of any `replies` Diesel table defined in `backend/src/schema.rs` (or state that none exists).
 - [ ] Check whether `backend/src/schema.rs` contains a Diesel table declaration named `replies`, and report yes or no (also report if the file is missing).
 - [ ] Report whether `backend/src/schema.rs` includes a `table!` macro for `replies` and any `joinable!` or `allow_tables_to_appear_in_same_query!` entries that mention `replies`.
@@ -244,6 +243,7 @@
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter Y, with its starting line number.
 - [ ] Open `backend/src/schema.rs` and list every `diesel::table!` macro definition with its table name and starting line number.
 - [ ] Run `cargo clippy --all-targets -- -D warnings` in the project's Nix devShell and confirm it succeeds with the comment present in `backend/src/schema.rs`
+- [ ] For any `diesel::table!` definition named `replies` in `backend/src/schema.rs`, determine the line number of its closing brace and report the inclusive line range; if the definition does not exist, report that explicitly.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
