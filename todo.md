@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a SQLite migration and Diesel schema declaration in the formal Twitter Rust backend for posts, replies, and used post IDs, matching the `World.Post` fields, parent links, visibility, status, and invariant constraints.
 - [ ] Implement persistent SQLite loading and saving of posts in the formal Twitter Rust backend, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
 - [ ] Implement persistent SQLite newest-first ordering of posts in the formal Twitter Rust backend so reloading a database returns post IDs in descending publication order after restarts.
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
@@ -69,3 +68,4 @@
 - [x] Locate backend/src/request_validation.rs
 - [x] Implement Rust domain types and `World` invariants matching `spec/Twitter.agda`: `Visibility`, `PostStatus`, `Account`, `Post`, `SessionStatus`, `World`, used post/session id sets, valid-session/valid-post/valid-reply rules, and uniqueness of replies, likes, and `newest-first`.
 - [x] Implement signup in the Rust backend to create an account and reject duplicate usernames.
+- [x] Add Diesel SQLite schema declarations and a migration for backend accounts, with columns and constraints matching every World account field and invariant.
