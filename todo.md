@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that the path `/home` has directory file type rather than regular-file type
 - [ ] Verify that `/home` can be traversed to by listing its contents without error
 - [ ] Confirm that `stat` is available inside the project's Nix devShell
 - [ ] Run `stat` on an existing file (e.g. `README.md` or `flake.nix`) and verify it exits successfully with file metadata
@@ -235,6 +234,7 @@
 - [ ] State which `stat` implementation the `stat --version` output identifies
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Verify that the path `/home` can be opened as a directory without error
+- [ ] Verify that the path `/home` has directory file type rather than regular-file type
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
