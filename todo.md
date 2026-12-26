@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Configure `nix run` for the backend and frontend and verify flake packaging
 - [ ] Add an auth-aware frontend timeline selector for public, authenticated-global, and private timelines; wire timeline fetching with auth enforcement; reset or fall back on login, logout, and session expiry; add tests for auth-dependent selection and defaults
 - [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [ ] Add automated performance benchmarks and repeated-request timing for timeline endpoints and frontend hydration under the Nix devShell
@@ -244,6 +243,7 @@
 - [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
 - [ ] Implement logout in the Rust backend to terminate the active session.
 - [ ] Verify and complete request/response encoding and all `Action`/`Command`/`Result` mappings from `spec/Interface.agda`; document a spec-derived request-field reference table for every endpoint and add unit tests asserting parsed fields, ordering, and framing match the spec
+- [ ] Implement public, authenticated-global, and personal timelines with filtering-before-truncation and newest-first order, plus auth-dependent availability, default selection, dispatch to the timeline read functions, and explicit rejection of unavailable or unauthenticated selections; cover with unit/property tests and aligned `ImplProofs.agda` proofs
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
