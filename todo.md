@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
 - [ ] Interpret a nonzero exit status from `test -d /home` as indicating that `/home` is missing or not a directory.
 - [ ] List the contents of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/` to see whether `schema.rs` appears in the directory listing.
 - [ ] Use `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` to confirm the path exists on disk and inspect its file type, size, and permissions.
@@ -244,6 +243,7 @@
 - [ ] Verify that the path `/home` can be opened as a directory without error
 - [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [ ] Report whether a `stat` executable is available on the system PATH [needs to be split into smaller tasks]
+- [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
