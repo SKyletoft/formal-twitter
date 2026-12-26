@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Run `command -v stat` in a shell and capture its output
+- [ ] Run `stat --version` and print its full output
+- [ ] Extract only the first line from the output of `stat --version`
+- [ ] Identify and report the program name appearing in the first line of `stat --version` output
+- [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [ ] Confirm `stat` is executable by running `stat --version`
