@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] List the contents of /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src to see if schema.rs exists.
+- [ ] Report the exact verbatim text of line 31 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
+- [ ] Report the exact verbatim text of line 32 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
+- [ ] Report the exact verbatim text of line 33 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [ ] Run stat on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to check whether the path exists.
 - [ ] Run test -f on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to confirm it is a regular file.
 - [ ] Run test -L on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to determine if the path is a symlink.
