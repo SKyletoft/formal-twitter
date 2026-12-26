@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that the path `/home` can be opened as a directory without error
 - [ ] Verify that the path `/home` has directory file type rather than regular-file type
 - [ ] Verify that `/home` can be traversed to by listing its contents without error [needs to be split into smaller tasks]
 - [ ] Extract only the first line from the output of `stat --version`
@@ -244,6 +243,7 @@
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
+- [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
