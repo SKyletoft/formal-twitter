@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that the path `/home` has directory file type rather than regular-file type
 - [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory. [needs to be split into smaller tasks]
 - [ ] Extract only the first line from the output of `stat --version`
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
@@ -244,6 +243,7 @@
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
+- [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
