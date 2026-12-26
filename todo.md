@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Copy the exact text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, preserving all whitespace, punctuation, and characters
+- [ ] Check whether the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk
+- [ ] Confirm whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a regular file (not a directory or broken symlink)
+- [ ] Open `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading and confirm access is granted
+- [ ] Verify that reading the first line of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` returns content without an error
+- [ ] Report the readable status of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` based on a filesystem permission check
 - [ ] Output the copied text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim as the final answer
 - [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the token on line 32 that comes after `diesel::table! {` on line 31 and before `(` on line 32.
 - [ ] Check line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and answer with the single token before `(id) {`, confirming or correcting `posts`.
