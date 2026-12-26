@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In backend/src/schema.rs, determine whether the diesel::table! block for the replies table has an intervening line above it, reporting "none" if it starts on line 1 or directly follows another block with no line between them.
 - [ ] In backend/src/schema.rs, state whether the diesel::table! block for the replies table is separated from a preceding diesel::table! block by at least one line, reporting "none" if there is no preceding block or no intervening line.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with M–R, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with S–Z, with its starting line number.
@@ -151,3 +150,4 @@
 - [x] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
 - [x] Search `backend/src/schema.rs` for a `diesel::table!` invocation whose table name is `replies` and report whether one exists.
 - [x] Open `backend/src/schema.rs`, find the `diesel::table!` block for the `replies` table, and report the line number and full text of the line immediately preceding that block's opening line
+- [x] In backend/src/schema.rs, report the exact contents of the line immediately above the diesel::table! block for the replies table, or "none" if that block begins on line 1.
