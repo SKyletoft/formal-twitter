@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
 - [ ] Run `ls -d /home` and capture its exit code [needs to be split into smaller tasks]
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Confirm that the name `home` appears among the entries output by listing `/`.
@@ -244,6 +243,7 @@
 - [ ] Use a file-existence check (e.g., `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`) to verify that the path exists as a regular file on disk. [needs to be split into smaller tasks]
 - [ ] Run `stat --version` in a terminal and capture its complete stdout output [needs to be split into smaller tasks]
 - [ ] Run `test -e /home` and report its exit status to determine whether `/home` exists.
+- [ ] Run `ls -A /` to list all entries in the root directory. [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
