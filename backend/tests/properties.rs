@@ -3057,11 +3057,18 @@ fn model_can_read_post_covers_every_spec_branch() {
 	// the author (`:316-338`).
 	assert!(model_can_read_post(&posts, &follows, "bob", 3));
 	assert!(!model_can_read_post(&posts, &follows, "carol", 3));
-	// `deleted` ⇒ unreadable, checked before visibility (`:300-313`).
+	// `deleted` ⇒ unreadable, checked before the visibility and the follow
+	// relation (`:300-313`): a deleted post stays unreadable for a reader who
+	// follows its author (`bob`) *and* for one who does not (`carol`), whether
+	// `everyone`- or `followers-only`-visible.
 	assert!(!model_can_read_post(&posts, &follows, "bob", 2));
+	assert!(!model_can_read_post(&posts, &follows, "carol", 2));
 	assert!(!model_can_read_post(&posts, &follows, "bob", 4));
-	// A post with no entry is missing (`World.post-at ≡ nothing`, `:295-299`).
+	assert!(!model_can_read_post(&posts, &follows, "carol", 4));
+	// A post with no entry is missing (`World.post-at ≡ nothing`, `:295-299`),
+	// unreadable for a followed or unfollowed reader alike.
 	assert!(!model_can_read_post(&posts, &follows, "bob", 99));
+	assert!(!model_can_read_post(&posts, &follows, "carol", 99));
 	assert!(!model_can_read_post(&[], &follows, "bob", 1));
 }
 

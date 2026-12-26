@@ -1631,10 +1631,9 @@ login-failed-maps-to-login-error = refl
 --  `read-post-anonymously` (anonymous live `everyone` post ⇒ `return-post`,
 --  which `spec/Twitter.agda:360-362` collapses to `returned-post`).
 --
---  The production function `posts::read_post` (and its `PostReadOutcome`) is a
---  deliberate **stub** at this tests/proofs stage: the property tests below
---  fail until the implementation stage fills it in. The lemmas pin the spec
---  semantics they will check.
+--  The production function `posts::read_post` (and its `PostReadOutcome`) is
+--  implemented: its property tests below check it against the spec and pass.
+--  The lemmas pin the spec semantics they check.
 --------------------------------------------------------------------------------
 
 -- The readability decision procedure `can-read-post` (`spec/Twitter.agda:283-338`)
