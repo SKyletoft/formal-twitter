@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/post-reply`, `POST /api/delete-tweet`, `POST /api/like-tweet`, and `POST /api/unlike-tweet`
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/follow-user`, `POST /api/unfollow-user`, `POST /api/get-tweet`, `POST /api/global-timeline`, and `POST /api/private-timeline`
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/login`, `POST /api/signup`, and `POST /api/logout`
 - [ ] Add validation-order and failure-precedence tests, exact error-response mapping tests, and `Interface` `from-input`/`to-request`/`to-output` mapping tests with aligned `ImplProofs.agda` proofs
@@ -244,6 +243,7 @@
 - [ ] Configure `nix run` for the backend and frontend and verify flake packaging
 - [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [ ] Add an auth-aware frontend timeline selector for public, authenticated-global, and private timelines; wire timeline fetching with auth enforcement; reset or fall back on login, logout, and session expiry; add tests for auth-dependent selection and defaults
+- [ ] Add automated performance benchmarks and repeated-request timing for timeline endpoints and frontend hydration under the Nix devShell
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
