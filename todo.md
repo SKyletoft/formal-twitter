@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 6–12 and its starting line number, and report whether that name begins with the letter T.
 - [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 20–25 and its starting line number, and report whether that name begins with the letter T.
 - [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 31–40 and its starting line number, and report whether that name begins with the letter T.
 - [ ] In `backend/src/schema.rs`, identify the table name declared by the `diesel::table!` macro spanning lines 42–47 and its starting line number, and report whether that name begins with the letter T.
@@ -174,3 +173,4 @@
 - [x] In backend/src/schema.rs, report the exact contents of the line immediately above the diesel::table! block for the replies table, or "none" if that block begins on line 1.
 - [x] In backend/src/schema.rs, state whether the diesel::table! block for the replies table is separated from a preceding diesel::table! block by at least one line, reporting "none" if there is no preceding block or no intervening line.
 - [x] Report the line number and full text of the line immediately above the first `diesel::table!` macro invocation in `backend/src/schema.rs`.
+- [x] List all file paths under the `backend/migrations` directory and report the full listing.
