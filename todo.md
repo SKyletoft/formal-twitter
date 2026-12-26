@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Report the exact verbatim text of line 31 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [ ] Report the exact verbatim text of line 32 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [ ] Report the exact verbatim text of line 33 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [ ] Run stat on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to check whether the path exists.
@@ -220,3 +219,4 @@
 - [x] Verify that the file `backend/src/schema.rs` exists in the repository worktree and is readable.
 - [x] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the identifier written at the start of line 32 immediately before the first `(`.
 - [x] Open `backend/src/schema.rs` and read line 31 to confirm it contains the text `diesel::table! {`.
+- [x] Report the exact verbatim text of line 31 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
