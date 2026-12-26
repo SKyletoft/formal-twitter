@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Update the frontend to use the POST endpoints and response behavior defined in `spec/Interface.agda`
 - [ ] Wire all API endpoints into the Rocket server and serve the static frontend
 - [ ] Configure `nix run` for the backend and frontend and verify flake packaging
 - [ ] Add optional timeline hydration on the backend: response serialization with an optional `tweets` map, `hydrate` support on timeline endpoints, and a batch tweet lookup endpoint, with tests and aligned `ImplProofs.agda` proofs
@@ -244,6 +243,7 @@
 - [ ] Implement reply publishing in the formal Twitter Rust backend so replies inherit their parent tweet's visibility and are returned newest-first, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Verify and complete request/response encoding and all `Action`/`Command`/`Result` mappings from `spec/Interface.agda`; document a spec-derived request-field reference table for every endpoint and add unit tests asserting parsed fields, ordering, and framing match the spec
 - [ ] Implement login in the Rust backend to validate credentials and issue a session.
+- [ ] Implement session timeout semantics in the Rust backend to reject expired sessions according to the specification.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
