@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a Diesel SQLite migration pair (`backend/migrations/<timestamp>_create_accounts/{up,down}.sql`) and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `accounts` table with `username TEXT NOT NULL COLLATE BINARY PRIMARY KEY`, `password TEXT NOT NULL`, and `default_visibility TEXT NOT NULL CHECK (default_visibility IN ('everyone','followers_only'))`.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `sessions` table with `id INTEGER NOT NULL PRIMARY KEY`, `status TEXT NOT NULL CHECK (status IN ('unused','active','revoked'))`, nullable `username TEXT REFERENCES accounts(username)`, and `CHECK ((status = 'active') = (username IS NOT NULL))`.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `likes` table with `post_id INTEGER NOT NULL REFERENCES posts(id)`, `username TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (post_id, username)`, enforcing one like per user per post.
@@ -53,6 +52,7 @@
 - [ ] Audit every `forall` in `spec/Twitter.agda`: map each to its implementing function, QuickCheck property test, and `ImplProofs.agda` theorem; add missing tests and proofs for internal functions, fix divergent assertions, remove unrelated or redundant proofs, audit auth/session, validation, visibility, and timeline modules for uncovered branches, and keep `ImplProofs.agda` typechecking without postulates
 - [ ] Add network integration tests under `backend/tests` covering all API endpoints over HTTP: valid and malformed requests, malformed method/route/line-count/UTF-8/framing cases, auth and session flows, timeline selection and hydration, and error responses
 - [ ] Implement likes, unlikes, follows, and unfollows with permission checks, duplicate-free like lists, and relationship updates
+- [ ] Add a SQLite migration and Diesel schema declaration in the formal Twitter Rust backend for posts, replies, and used post IDs, matching the `World.Post` fields, parent links, visibility, status, and invariant constraints.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
