@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with A–F, with its starting line number.
+- [ ] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` block defining the `replies` table begins
+- [ ] Open `backend/src/schema.rs`, find the `diesel::table!` block for the `replies` table, and report the line number and full text of the line immediately preceding that block's opening line
+- [ ] Open `backend/src/schema.rs` and confirm whether a line exists immediately above the `diesel::table!` block for the `replies` table, reporting "none" if the block starts on line 1 or directly after another block with no intervening line
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with G–L, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with M–R, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with S–Z, with its starting line number.
