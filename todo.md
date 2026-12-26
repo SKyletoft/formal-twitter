@@ -244,6 +244,7 @@
 - [ ] Run test -L on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to determine if the path is a symlink.
 - [ ] Run the shell command `test -d /home` and record the exit status it returns. [needs to be split into smaller tasks]
 - [ ] Verify that reading the first line of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` returns content without an error
+- [ ] Report the verbatim contents of lines 39–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
