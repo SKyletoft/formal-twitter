@@ -1,5 +1,5 @@
 open import Agda.Builtin.Bool                       using (Bool; true; false)
-open import Agda.Builtin.Char                       using (Char)
+open import Agda.Builtin.Char                       using (Char; primCharEquality)
 open import Agda.Builtin.Maybe                      using (Maybe; just; nothing)
 open import Agda.Builtin.Nat                        using (Nat)
 open import Agda.Builtin.String                     using (String; primStringAppend)
@@ -13,7 +13,7 @@ open import Data.String.Base                        using (toList)
 open import Level                                  using (Level)
 open import Data.List                               using (List; []; _∷_; length;
                                                           filter; filterᵇ; take;
-                                                          reverse; _∷ʳ_)
+                                                          reverse; _∷ʳ_; map)
                                                     renaming (_++_ to _++ₗ_)
 open import Data.List.Properties                    using (++-assoc; ++-identityʳ;
                                                           reverse-++; reverse-involutive)
@@ -6800,3 +6800,579 @@ post-order-table-two-fresh-publications-match-newest-first
       (record-fresh-twice-prepends-newest-first
         old fresh1 fresh2 unique not1 not2)
       (cong (fresh2 ∷_) (cong (fresh1 ∷_) (sym before-eq))))
+
+--------------------------------------------------------------------------------
+--              DIESEL SCHEMA N-PREFIXED TABLE LISTING                       --
+--------------------------------------------------------------------------------
+
+-- The four diesel::table! declarations in backend/src/schema.rs, with their
+-- macro start-line and end-line ranges. The Rust test
+-- reports_no_n_prefixed_tables_in_real_schema parses include_str!("schema.rs")
+-- and asserts that the parsed declarations equal this same mirror.
+schema-table-declarations : List SchemaTableDeclaration
+schema-table-declarations =
+  schema-table-declaration "accounts" 6 12 ∷
+  schema-table-declaration "post_order" 20 25 ∷
+  schema-table-declaration "posts" 31 40 ∷
+  schema-table-declaration "replies" 42 47 ∷ []
+
+starts-with-N : String → Bool
+starts-with-N s with toList s
+... | 'N' ∷ _ = true
+... | _       = false
+
+real-schema-has-no-n-prefixed-tables :
+  filterᵇ (λ d → starts-with-N (SchemaTableDeclaration.table-name d))
+    schema-table-declarations ≡ []
+real-schema-has-no-n-prefixed-tables = refl
+
+-- Model of the Rust line parser in backend/src/schema.rs. A Line is the
+-- character list of a Rust UTF-8 &str line; the generated test inputs are
+-- ASCII, so character-list equality is exact. Line numbers are 1-based and
+-- refer to the `diesel::table!` macro line, matching Rust's block.start + 1.
+Line : Set
+Line = List Char
+
+strip-start : Line → Line
+strip-start [] = []
+strip-start (c ∷ cs) with primCharEquality c ' '
+... | true = strip-start cs
+... | false with primCharEquality c '\t'
+...   | true = strip-start cs
+...   | false = c ∷ cs
+
+ident-alphabet : List Char
+ident-alphabet =
+  toList "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+
+elem-char : Char → List Char → Bool
+elem-char c [] = false
+elem-char c (x ∷ xs) with primCharEquality c x
+... | true = true
+... | false = elem-char c xs
+
+is-ident-char : Char → Bool
+is-ident-char c = elem-char c ident-alphabet
+
+take-ident : Line → Line
+take-ident [] = []
+take-ident (c ∷ cs) with is-ident-char c
+... | true = c ∷ take-ident cs
+... | false = []
+
+take-nonempty : Line → Maybe Line
+take-nonempty [] = nothing
+take-nonempty (x ∷ xs) = just (x ∷ xs)
+
+identifier-prefix : Line → Maybe Line
+identifier-prefix cs = take-nonempty (take-ident (strip-start cs))
+
+split-after-brace : Line → Maybe Line
+split-after-brace [] = nothing
+split-after-brace ('{' ∷ cs) = just cs
+split-after-brace (_ ∷ cs) = split-after-brace cs
+
+maybe-or : ∀ {A : Set} → Maybe A → Maybe A → Maybe A
+maybe-or (just x) _ = just x
+maybe-or nothing y = y
+
+maybe-bind : ∀ {A B : Set} → Maybe A → (A → Maybe B) → Maybe B
+maybe-bind (just x) f = f x
+maybe-bind nothing _ = nothing
+
+starts-diesel : Line → Bool
+starts-diesel cs with strip-start cs
+... | 'd' ∷ 'i' ∷ 'e' ∷ 's' ∷ 'e' ∷ 'l' ∷ ':' ∷ ':' ∷
+      't' ∷ 'a' ∷ 'b' ∷ 'l' ∷ 'e' ∷ '!' ∷ _ = true
+... | _ = false
+
+extract-name : Line → Maybe Line → Maybe Line
+extract-name line next =
+  maybe-or (maybe-bind (split-after-brace (strip-start line)) identifier-prefix)
+    (maybe-bind next identifier-prefix)
+
+pred-nat : Nat → Nat
+pred-nat zero = zero
+pred-nat (suc n) = n
+
+brace-step : Char → Nat → Bool → Nat ×ₛ Bool
+brace-step c depth saw with primCharEquality c '{'
+... | true = suc depth , true
+... | false with primCharEquality c '}'
+...   | true = pred-nat depth , saw
+...   | false = depth , saw
+
+scan-line-braces : Line → Nat → Bool → Nat ×ₛ Bool
+scan-line-braces [] depth saw = depth , saw
+scan-line-braces (c ∷ cs) depth saw with brace-step c depth saw
+... | (depth' , saw') = scan-line-braces cs depth' saw'
+
+bool-and : Bool → Bool → Bool
+bool-and true b = b
+bool-and false _ = false
+
+is-zero : Nat → Bool
+is-zero zero = true
+is-zero (suc _) = false
+
+find-block-end : Nat → Nat → Bool → List Line → Nat ×ₛ List Line
+find-block-end lineNo depth saw [] = lineNo , []
+find-block-end lineNo depth saw (l ∷ ls) with scan-line-braces l depth saw
+... | (depth' , saw') with bool-and saw' (is-zero depth')
+...   | true = lineNo , ls
+...   | false = find-block-end (suc lineNo) depth' saw' ls
+
+head-line : List Line → Maybe Line
+head-line [] = nothing
+head-line (x ∷ _) = just x
+
+record ParsedTableBlock : Set where
+  constructor parsed-table-block
+  field
+    block-name  : Line
+    block-start : Nat
+    block-end   : Nat
+
+parse-blocks-from : Nat → Nat → List Line → List ParsedTableBlock
+parse-blocks-from zero _ _ = []
+parse-blocks-from (suc fuel) lineNo [] = []
+parse-blocks-from (suc fuel) lineNo (l ∷ ls) with starts-diesel l
+... | false = parse-blocks-from fuel (suc lineNo) ls
+... | true with find-block-end lineNo zero false (l ∷ ls)
+...   | (endLine , after) with extract-name l (head-line ls)
+...      | nothing = parse-blocks-from fuel (suc endLine) after
+...      | just name =
+             parsed-table-block name lineNo endLine ∷
+             parse-blocks-from fuel (suc endLine) after
+
+starts-with-N-char : Line → Bool
+starts-with-N-char ('N' ∷ _) = true
+starts-with-N-char _ = false
+
+keep-n-block : ParsedTableBlock → Bool
+keep-n-block b = starts-with-N-char (ParsedTableBlock.block-name b)
+
+block-entry : ParsedTableBlock → Line ×ₛ Nat
+block-entry b = ParsedTableBlock.block-name b , ParsedTableBlock.block-start b
+
+tables-from : Nat → Nat → List Line → List (Line ×ₛ Nat)
+tables-from fuel lineNo lines =
+  map block-entry (filterᵇ keep-n-block (parse-blocks-from fuel lineNo lines))
+
+tables-starting-with-n-lines : List Line → List (Line ×ₛ Nat)
+tables-starting-with-n-lines lines = tables-from (length lines) 1 lines
+
+record IdentCharOK (c : Char) : Set where
+  constructor ident-char-ok
+  field
+    ident-true : is-ident-char c ≡ true
+    not-open   : primCharEquality c '{' ≡ false
+    not-close  : primCharEquality c '}' ≡ false
+    not-space  : primCharEquality c ' ' ≡ false
+    not-tab    : primCharEquality c '\t' ≡ false
+
+data AllIdentCharOK : Line → Set where
+  all-ident-nil  : AllIdentCharOK []
+  all-ident-cons : {c : Char} {cs : Line} →
+    IdentCharOK c → AllIdentCharOK cs → AllIdentCharOK (c ∷ cs)
+
+data NonEmptyIdent : Line → Set where
+  ne-ident : {c : Char} {cs : Line} →
+    IdentCharOK c → AllIdentCharOK cs → NonEmptyIdent (c ∷ cs)
+
+nonempty-all : {name : Line} → NonEmptyIdent name → AllIdentCharOK name
+nonempty-all (ne-ident iok rest) = all-ident-cons iok rest
+
+strip-start-ident : (name : Line) → NonEmptyIdent name → {suffix : Line} →
+  strip-start (name ++ₗ suffix) ≡ name ++ₗ suffix
+strip-start-ident (c ∷ cs) (ne-ident iok rest) {suffix}
+  rewrite IdentCharOK.not-space iok | IdentCharOK.not-tab iok = refl
+
+take-ident-ident : (name : Line) {rest : Line} → AllIdentCharOK name →
+  take-ident (name ++ₗ (' ' ∷ rest)) ≡ name
+take-ident-ident [] _ = refl
+take-ident-ident (c ∷ cs) {rest} (all-ident-cons iok more)
+  rewrite IdentCharOK.ident-true iok =
+  cong (c ∷_) (take-ident-ident cs {rest} more)
+
+identifier-prefix-ident : (name : Line) → NonEmptyIdent name →
+  {rest : Line} →
+  identifier-prefix (name ++ₗ (' ' ∷ rest)) ≡ just name
+identifier-prefix-ident (c ∷ cs) ne@(ne-ident iok more) {rest}
+  rewrite strip-start-ident (c ∷ cs) ne {(' ' ∷ rest)}
+        | take-ident-ident (c ∷ cs) {rest} (nonempty-all ne) = refl
+
+brace-step-other : (c : Char) (d : Nat) (s : Bool) →
+  primCharEquality c '{' ≡ false →
+  primCharEquality c '}' ≡ false →
+  brace-step c d s ≡ (d , s)
+brace-step-other c d s eo ec rewrite eo | ec = refl
+
+scan-ident-no-braces : (name : Line) (suffix : Line) (d : Nat) (s : Bool) →
+  AllIdentCharOK name →
+  scan-line-braces (name ++ₗ suffix) d s ≡ scan-line-braces suffix d s
+scan-ident-no-braces [] suffix d s _ = refl
+scan-ident-no-braces (c ∷ cs) suffix d s (all-ident-cons iok rest)
+  rewrite brace-step-other c d s (IdentCharOK.not-open iok)
+    (IdentCharOK.not-close iok) =
+  scan-ident-no-braces cs suffix d s rest
+
+scan-line-braces-append : (xs ys : Line) (d : Nat) (s : Bool) →
+  scan-line-braces (xs ++ₗ ys) d s ≡
+  scan-line-braces ys
+    (proj₁ (scan-line-braces xs d s))
+    (proj₂ (scan-line-braces xs d s))
+scan-line-braces-append [] ys d s = refl
+scan-line-braces-append (x ∷ xs) ys d s with brace-step x d s
+... | (d' , s') = scan-line-braces-append xs ys d' s'
+
+inline-table-line : Line → Line
+inline-table-line name =
+  toList "diesel::table! { " ++ₗ
+    (name ++ₗ toList " (id) { id -> Integer, } }")
+
+multiline-table-lines : Line → List Line
+multiline-table-lines name =
+  toList "diesel::table! {" ∷
+  ('\t' ∷ (name ++ₗ toList " (id) {")) ∷
+  toList "\t\tid -> Integer," ∷
+  toList "\t}" ∷
+  toList "}" ∷ []
+
+render-table-lines : Line → Bool → List Line
+render-table-lines name true = inline-table-line name ∷ []
+render-table-lines name false = multiline-table-lines name
+
+scan-inline-prefix : (rest : Line) →
+  scan-line-braces (toList "diesel::table! { " ++ₗ rest) 0 false
+  ≡ scan-line-braces rest 1 true
+scan-inline-prefix rest =
+  scan-line-braces-append (toList "diesel::table! { ") rest 0 false
+
+scan-line-braces-inline : (name : Line) → AllIdentCharOK name →
+  scan-line-braces (inline-table-line name) 0 false ≡ (0 , true)
+scan-line-braces-inline name iok =
+  trans
+    (scan-inline-prefix (name ++ₗ toList " (id) { id -> Integer, } }"))
+    (trans
+      (scan-ident-no-braces name
+        (toList " (id) { id -> Integer, } }") 1 true iok)
+      refl)
+
+scan-tab : (rest : Line) (d : Nat) (s : Bool) →
+  scan-line-braces ('\t' ∷ rest) d s ≡ scan-line-braces rest d s
+scan-tab rest d s = refl
+
+scan-line-braces-multi1 :
+  scan-line-braces (toList "diesel::table! {") 0 false ≡ (1 , true)
+scan-line-braces-multi1 = refl
+
+scan-line-braces-multi2 : (name : Line) → AllIdentCharOK name →
+  (d : Nat) (s : Bool) →
+  scan-line-braces ('\t' ∷ (name ++ₗ toList " (id) {")) d s
+  ≡ (suc d , true)
+scan-line-braces-multi2 name iok d s =
+  trans (scan-tab (name ++ₗ toList " (id) {") d s)
+    (trans (scan-ident-no-braces name (toList " (id) {") d s iok) refl)
+
+scan-line-braces-multi3 : (d : Nat) (s : Bool) →
+  scan-line-braces (toList "\t\tid -> Integer,") d s ≡ (d , s)
+scan-line-braces-multi3 d s = refl
+
+scan-line-braces-multi4 :
+  scan-line-braces (toList "\t}") 2 true ≡ (1 , true)
+scan-line-braces-multi4 = refl
+
+scan-line-braces-multi5 :
+  scan-line-braces (toList "}") 1 true ≡ (0 , true)
+scan-line-braces-multi5 = refl
+
+find-block-end-inline : (name : Line) → AllIdentCharOK name → (lineNo : Nat)
+  (rest : List Line) →
+  find-block-end lineNo 0 false (inline-table-line name ∷ rest)
+  ≡ (lineNo , rest)
+find-block-end-inline name iok lineNo rest
+  rewrite scan-line-braces-inline name iok = refl
+
+find-block-end-multiline : (name : Line) → AllIdentCharOK name →
+  (lineNo : Nat) (rest : List Line) →
+  find-block-end lineNo 0 false (multiline-table-lines name ++ₗ rest)
+  ≡ (suc (suc (suc (suc lineNo))) , rest)
+find-block-end-multiline name iok lineNo rest
+  rewrite scan-line-braces-multi1
+        | scan-line-braces-multi2 name iok 1 true
+        | scan-line-braces-multi3 2 true
+        | scan-line-braces-multi4
+        | scan-line-braces-multi5 = refl
+
+extract-name-inline : (name : Line) → NonEmptyIdent name → (next : Maybe Line) →
+  extract-name (inline-table-line name) next ≡ just name
+extract-name-inline name ne next
+  rewrite identifier-prefix-ident name ne
+    {toList "(id) { id -> Integer, } }"} = refl
+
+extract-name-multiline : (name : Line) → NonEmptyIdent name →
+  extract-name (toList "diesel::table! {")
+    (just ('\t' ∷ (name ++ₗ toList " (id) {"))) ≡ just name
+extract-name-multiline (c ∷ cs) (ne-ident iok more)
+  rewrite strip-start-ident (c ∷ cs) (ne-ident iok more) {toList " (id) {"}
+        | take-ident-ident (c ∷ cs) {toList "(id) {"}
+            (all-ident-cons iok more) = refl
+
+data GeneratedSchemaPart : Set where
+  gap-line : (line : Line) → starts-diesel line ≡ false → GeneratedSchemaPart
+  table-decl : (name : Line) → NonEmptyIdent name →
+    (inline : Bool) → GeneratedSchemaPart
+
+render-schema-parts : List GeneratedSchemaPart → List Line
+render-schema-parts [] = []
+render-schema-parts (gap-line line _ ∷ rest) =
+  line ∷ render-schema-parts rest
+render-schema-parts (table-decl name _ inline ∷ rest) =
+  render-table-lines name inline ++ₗ render-schema-parts rest
+
+next-line : Bool → Nat → Nat
+next-line true n = suc n
+next-line false n = suc (suc (suc (suc (suc n))))
+
+expected-n-listing : Nat → List GeneratedSchemaPart → List (Line ×ₛ Nat)
+expected-n-listing lineNo [] = []
+expected-n-listing lineNo (gap-line _ _ ∷ rest) =
+  expected-n-listing (suc lineNo) rest
+expected-n-listing lineNo (table-decl name _ inline ∷ rest)
+  with starts-with-N-char name
+... | true =
+      (name , lineNo) ∷ expected-n-listing (next-line inline lineNo) rest
+... | false = expected-n-listing (next-line inline lineNo) rest
+
+le-refl : (n : Nat) → n ≤ n
+le-refl zero = z≤n
+le-refl (suc n) = s≤s (le-refl n)
+
+le-suc : (n : Nat) → n ≤ suc n
+le-suc zero = z≤n
+le-suc (suc n) = s≤s (le-suc n)
+
+le-trans : {a b c : Nat} → a ≤ b → b ≤ c → a ≤ c
+le-trans z≤n _ = z≤n
+le-trans (s≤s p) (s≤s q) = s≤s (le-trans p q)
+
+le-suc4 : (n : Nat) → n ≤ suc (suc (suc (suc n)))
+le-suc4 n =
+  le-trans (le-suc n)
+    (le-trans (le-suc (suc n))
+      (le-trans (le-suc (suc (suc n))) (le-suc (suc (suc (suc n))))))
+
+next-line-greater : (inline : Bool) (n : Nat) → suc n ≤ next-line inline n
+next-line-greater true n = le-refl (suc n)
+next-line-greater false n = s≤s (le-suc4 n)
+
+starts-diesel-inline-helper : (name : Line) →
+  starts-diesel (inline-table-line name) ≡ true
+starts-diesel-inline-helper name = refl
+
+starts-diesel-multiline-helper : (name : Line) →
+  starts-diesel (toList "diesel::table! {") ≡ true
+starts-diesel-multiline-helper name = refl
+
+parse-render-matches :
+  (parts : List GeneratedSchemaPart) (lineNo fuel : Nat) →
+  length (render-schema-parts parts) ≤ fuel →
+  tables-from fuel lineNo (render-schema-parts parts)
+  ≡ expected-n-listing lineNo parts
+parse-render-matches [] lineNo zero _ = refl
+parse-render-matches [] lineNo (suc fuel) _ = refl
+parse-render-matches (gap-line line not-diesel ∷ parts) lineNo zero ()
+parse-render-matches (gap-line line not-diesel ∷ parts) lineNo (suc fuel)
+    (s≤s len≤)
+  rewrite not-diesel =
+  parse-render-matches parts (suc lineNo) fuel len≤
+parse-render-matches (table-decl name ne true ∷ parts) lineNo zero ()
+parse-render-matches (table-decl name ne true ∷ parts) lineNo (suc fuel)
+    (s≤s len≤)
+  rewrite starts-diesel-inline-helper name
+        | find-block-end-inline name (nonempty-all ne) lineNo
+            (render-schema-parts parts)
+        | extract-name-inline name ne (head-line (render-schema-parts parts))
+  with starts-with-N-char name
+... | true =
+      cong ((name , lineNo) ∷_)
+        (parse-render-matches parts (suc lineNo) fuel len≤)
+... | false = parse-render-matches parts (suc lineNo) fuel len≤
+parse-render-matches (table-decl name ne false ∷ parts) lineNo zero ()
+parse-render-matches (table-decl name ne false ∷ parts) lineNo (suc fuel)
+    (s≤s lenBound)
+  rewrite starts-diesel-multiline-helper name
+        | find-block-end-multiline name (nonempty-all ne) lineNo
+            (render-schema-parts parts)
+        | extract-name-multiline name ne
+  with starts-with-N-char name
+... | true =
+      cong ((name , lineNo) ∷_)
+        (parse-render-matches parts
+          (suc (suc (suc (suc (suc lineNo))))) fuel
+          (le-trans (le-suc4 (length (render-schema-parts parts))) lenBound))
+... | false =
+      parse-render-matches parts
+        (suc (suc (suc (suc (suc lineNo))))) fuel
+        (le-trans (le-suc4 (length (render-schema-parts parts))) lenBound)
+
+tables-starting-with-n-render-matches :
+  (parts : List GeneratedSchemaPart) →
+  tables-starting-with-n-lines (render-schema-parts parts)
+  ≡ expected-n-listing 1 parts
+tables-starting-with-n-render-matches parts =
+  parse-render-matches parts 1 (length (render-schema-parts parts))
+    (le-refl (length (render-schema-parts parts)))
+
+all-entries-start-with-N : List (Line ×ₛ Nat) → Bool
+all-entries-start-with-N [] = true
+all-entries-start-with-N ((name , _) ∷ rest) with starts-with-N-char name
+... | true = all-entries-start-with-N rest
+... | false = false
+
+expected-n-all-start-N : (lineNo : Nat) (parts : List GeneratedSchemaPart) →
+  all-entries-start-with-N (expected-n-listing lineNo parts) ≡ true
+expected-n-all-start-N lineNo [] = refl
+expected-n-all-start-N lineNo (gap-line _ _ ∷ parts) =
+  expected-n-all-start-N (suc lineNo) parts
+expected-n-all-start-N lineNo (table-decl name _ inline ∷ parts)
+  with starts-with-N-char name in eq
+... | true rewrite eq = expected-n-all-start-N (next-line inline lineNo) parts
+... | false = expected-n-all-start-N (next-line inline lineNo) parts
+
+n-prefixed-tables-match-schema-listing :
+  (parts : List GeneratedSchemaPart) →
+  tables-starting-with-n-lines (render-schema-parts parts)
+  ≡ expected-n-listing 1 parts
+n-prefixed-tables-match-schema-listing = tables-starting-with-n-render-matches
+
+n-prefixed-table-names-start-with-n :
+  (parts : List GeneratedSchemaPart) →
+  all-entries-start-with-N
+    (tables-starting-with-n-lines (render-schema-parts parts)) ≡ true
+n-prefixed-table-names-start-with-n parts =
+  trans
+    (cong all-entries-start-with-N
+      (tables-starting-with-n-render-matches parts))
+    (expected-n-all-start-N 1 parts)
+
+data AllTablesNonN : List GeneratedSchemaPart → Set where
+  all-non-n-nil : AllTablesNonN []
+  all-non-n-gap : {line : Line} {not-diesel : starts-diesel line ≡ false}
+    {rest : List GeneratedSchemaPart} →
+    AllTablesNonN rest → AllTablesNonN (gap-line line not-diesel ∷ rest)
+  all-non-n-table : {name : Line} {ne : NonEmptyIdent name}
+    {inline : Bool} {rest : List GeneratedSchemaPart} →
+    starts-with-N-char name ≡ false →
+    AllTablesNonN rest →
+    AllTablesNonN (table-decl name ne inline ∷ rest)
+
+expected-n-listing-empty : (lineNo : Nat) (parts : List GeneratedSchemaPart) →
+  AllTablesNonN parts → expected-n-listing lineNo parts ≡ []
+expected-n-listing-empty lineNo [] _ = refl
+expected-n-listing-empty lineNo (gap-line _ _ ∷ parts) (all-non-n-gap rest) =
+  expected-n-listing-empty (suc lineNo) parts rest
+expected-n-listing-empty lineNo (table-decl name ne inline ∷ parts)
+    (all-non-n-table not-n rest)
+  rewrite not-n = expected-n-listing-empty (next-line inline lineNo) parts rest
+
+non-n-prefixed-tables-are-excluded :
+  (parts : List GeneratedSchemaPart) → AllTablesNonN parts →
+  tables-starting-with-n-lines (render-schema-parts parts) ≡ []
+non-n-prefixed-tables-are-excluded parts all-non-n =
+  trans
+    (tables-starting-with-n-render-matches parts)
+    (expected-n-listing-empty 1 parts all-non-n)
+
+_<ₙ_ : Nat → Nat → Set
+_<ₙ_ m n = suc m ≤ n
+
+data AllGreater (bound : Nat) : List Nat → Set where
+  ag-empty : AllGreater bound []
+  ag-cons  : {n : Nat} {ns : List Nat} →
+             bound <ₙ n → AllGreater bound ns → AllGreater bound (n ∷ ns)
+
+data StrictlyIncreasing : List Nat → Set where
+  si-empty : StrictlyIncreasing []
+  si-cons  : (n : Nat) {ns : List Nat} →
+             AllGreater n ns → StrictlyIncreasing ns →
+             StrictlyIncreasing (n ∷ ns)
+
+expected-n-starts-greater : (bound lineNo : Nat)
+  (parts : List GeneratedSchemaPart) →
+  bound <ₙ lineNo →
+  AllGreater bound
+    (map (λ entry → proj₂ entry) (expected-n-listing lineNo parts))
+expected-n-starts-greater bound lineNo [] _ = ag-empty
+expected-n-starts-greater bound lineNo (gap-line _ _ ∷ parts) lt =
+  expected-n-starts-greater bound (suc lineNo) parts
+    (le-trans lt (le-suc lineNo))
+expected-n-starts-greater bound lineNo (table-decl name _ inline ∷ parts) lt
+  with starts-with-N-char name
+... | true =
+      ag-cons lt
+        (expected-n-starts-greater bound (next-line inline lineNo) parts
+          (le-trans lt
+            (le-trans (le-suc lineNo) (next-line-greater inline lineNo))))
+... | false =
+      expected-n-starts-greater bound (next-line inline lineNo) parts
+        (le-trans lt
+          (le-trans (le-suc lineNo) (next-line-greater inline lineNo)))
+
+expected-n-starts-increase : (lineNo : Nat)
+  (parts : List GeneratedSchemaPart) →
+  StrictlyIncreasing
+    (map (λ entry → proj₂ entry) (expected-n-listing lineNo parts))
+expected-n-starts-increase lineNo [] = si-empty
+expected-n-starts-increase lineNo (gap-line _ _ ∷ parts) =
+  expected-n-starts-increase (suc lineNo) parts
+expected-n-starts-increase lineNo (table-decl name _ inline ∷ parts)
+  with starts-with-N-char name
+... | true =
+      si-cons lineNo
+        (expected-n-starts-greater lineNo (next-line inline lineNo) parts
+          (next-line-greater inline lineNo))
+        (expected-n-starts-increase (next-line inline lineNo) parts)
+... | false = expected-n-starts-increase (next-line inline lineNo) parts
+
+n-prefixed-table-start-lines-increase :
+  (parts : List GeneratedSchemaPart) →
+  StrictlyIncreasing
+    (map (λ entry → proj₂ entry)
+      (tables-starting-with-n-lines (render-schema-parts parts)))
+n-prefixed-table-start-lines-increase parts =
+  subst (λ entries →
+    StrictlyIncreasing (map (λ entry → proj₂ entry) entries))
+    (sym (tables-starting-with-n-render-matches parts))
+    (expected-n-starts-increase 1 parts)
+
+-- Concrete unit test inputs from backend/src/schema.rs.
+
+lists-n-lines : List Line
+lists-n-lines =
+  multiline-table-lines (toList "NTop") ++ₗ
+  toList "" ∷
+  inline-table-line (toList "Notifications") ∷
+  multiline-table-lines (toList "notes") ++ₗ
+  multiline-table-lines (toList "Nested")
+
+lists-n-expected : List (Line ×ₛ Nat)
+lists-n-expected =
+  (toList "NTop" , 1) ∷
+  (toList "Notifications" , 7) ∷
+  (toList "Nested" , 13) ∷ []
+
+lists-n-prefixed-tables-with-start-lines :
+  tables-starting-with-n-lines lists-n-lines ≡ lists-n-expected
+lists-n-prefixed-tables-with-start-lines = refl
+
+comment-lines : List Line
+comment-lines =
+  toList "// diesel::table! { NewComment (id) { id -> Integer, } }" ∷
+  toList "const N: u8 = 0;" ∷
+  inline-table-line (toList "notes") ∷ []
+
+comments-and-lowercase-n-ignored :
+  tables-starting-with-n-lines comment-lines ≡ []
+comments-and-lowercase-n-ignored = refl
