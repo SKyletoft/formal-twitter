@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm `stat` is executable by running `stat --version`
 - [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
 - [ ] Interpret a nonzero exit status from `test -d /home` as indicating that `/home` is missing or not a directory.
 - [ ] List the contents of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/` to see whether `schema.rs` appears in the directory listing.
@@ -244,6 +243,7 @@
 - [ ] Extract only the first line from the output of `stat --version`
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
+- [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
