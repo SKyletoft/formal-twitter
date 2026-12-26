@@ -244,6 +244,7 @@
 - [ ] Inspect and report the contents of the `up.sql` file in the `backend/migrations/` migration that creates the `replies` table
 - [ ] Determine whether any `replies` table or `replies` migration is absent from the repository and report the missing artifact
 - [ ] List every constraint clause written in the `replies` table migration SQL, including primary key, foreign key, unique, and check constraints
+- [ ] Check whether `backend/migrations/` contains a migration directory for creating the `replies` table; if present, report its full directory name
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
