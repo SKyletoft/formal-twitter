@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
 - [ ] Report whether a `stat` executable is available on the system PATH [needs to be split into smaller tasks]
 - [ ] Check the exit status of `command -v stat` to confirm `stat` is on the PATH
@@ -244,6 +243,7 @@
 - [ ] Verify that the path `/home` can be opened as a directory without error
 - [ ] Verify that `/home` can be traversed to by listing its contents without error [needs to be split into smaller tasks]
 - [ ] Verify that the path `/home` has directory file type rather than regular-file type
+- [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
