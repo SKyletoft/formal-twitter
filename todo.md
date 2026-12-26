@@ -244,6 +244,7 @@
 - [ ] Confirm the directory `/home/u3836/git/formal-twitter.git/maki-loop-8/backend` exists
 - [ ] Use a file-existence check (e.g., `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`) to verify that the path exists as a regular file on disk. [needs to be split into smaller tasks]
 - [ ] Run `ls -A /` to list all entries in the root directory. [needs to be split into smaller tasks]
+- [ ] Run `stat --version` in a terminal and capture its complete stdout output [needs to be split into smaller tasks]
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
