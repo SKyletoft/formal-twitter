@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify that the path `/home/u3836/git/formal-twitter.git/maki-loop-8/backend` exists on the filesystem
 - [ ] Report the permissions, ownership, and timestamps shown by `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Report the file size, inode, and block metadata shown by `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Run `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and record whether it exits successfully
@@ -244,6 +243,7 @@
 - [ ] Verify that the path `/home/u3836/git` exists on the filesystem
 - [ ] If `stat` is missing from the Nix devShell, add `coreutils` to the devShell build inputs in `flake.nix`
 - [ ] Verify that the path `/home/u3836` exists on the filesystem
+- [ ] Record and report the outcome of verifying that `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
