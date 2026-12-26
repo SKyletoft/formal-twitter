@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Inspect all SQL migration files under `backend/migrations` that define or alter a table whose name is exactly `replies`, and report those file paths.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter W, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter U, with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter X, with its starting line number.
@@ -244,6 +243,7 @@
 - [ ] Run `stat --version` and print its full output [needs to be split into smaller tasks]
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Ss", "St", "Su", "Sv", "Sw", "Sx", "Sy", or "Sz", together with its starting line number.
 - [ ] Search all files under `backend/migrations` for the case-insensitive identifier `replies` and report every matching file path with line numbers.
+- [ ] Search all files under `backend/migrations` for the case-insensitive string `CREATE TABLE` and report every matching file path with line numbers.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
