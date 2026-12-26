@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Inspect `backend/migrations` and `backend/src/schema.rs` to identify the `replies` table definition, its migration filename, and each constraint clause listed in the task; report any missing migration or table.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `CHECK (parent_id <> child_id)` constraint and that the `replies` migration is authoritative.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `UNIQUE (child_id)` constraint and that the `replies` migration is authoritative.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's foreign keys to `posts(id)` and that the `replies` migration is authoritative.
@@ -87,6 +86,7 @@
 - [ ] Add a SQLite migration and Diesel schema declaration in the formal Twitter Rust backend for posts, replies, and used post IDs, matching the `World.Post` fields, parent links, visibility, status, and invariant constraints.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `sessions` table with `id INTEGER NOT NULL PRIMARY KEY`, `status TEXT NOT NULL CHECK (status IN ('unused','active','revoked'))`, nullable `username TEXT REFERENCES accounts(username)`, and `CHECK ((status = 'active') = (username IS NOT NULL))`.
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
+- [ ] Inspect the backend migration defining the `replies` table and confirm that `parent_id` and `child_id` are non-null SQLite `INTEGER` columns whose matching Diesel SQL type is `Integer`.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
