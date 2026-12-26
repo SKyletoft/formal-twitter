@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a SQLite migration and Diesel schema declaration in the formal Twitter Rust backend for posts, replies, and used post IDs, matching the `World.Post` fields, parent links, visibility, status, and invariant constraints.
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`.
 - [ ] Implement likes, unlikes, follows, and unfollows with permission checks, duplicate-free like lists, and relationship updates
 - [ ] Inspect the backend migration defining the `replies` table and confirm that `parent_id` and `child_id` are non-null SQLite `INTEGER` columns whose matching Diesel SQL type is `Integer`.
@@ -244,6 +243,7 @@
 - [ ] Add valid and malformed request-shape unit tests with aligned `ImplProofs.agda` proofs for `POST /api/follow-user`, `POST /api/unfollow-user`, `POST /api/get-tweet`, `POST /api/global-timeline`, and `POST /api/private-timeline`
 - [ ] Audit `spec/Interface.agda` `to-request` route paths and trailing-slash behavior against backend route matching; align routes and add unit/property tests and proofs for wrong paths, trailing slashes, case variants, query strings, duplicate slashes, and missing leading slashes, raising `SPEC_FIX` if the spec is silent
 - [ ] Add network integration tests under `backend/tests` covering all API endpoints over HTTP: valid and malformed requests, malformed method/route/line-count/UTF-8/framing cases, auth and session flows, timeline selection and hydration, and error responses
+- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `sessions` table with `id INTEGER NOT NULL PRIMARY KEY`, `status TEXT NOT NULL CHECK (status IN ('unused','active','revoked'))`, nullable `username TEXT REFERENCES accounts(username)`, and `CHECK ((status = 'active') = (username IS NOT NULL))`.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
