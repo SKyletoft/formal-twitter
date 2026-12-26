@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `parent_id -> Integer`.
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `UNIQUE` constraint on `replies.child_id` and that the `replies` migration is authoritative for it.
 - [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
 - [ ] In `backend/src/schema.rs`, add a comment stating that Diesel does not represent the `replies` foreign keys to `posts(id)` and that the `replies` migration is authoritative for them.
@@ -244,6 +243,7 @@
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `STRICT` enforcement and that the `replies` migration is authoritative.
 - [ ] In the Nix devShell, run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` and confirm both pass for the backend.
 - [ ] Verify the `replies` schema declaration builds and lints with `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` in the Nix devShell.
+- [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `child_id -> Integer`.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
