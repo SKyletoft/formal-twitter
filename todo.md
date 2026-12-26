@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is not a directory.
 - [ ] Check that the path `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk and report whether it is present.
 - [ ] List all filesystem entries, including hidden files, in the directory `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src`
 - [ ] Use a file-existence check (e.g., `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`) to verify that the path exists as a regular file on disk. [needs to be split into smaller tasks]
@@ -244,6 +243,7 @@
 - [ ] Copy the exact text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, preserving all whitespace, punctuation, and characters
 - [ ] List the contents of /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src to see if schema.rs exists.
 - [ ] Report the exact total line count of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` as a single number in the final answer
+- [ ] Confirm that /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs is not a symbolic link.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
