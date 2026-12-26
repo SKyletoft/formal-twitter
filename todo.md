@@ -244,6 +244,7 @@
 - [ ] Verify read/execute access to `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src` by listing its contents
 - [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src` is a directory rather than a regular file
 - [ ] Run `ls -l /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report whether it succeeds and the listed entry
+- [ ] Run `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and record its exit status.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
