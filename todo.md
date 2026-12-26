@@ -244,6 +244,7 @@
 - [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
 - [ ] Open the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` for reading
 - [ ] Check whether the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists on disk
+- [ ] Report the exact verbatim text of line 32 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
