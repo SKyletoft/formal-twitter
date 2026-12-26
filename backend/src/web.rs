@@ -143,7 +143,7 @@ mod tests {
 
 	use super::{ManagedDb, bootstrap};
 	use crate::db::establish;
-	use crate::schema::posts;
+	use crate::schema::{posts, sessions};
 
 	/// A fresh, unique database path per invocation (pid + counter), so
 	/// re-running the suite in the same session never collides with a leftover
@@ -332,5 +332,88 @@ mod tests {
 			client2.get("/count").dispatch().into_string(),
 			Some("1".to_string())
 		);
+	}
+
+	/// Persist-before-serving across a restart, observed through the request
+	/// guard: a post published on one server instance — committed by `publish`
+	/// before the response that reports it is served — is *served* by a second
+	/// instance bootstrapped reentrantly from the same database file (the guard
+	/// sees the row, and the derived `newest-first` still heads with its pid).
+	///
+	/// Spec content: `ImplProofs.published-post-survives-restart` — the post
+	/// `Step.successful-post` stored is present in the restarted world
+	/// (`World.post-at after' pid ≢ nothing`, `pid ∈ World.newest-first after'`)
+	/// with the `new-post` fields.
+	#[test]
+	fn published_post_is_served_after_reentrant_bootstrap() {
+		use rocket::local::blocking::Client;
+
+		use crate::posts::{PostStatus, PublishOutcome, publish};
+		use crate::sessions::SessionStatus;
+		use crate::users::register;
+
+		#[rocket::get("/served/<pid>")]
+		fn served(mut db: super::Db<'_>, pid: i64) -> String {
+			let stored: i64 = posts::table
+				.filter(posts::id.eq(pid))
+				.count()
+				.get_result(&mut *db)
+				.expect("count the post");
+			let head: Option<i64> = posts::table
+				.select(posts::id)
+				.order(posts::id.desc())
+				.first::<i64>(&mut *db)
+				.optional()
+				.expect("newest-first head");
+			format!("{stored}:{head:?}")
+		}
+
+		let path = temp_db("reentrant-served");
+		let _cleanup = cleanup(&path);
+		let pid = {
+			let managed = bootstrap(&path).expect("first bootstrap");
+			let mut conn = managed.lock().expect("lock managed connection");
+			register(&mut conn, "alice", "secret").expect("register");
+			diesel::insert_into(sessions::table)
+				.values((
+					sessions::id.eq(1),
+					sessions::username.eq("alice"),
+					sessions::status.eq(SessionStatus::Active),
+				))
+				.execute(&mut *conn)
+				.expect("seed session");
+			let PublishOutcome::Created { pid } = publish(&mut conn, 1, "served").expect("publish")
+			else {
+				panic!("a valid session must create a post");
+			};
+			pid
+		};
+
+		// Reentrant startup on the same file: the served post is in the world
+		// the new instance hands to its handlers.
+		let rocket = rocket::build()
+			.manage(bootstrap(&path).expect("bootstrap from an existing database"))
+			.mount("/", rocket::routes![served]);
+		let client = Client::tracked(rocket).expect("valid rocket instance");
+		let body = client
+			.get(format!("/served/{pid}"))
+			.dispatch()
+			.into_string()
+			.expect("response body");
+		assert_eq!(
+			body,
+			format!("1:Some({pid})"),
+			"the post written before serving must be served after a reentrant bootstrap"
+		);
+
+		// Sanity: the stored row is a `new-post` (`published-tweet-fields`).
+		let mut conn = establish(&path).expect("establish after the restart");
+		let post = posts::table
+			.filter(posts::id.eq(pid))
+			.first::<crate::posts::Post>(&mut conn)
+			.optional()
+			.expect("load post");
+		assert_eq!(post.as_ref().map(|p| p.author.as_str()), Some("alice"));
+		assert_eq!(post.map(|p| p.status), Some(PostStatus::Live));
 	}
 }

@@ -251,12 +251,13 @@ sp-only-valid-replies sp =
 -- hypotheses (post-at and newest-first unchanged by the migration) and
 -- conclusions (only-valid-posts, no-duplicate-posts, only-valid-replies).
 --
--- The same lemma is the matching proof for the Rocket bootstrap's reentrancy
--- and persist-before-serving property tests (`bootstrap_restart_preserves_stored_world`,
--- `bootstrap_persists_published_post` in `tests/properties.rs`): a reentrant
--- startup runs no pending migrations, so it too leaves `sp-post-at` and
--- `sp-newest-first` unchanged and therefore preserves the three invariants.
--- The bootstrap introduces no new spec invariant, so no new lemma is required.
+-- The same lemma covers the Rocket bootstrap's reentrancy for the *whole*
+-- stored world (`bootstrap_restart_preserves_stored_world` in
+-- `tests/properties.rs`): a reentrant startup runs no pending migrations, so
+-- it too leaves `sp-post-at` and `sp-newest-first` unchanged and therefore
+-- preserves the three invariants. The bootstrap adds no new spec invariant;
+-- `published-post-survives-restart` below is its consequence for the single
+-- post a `publish` wrote before the server started serving.
 migration-preserves-post-invariants :
   ∀ {before after : StoredPosts}
     {pat : ∀ {pid} →
@@ -580,6 +581,58 @@ successive-publishes-allocate-distinct-pids
     (trans (sym (subst (λ p → World.post-at after₁ p ≡ nothing) (sym eq)
                          (PostIsNew.was-absent pin₂)))
       (PostIsNew.is-present pin₁))
+
+--------------------------------------------------------------------------------
+--  Persistence: a post written before serving survives the restart
+--
+--  "Posts written before serving survive database re-establishment" is not a
+--  new spec rule: `Step.successful-post` puts the post into the `after` world
+--  (`World.post-at after pid ≡ just (new-post username txt user)` and
+--  `pid ∷ World.newest-first before ≡ World.newest-first after`), and a
+--  reentrant startup leaves the stored world untouched. The two hypotheses of
+--  the lemma below are exactly that untouched-ness, phrased on the two
+--  components the post lives in (`World.post-at` and the derived
+--  `World.newest-first`); they are what `migration-preserves-post-invariants`
+--  assumes for the whole world, and the implementation discharges them because
+--  the embedded migrations are idempotent (`CREATE TABLE IF NOT EXISTS` /
+--  `CREATE INDEX IF NOT EXISTS`), so bootstrapping an existing database is the
+--  identity on stored data and commits the write before the response is
+--  emitted (persist-before-serving).
+--------------------------------------------------------------------------------
+
+-- A published post survives a reentrant restart: the post is still stored at
+-- its fresh pid with the `new-post` fields `Step.successful-post` gave it, and
+-- its pid is still in the derived `World.newest-first` (the spec's prepend
+-- clause puts it at the head). This is the "posts written before serving
+-- survive the restart" statement; `published-tweet-fields` is the part that
+-- fixes the stored fields, `published-tweet-has-fresh-pid` the freshness of
+-- the pid, and `migration-preserves-post-invariants` the invariants of the
+-- whole stored world — none of which mentions the created post *after* a
+-- restart, which is what this lemma adds.
+--
+-- Property test: bootstrap_persists_published_post (which publishes on top of
+-- a generated `WorldFragment`, restarts, and checks the conclusion on the
+-- created post; the unit-level counterparts are
+-- `posts::tests::published_post_survives_reentrant_startup` and
+-- `web::tests::published_post_is_served_after_reentrant_bootstrap`).
+published-post-survives-restart :
+  ∀ {before after after' : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  World.post-at after pid  ≡ World.post-at after' pid →
+  World.newest-first after ≡ World.newest-first after' →
+  ∃[ username ] ∃[ user ] ∃[ acc ]
+    ( ValidSession before sid acc username
+    ∧ World.post-at after' pid ≡ just (new-post username txt user)
+    ∧ pid ∈ World.newest-first after' )
+published-post-survives-restart
+  {before} {after} {after'} {sid} {txt} {pid}
+  (successful-post {username = username} {user = user} {acc = acc} vs pin prepend _)
+  pat nf =
+  username , user , acc ,
+  ( vs ,
+    ( trans (sym pat) (PostIsNew.is-present pin) ,
+      subst (λ l → pid ∈ l) nf
+            (subst (λ l → pid ∈ l) prepend here) ) )
 
 --------------------------------------------------------------------------------
 --  Post ordering: an arbitrary sequence of parentless publishes
