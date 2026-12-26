@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Run `stat` on an existing file (e.g. `README.md` or `flake.nix`) and verify it exits successfully with file metadata
 - [ ] Verify that the path `/home/u3836/git` exists on the filesystem
 - [ ] If `stat` is missing from the Nix devShell, add `coreutils` to the devShell build inputs in `flake.nix`
 - [ ] Verify that the path `/home/u3836/git/formal-twitter.git/maki-loop-8` exists on the filesystem
@@ -244,6 +243,7 @@
 - [ ] Interpret exit status 0 from `test -d /home` as confirming that `/home` exists and is a directory.
 - [ ] Interpret a nonzero exit status from `test -d /home` as indicating that `/home` is missing or not a directory.
 - [ ] Use `stat /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` to confirm the path exists on disk and inspect its file type, size, and permissions.
+- [ ] List the contents of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/` to see whether `schema.rs` appears in the directory listing.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
