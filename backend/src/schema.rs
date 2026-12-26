@@ -23,3 +23,18 @@ diesel::table! {
 		post_id -> Text,
 	}
 }
+
+// Diesel does not represent STRICT tables, foreign keys, CHECK constraints, or
+// column allowances. The posts migration is authoritative: `id` is the INTEGER
+// primary key, `author`, `text`, `visibility`, and `status` are required TEXT
+// columns, and `parent_id` is a nullable INTEGER reference.
+diesel::table! {
+	posts (id) {
+		id -> Integer,
+		author -> Text,
+		text -> Text,
+		visibility -> Text,
+		status -> Text,
+		parent_id -> Nullable<Integer>,
+	}
+}
