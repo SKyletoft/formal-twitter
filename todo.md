@@ -244,6 +244,7 @@
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `child_id -> Integer`.
 - [ ] In the `replies` `diesel::table!` block in `backend/src/schema.rs`, add the column mapping `parent_id -> Integer`.
 - [ ] Verify the `replies` schema declaration builds and lints with `cargo check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` in the Nix devShell.
+- [ ] Verify `backend/src/schema.rs` formatting with `cargo fmt` and `cargo fmt -- --check` in the Nix devShell.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
