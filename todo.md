@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that publishing a tweet prepends a fresh unique post ID to newest-first while preserving all existing post IDs in order.
 - [ ] Add a network integration test in `backend/tests` that publishes multiple tweets over HTTP and verifies `POST /api/global-timeline` returns their TweetIds newest-first before and after restarting the server, adding the minimal global-timeline route needed for that verification.
 - [ ] Add a network integration test in `backend/tests` that authenticates a user, publishes tweets through `POST /api/post-tweet`, asserts returned TweetIds and persisted rows, and checks unauthenticated or expired-token rejection.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
@@ -244,6 +243,7 @@
 - [ ] Add Diesel migration tests that run the new migrations against a temporary SQLite database and assert that all primary keys, foreign keys, CHECK constraints, and uniqueness constraints reject duplicate or invalid rows and that every down migration cleanly reverses its up migration.
 - [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
+- [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for publish validation and transition behavior, covering valid sessions, expired or invalid sessions, malformed text, and optional parent posts.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
