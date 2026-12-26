@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Open `backend/src/schema.rs` and locate the `diesel::table! {` macro invocation that begins on line 31.
 - [ ] Read lines 31–40 of `backend/src/schema.rs` and confirm the block is a `diesel::table! { ... }` macro invocation containing a table definition ending with `(id)`.
 - [ ] Identify the identifier token that appears immediately after `diesel::table! {` and before the `(` on line 32 of `backend/src/schema.rs`.
 - [ ] State the exact table name token found between `diesel::table! {` and `(` in the block on lines 31–40 of `backend/src/schema.rs`.
@@ -151,6 +150,7 @@
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sf", "Sg", "Sh", "Si", "Sj", "Sk", or "Sl", together with its starting line number.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro that begins with "Sm", "Sn", "So", "Sp", "Sq", or "Sr", together with its starting line number.
 - [ ] Locate the `diesel::table! { ... }` block that spans lines 31–40 of backend/src/schema.rs
+- [ ] Determine the first letter of the table name `posts` declared inside `diesel::table! { ... }` on line 32 of backend/src/schema.rs
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
