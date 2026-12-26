@@ -244,6 +244,7 @@
 - [ ] Extract only the first line from the output of `stat --version`
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Determine the absolute path of the `stat` executable using `command -v stat`
+- [ ] Extract and report the version string appearing in the first line of `stat --version` output
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
