@@ -1,9 +1,9 @@
 # Tasks
 
-- [ ] List every table name declared by a `diesel::table!` macro in `backend/src/schema.rs`, with its starting line number.
-- [ ] Search `backend/src/schema.rs` for a `diesel::table!` invocation whose table name is `replies` and report whether one exists.
-- [ ] Report the exact line number where the `diesel::table!` block for the `replies` table begins in `backend/src/schema.rs`, if such a block exists.
-- [ ] Report the line number and full text of the line immediately above the `diesel::table!` block for the `replies` table in `backend/src/schema.rs`, if such a block exists.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with A–F, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with G–L, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with M–R, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with S–Z, with its starting line number.
 - [ ] Search all files under `backend/migrations` for a SQL table named `replies` and report any matching file paths.
 - [ ] Report the line number and full text of the line immediately above the first `diesel::table!` macro invocation in `backend/src/schema.rs`.
 - [ ] Read `backend/src/schema.rs` and locate the exact line where the `replies` Diesel `table!` definition begins
