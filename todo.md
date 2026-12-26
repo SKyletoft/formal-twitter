@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `replies` table with `parent_id INTEGER NOT NULL REFERENCES posts(id)`, `child_id INTEGER NOT NULL UNIQUE REFERENCES posts(id)`, `PRIMARY KEY (parent_id, child_id)`, and `CHECK (parent_id <> child_id)`, enforcing one parent per reply and no duplicate replies.
 - [ ] Add Diesel migration tests that run the new migrations against a temporary SQLite database and assert that all primary keys, foreign keys, CHECK constraints, and uniqueness constraints reject duplicate or invalid rows and that every down migration cleanly reverses its up migration.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `likes` table with `post_id INTEGER NOT NULL REFERENCES posts(id)`, `username TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (post_id, username)`, enforcing one like per user per post.
@@ -244,6 +243,7 @@
 - [ ] Add unit tests verifying that the `posts`, `replies`, and `used_post_ids` migrations reject invalid visibility, invalid deletion status, missing authors, missing parent or child posts, duplicate reply children, self-replies, and duplicate used post IDs.
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/up.sql` containing `CREATE TABLE accounts` with `username TEXT NOT NULL COLLATE BINARY PRIMARY KEY`, `password TEXT NOT NULL`, and `default_visibility TEXT NOT NULL CHECK (default_visibility IN ('everyone','followers_only'))`, ending with `STRICT`
 - [ ] Add a `diesel::table!` block in `backend/src/schema.rs` defining `accounts (username)` with `username -> Text`, `password -> Text`, and `default_visibility -> Text`
+- [ ] Create `backend/migrations/<timestamp>_create_accounts/down.sql` containing a single statement that drops the `accounts` table (`DROP TABLE IF EXISTS accounts;`)
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
