@@ -300,6 +300,161 @@ pub fn read_global_timeline(
 	Ok(TimelineOutcome::Returned { pids })
 }
 
+/// The outcome of a single-post read, `Step.read-post`
+/// (`spec/Twitter.agda:516-553`). The spec's two success results collapse:
+/// `return-post p = returned-post author txt (length likes) replies`
+/// (`spec/Twitter.agda:360-362`), so both are `Returned`; `denied` and
+/// `expired` are `Denied` and `Expired`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostReadOutcome {
+	/// `returned-post author txt likes replies` — the post exists and is
+	/// readable by the reader (`CanReadPost`, `read-post-logged-in`), or the
+	/// anonymous read of a live `everyone`-visible post (`return-post`,
+	/// `read-post-anonymously`).
+	Returned {
+		author: String,
+		text: String,
+		likes: usize,
+		replies: usize,
+	},
+	/// `denied` — the post is absent (`cant-read-post-public`), `followers-only`
+	/// and the reader does not follow its author (`cant-read-post-private`), or
+	/// the post is `deleted` (`cant-read-post-private-deleted`).
+	Denied,
+	/// `expired` — a session was supplied but is not valid (`failed-access`).
+	Expired,
+}
+
+/// Implements `Step.read-post` (`spec/Twitter.agda:516-553`): read one post by
+/// id, the step behind `get-tweet` (`spec/Interface.agda:343-344`). Read-only —
+/// every `read-post` rule steps `before → before`, so nothing is written:
+///
+/// - `Step.failed-access` (line 462): `Some sid` with no `ValidSession`
+///   witness ⇒ [`PostReadOutcome::Expired`] (`extract-sid (read-post …) ≡
+///   just sid`, line 194), reading nothing but the session.
+/// - `Step.cant-read-post-public` (line 516): the post is absent
+///   (`World.post-at before pid ≡ nothing`) ⇒ [`Denied`].
+/// - `Step.cant-read-post-private-deleted` (line 531): `Post.status post ≡
+///   deleted` ⇒ [`Denied`], whatever the visibility (`ImplProofs.followers-only≢everyone`
+///   rules out the public branch of the readability decision).
+/// - `Step.cant-read-post-private` (line 522): the post is `followers-only`
+///   and the session user does not follow its author ⇒ [`Denied`]
+///   (`ImplProofs.not-can-read-post-unfollowed-followers-only`).
+/// - `Step.read-post-logged-in` (line 538): the post is readable —
+///   `CanReadPost`, decided by `can-read-post` (lines 283-338): it exists, is
+///   `live`, and is either `everyone`-visible (`post-is-public`) or
+///   `followers-only` with `World.follows user author ≡ true`
+///   (`post-is-private`) — ⇒ [`PostReadOutcome::Returned`] with the author,
+///   text, like count (`length (Post.likes post)`) and reply count
+///   (`Post.replies`). The decision's soundness and completeness are
+///   `ImplProofs.can-read-post-sound` / `ImplProofs.can-read-post-complete`.
+/// - `Step.read-post-anonymously` (line 548): `nothing` sid with a post that
+///   exists, is `everyone`-visible and `live` ⇒ [`Returned`] (`return-post`
+///   collapses to `returned-post`, lines 360-362). No other anonymous rule
+///   concludes, so every other anonymous read has no `Step` transition and is
+///   mapped to [`Denied`].
+pub fn read_post(
+	conn: &mut SqliteConnection,
+	msid: Option<i64>,
+	pid: i64,
+) -> QueryResult<PostReadOutcome> {
+	use crate::schema::follows;
+	use crate::sessions::{SessionOutcome, resolve_session};
+
+	// `Step.read-post-anonymously` (`msid = nothing`): the only anonymous
+	// rule, firing exactly when the post exists, is `everyone`-visible and
+	// `live` — the `is-post-public` decision (lines 340-352) — and returning
+	// `return-post p = returned-post author txt (length likes) replies`.
+	let Some(sid) = msid else {
+		let post = posts::table
+			.filter(posts::id.eq(pid))
+			.filter(posts::visibility.eq(Visibility::Everyone))
+			.filter(posts::status.eq(PostStatus::Live))
+			.first::<Post>(conn)
+			.optional()?;
+		let Some(post) = post else {
+			return Ok(PostReadOutcome::Denied);
+		};
+		return Ok(PostReadOutcome::Returned {
+			author: post.author,
+			text: post.text,
+			likes: like_count(conn, pid)?,
+			replies: reply_count(conn, pid)?,
+		});
+	};
+
+	// `Step.failed-access`: no valid session ⇒ result `expired`, world
+	// unchanged. Return before touching any post table, so the Expired path
+	// reads nothing but the session.
+	let SessionOutcome::Active { username, .. } = resolve_session(conn, sid)? else {
+		return Ok(PostReadOutcome::Expired);
+	};
+
+	// `World.post-at` lookup for `pid`; `Step.cant-read-post-public`: absent
+	// ⇒ `denied`.
+	let Some(post) = posts::table
+		.filter(posts::id.eq(pid))
+		.first::<Post>(conn)
+		.optional()?
+	else {
+		return Ok(PostReadOutcome::Denied);
+	};
+
+	// `Step.cant-read-post-private-deleted`: `deleted` ⇒ `denied`, whatever
+	// the visibility.
+	if post.status == PostStatus::Deleted {
+		return Ok(PostReadOutcome::Denied);
+	}
+
+	// The post is `live`. `can-read-post`'s followers-only branch
+	// (`post-is-private`, lines 316-338): readable exactly when the session
+	// user follows the author; otherwise `Step.cant-read-post-private`. The
+	// `everyone` branch (`post-is-public`) needs no follow check.
+	if post.visibility == Visibility::FollowersOnly {
+		let followed: i64 = follows::table
+			.filter(follows::follower.eq(&username))
+			.filter(follows::followee.eq(&post.author))
+			.count()
+			.get_result(conn)?;
+		if followed == 0 {
+			return Ok(PostReadOutcome::Denied);
+		}
+	}
+
+	// `Step.read-post-logged-in`: `CanReadPost` holds ⇒ `returned-post author
+	// txt (length likes) replies`. `Post.likes` is the derived `likes` table
+	// and `Post.replies` the derived `posts.parent_id` list.
+	Ok(PostReadOutcome::Returned {
+		author: post.author,
+		text: post.text,
+		likes: like_count(conn, pid)?,
+		replies: reply_count(conn, pid)?,
+	})
+}
+
+/// `length (Post.likes post)`: the rows of the derived `likes` table for
+/// `pid`. The composite PK `(post_id, username)` enforces
+/// `World.no-duplicate-likes`, so the row count is the list length.
+fn like_count(conn: &mut SqliteConnection, pid: i64) -> QueryResult<usize> {
+	use crate::schema::likes;
+	likes::table
+		.filter(likes::post_id.eq(pid))
+		.count()
+		.get_result::<i64>(conn)
+		.map(|n| n as usize)
+}
+
+/// The length of `Post.replies post`: the derived list of posts whose
+/// `parent_id` is `pid` (the self-referencing FK and the `parent_id <> id`
+/// CHECK enforce `World.only-valid-replies`).
+fn reply_count(conn: &mut SqliteConnection, pid: i64) -> QueryResult<usize> {
+	posts::table
+		.filter(posts::parent_id.eq(pid))
+		.count()
+		.get_result::<i64>(conn)
+		.map(|n| n as usize)
+}
+
 #[cfg(test)]
 mod tests {
 	use std::path::Path;
