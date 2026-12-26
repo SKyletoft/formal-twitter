@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory.
+- [ ] Run `ls -d /home` and capture its standard output
+- [ ] Run `ls -d /home` and capture its exit code
+- [ ] Run `ls -d /home` and capture its standard error output
+- [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
+- [ ] Verify that the path `/home` exists as a directory using `test -d /home`
 - [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Read the first line of `stat --version` output to extract the program name and version string
