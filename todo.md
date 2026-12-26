@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Output the copied text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim as the final answer
 - [ ] Check line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and answer with the single token before `(id) {`, confirming or correcting `posts`.
 - [ ] Identify the table name and primary key declared inside the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
 - [ ] In `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`, report the token on line 32 that comes after `diesel::table! {` on line 31 and before `(` on line 32.
@@ -244,6 +243,7 @@
 - [ ] Run the shell command `test -d /home` and record the exit status it returns. [needs to be split into smaller tasks]
 - [ ] Report the verbatim contents of lines 39–40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [ ] Verify that reading the first line of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` returns content without an error
+- [ ] Report the verbatim contents of lines 37–38 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
