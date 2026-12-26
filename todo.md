@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a network integration test in `backend/tests` that authenticates a user, publishes tweets through `POST /api/post-tweet`, asserts returned TweetIds and persisted rows, and checks unauthenticated or expired-token rejection.
 - [ ] Add a network integration test in `backend/tests` that publishes multiple tweets over HTTP and verifies `POST /api/global-timeline` returns their TweetIds newest-first before and after restarting the server, adding the minimal global-timeline route needed for that verification.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
 - [ ] Add Diesel SQLite schema declarations and migrations for backend posts, replies, and used post IDs, including foreign keys and constraints matching World post and reply fields and invariants.
@@ -244,6 +243,7 @@
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
 - [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
 - [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for publish validation and transition behavior, covering valid sessions, expired or invalid sessions, malformed text, and optional parent posts.
+- [ ] Add unit tests with matching `backend/ImplProofs.agda` proofs for post persistence round-trips and newest-first post loading in the formal Twitter Rust backend.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
