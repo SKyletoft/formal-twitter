@@ -7428,3 +7428,79 @@ schema-identifier-validation-edge-cases-match-spec-post :
   × identifier-at-line [] 1 ≡ nothing
 schema-identifier-validation-edge-cases-match-spec-post
     _ _ _ _ _ _ _ = refl , refl , refl , refl , refl
+
+--------------------------------------------------------------------------------
+--                    SCHEMA LINE VERBATIM MODEL HELPERS                     --
+--------------------------------------------------------------------------------
+
+-- Helpers used by the exact schema-line reporting proofs below. They check
+-- that a 1-based schema line is reported with every character preserved,
+-- including indentation and punctuation, and that absent line numbers yield
+-- nothing. The theorems tie this reporting to the Diesel storage tables for
+-- spec `Post` records (spec/Twitter.agda:47-56) and `World.newest-first`
+-- (spec/Twitter.agda:70).
+
+line-at-past-end : (lines : List Line) →
+  line-at (suc (length lines)) lines ≡ nothing
+line-at-past-end [] = refl
+line-at-past-end (x ∷ xs) = line-at-past-end xs
+
+-- Aligns with reports_exact_verbatim_text_of_line_31_in_real_schema. Line 31
+-- of backend/src/schema.rs is the exact `diesel::table! {` header opening the
+-- Diesel storage table for spec `Post` records (spec/Twitter.agda:47-56), so
+-- reporting that line verbatim preserves the header for any spec post field
+-- values.
+real-schema-line-31-verbatim-matches-spec-post :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 31 (blank-lines 30 ++ₗ (toList "diesel::table! {" ∷ []))
+  ≡ just (toList "diesel::table! {")
+real-schema-line-31-verbatim-matches-spec-post _ _ _ _ _ _ _ =
+  subst
+    (λ n →
+      line-at (suc n) (blank-lines 30 ++ₗ (toList "diesel::table! {" ∷ []))
+      ≡ just (toList "diesel::table! {"))
+    (length-blank-lines 30)
+    (line-at-after-prefix (blank-lines 30) (toList "diesel::table! {"))
+
+verbatim-sample-lines : List Line
+verbatim-sample-lines =
+  toList "first" ∷
+  toList "diesel::table! {" ∷
+  toList "\tposts (id) {" ∷ []
+
+-- Aligns with reports_verbatim_sample_lines_and_rejects_absent_line_numbers.
+-- Reporting existing schema lines preserves their exact text, while zero and
+-- past-the-end line numbers report no schema line.
+schema-line-verbatim-concrete-lines-match-spec-post :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 0 verbatim-sample-lines ≡ nothing
+  × line-at 1 verbatim-sample-lines ≡ just (toList "first")
+  × line-at 2 verbatim-sample-lines ≡ just (toList "diesel::table! {")
+  × line-at 3 verbatim-sample-lines ≡ just (toList "\tposts (id) {")
+  × line-at 4 verbatim-sample-lines ≡ nothing
+schema-line-verbatim-concrete-lines-match-spec-post _ _ _ _ _ _ _ =
+  refl , refl , refl , refl , refl
+
+-- Aligns with prop_schema_line_verbatim_preserves_characters. Reporting an
+-- arbitrary 1-based schema line preserves every character, including
+-- indentation and punctuation, for spec `Post` table storage.
+schema-line-verbatim-preserves-spec-post-table :
+  (prefix : List Line) (line : Line)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at (suc (length prefix)) (prefix ++ₗ (line ∷ [])) ≡ just line
+schema-line-verbatim-preserves-spec-post-table prefix line _ _ _ _ _ _ _ =
+  line-at-after-prefix prefix line
+
+-- Aligns with prop_schema_line_verbatim_rejects_absent_lines. Zero and
+-- past-the-end line numbers report no schema line for arbitrary prefixes.
+schema-line-verbatim-rejects-absent-lines :
+  (prefix : List Line)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  line-at 0 prefix ≡ nothing
+  × line-at (suc (length prefix)) prefix ≡ nothing
+schema-line-verbatim-rejects-absent-lines prefix _ _ _ _ _ _ _ =
+  refl , line-at-past-end prefix

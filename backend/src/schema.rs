@@ -252,6 +252,19 @@ pub fn identifier_before_first_paren_on_line(
 	}
 }
 
+/// Reports the exact verbatim text of the 1-based `line_number` in
+/// `schema_lines`, preserving every character, or `None` if the line number is
+/// zero or exceeds the schema length.
+pub fn schema_line_verbatim<'a>(
+	schema_lines: &'a [&'a str],
+	line_number: usize,
+) -> Option<&'a str> {
+	if line_number == 0 || line_number > schema_lines.len() {
+		return None;
+	}
+	Some(schema_lines[line_number - 1])
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
@@ -262,8 +275,8 @@ mod tests {
 
 	use super::{
 		identifier_before_first_paren_on_line, line_above_first_diesel_table,
-		line_above_replies_table, lines_between_replies_and_preceding_table, schema_lines_in_range,
-		table_declaration_in_line_range,
+		line_above_replies_table, lines_between_replies_and_preceding_table, schema_line_verbatim,
+		schema_lines_in_range, table_declaration_in_line_range,
 	};
 	use crate::database::Database;
 	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
@@ -1334,5 +1347,81 @@ mod tests {
 		prefix.push(format!("{indent}{between}(id) {{ // {continuation}"));
 		let refs = as_refs(&prefix);
 		identifier_before_first_paren_on_line(&refs, line_number).is_none()
+	}
+
+	// Mirrors ImplProofs.real-schema-line-31-verbatim-matches-spec-post:
+	// line 31 of schema.rs is the exact `diesel::table! {` header opening the
+	// Diesel storage table for spec Post records (spec/Twitter.agda:47-56).
+	#[test]
+	fn reports_exact_verbatim_text_of_line_31_in_real_schema() {
+		assert_eq!(
+			schema_line_verbatim(&schema_lines(), 31),
+			Some("diesel::table! {")
+		);
+	}
+
+	// Mirrors ImplProofs.schema-line-verbatim-concrete-lines-match-spec-post:
+	// reporting an existing line preserves its exact text, while zero and
+	// past-the-end line numbers report none.
+	#[test]
+	fn reports_verbatim_sample_lines_and_rejects_absent_line_numbers() {
+		let lines = ["first", "diesel::table! {", "\tposts (id) {"];
+		assert_eq!(schema_line_verbatim(&lines, 1), Some("first"));
+		assert_eq!(schema_line_verbatim(&lines, 2), Some("diesel::table! {"));
+		assert_eq!(schema_line_verbatim(&lines, 3), Some("\tposts (id) {"));
+		assert_eq!(schema_line_verbatim(&lines, 0), None);
+		assert_eq!(schema_line_verbatim(&lines, 4), None);
+	}
+
+	fn verbatim_line_chars(g: &mut Gen) -> String {
+		const CHARS: &[char] = &[
+			'a', 'b', 'Z', '0', ' ', '\t', '_', '.', ',', ':', '-', '(', ')', '{', '}', '/', '!',
+			'"', '\'',
+		];
+		let length = usize::arbitrary(g) % 16;
+		(0..length)
+			.map(|_| *g.choose(CHARS).expect("verbatim alphabet is non-empty"))
+			.collect()
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedVerbatimLineCase {
+		prefix: Vec<String>,
+		line: String,
+	}
+
+	impl Arbitrary for GeneratedVerbatimLineCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			let prefix_len = usize::arbitrary(g) % 5;
+			Self {
+				prefix: (0..prefix_len).map(|_| arbitrary_schema_line(g)).collect(),
+				line: verbatim_line_chars(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.schema-line-verbatim-preserves-spec-post-table:
+	// reporting an arbitrary 1-based schema line preserves every character,
+	// including indentation and punctuation, for spec Post table storage.
+	#[quickcheck]
+	fn prop_schema_line_verbatim_preserves_characters(case: GeneratedVerbatimLineCase) -> bool {
+		let mut lines = case.prefix;
+		let line_number = lines.len() + 1;
+		lines.push(case.line.clone());
+		let refs = as_refs(&lines);
+		schema_line_verbatim(&refs, line_number) == Some(case.line.as_str())
+	}
+
+	// Mirrors ImplProofs.schema-line-verbatim-rejects-absent-lines: zero and
+	// past-the-end line numbers report no schema line for arbitrary prefixes.
+	#[quickcheck]
+	fn prop_schema_line_verbatim_rejects_absent_lines(prefix: Vec<String>) -> bool {
+		let refs = as_refs(&prefix);
+		schema_line_verbatim(&refs, 0).is_none()
+			&& schema_line_verbatim(&refs, prefix.len() + 1).is_none()
 	}
 }
