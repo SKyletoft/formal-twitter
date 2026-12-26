@@ -244,6 +244,7 @@
 - [ ] Add unit tests in the Rust backend for loading and saving reply references, including multiple replies to one post and rejection of duplicate, self-referential, or missing-post reply rows.
 - [ ] Add unit tests in the Rust backend for loading and saving parent links, including posts with no parent, posts with a valid parent, and rows with missing parent references.
 - [ ] Add unit tests verifying that the `posts`, `replies`, and `used_post_ids` migrations reject invalid visibility, invalid deletion status, missing authors, missing parent or child posts, duplicate reply children, self-replies, and duplicate used post IDs.
+- [ ] Add a QuickCheck property test with a matching proof in `backend/ImplProofs.agda` asserting that any valid post map plus used-post-ID set reloads unchanged after SQLite persistence.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
