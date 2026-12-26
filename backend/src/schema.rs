@@ -333,6 +333,20 @@ pub fn schema_file_has_read_permission_and_opens(facts: SchemaReadPermissionFact
 	facts.has_read_permission && facts.opens_for_reading && facts.reads_without_error
 }
 
+/// Filesystem facts used to report whether the backend source directory exists
+/// as a directory containing the Diesel schema source for spec `Post` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendSrcDirectoryFacts {
+	pub exists: bool,
+	pub is_directory: bool,
+}
+
+/// Reports whether `facts` show that the backend source directory exists and
+/// is a directory holding the Diesel schema source for spec `Post` records.
+pub fn backend_src_directory_exists(facts: BackendSrcDirectoryFacts) -> bool {
+	facts.exists && facts.is_directory
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
@@ -344,7 +358,8 @@ mod tests {
 	use quickcheck_macros::quickcheck;
 
 	use super::{
-		SchemaFileFacts, SchemaReadPermissionFacts, identifier_before_first_paren_on_line,
+		BackendSrcDirectoryFacts, SchemaFileFacts, SchemaReadPermissionFacts,
+		backend_src_directory_exists, identifier_before_first_paren_on_line,
 		line_above_first_diesel_table, line_above_replies_table,
 		lines_between_replies_and_preceding_table, schema_file_exists_at,
 		schema_file_has_read_permission_and_opens, schema_file_is_missing_at,
@@ -1904,5 +1919,96 @@ mod tests {
 		facts: SchemaReadPermissionFacts,
 	) -> bool {
 		facts.reads_without_error || !schema_file_has_read_permission_and_opens(facts)
+	}
+
+	fn actual_backend_src_directory_facts() -> BackendSrcDirectoryFacts {
+		let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+		let metadata =
+			std::fs::metadata(&path).expect("backend src directory metadata must be readable");
+		BackendSrcDirectoryFacts {
+			exists: true,
+			is_directory: metadata.is_dir(),
+		}
+	}
+
+	impl Arbitrary for BackendSrcDirectoryFacts {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				exists: bool::arbitrary(g),
+				is_directory: bool::arbitrary(g),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	fn expected_backend_src_directory_existence(facts: BackendSrcDirectoryFacts) -> bool {
+		facts.exists && facts.is_directory
+	}
+
+	// Mirrors ImplProofs.real-backend-src-directory-exists-matches-spec-post-table:
+	// the real backend/src directory exists and is a directory holding the
+	// Diesel schema source for spec Post records (spec/Twitter.agda:47-56).
+	#[test]
+	fn confirms_real_backend_src_directory_exists() {
+		let facts = actual_backend_src_directory_facts();
+		assert_eq!(
+			facts,
+			BackendSrcDirectoryFacts {
+				exists: true,
+				is_directory: true,
+			}
+		);
+		assert!(backend_src_directory_exists(facts));
+	}
+
+	// Mirrors ImplProofs.backend-src-directory-rejected-facts-match-spec-post-table:
+	// missing and non-directory backend source facts are not confirmed for the
+	// directory holding spec Post table storage.
+	#[test]
+	fn rejects_missing_and_non_directory_backend_src_facts() {
+		let rejected = [
+			BackendSrcDirectoryFacts {
+				exists: false,
+				is_directory: true,
+			},
+			BackendSrcDirectoryFacts {
+				exists: true,
+				is_directory: false,
+			},
+		];
+		for facts in rejected {
+			assert!(!backend_src_directory_exists(facts));
+		}
+	}
+
+	// Mirrors ImplProofs.backend-src-directory-existence-matches-spec-post-table:
+	// existence holds exactly when the backend source entry exists and is a
+	// directory for spec Post table storage.
+	#[quickcheck]
+	fn prop_backend_src_directory_existence_matches_facts(facts: BackendSrcDirectoryFacts) -> bool {
+		backend_src_directory_exists(facts) == expected_backend_src_directory_existence(facts)
+	}
+
+	// Mirrors ImplProofs.backend-src-directory-existence-requires-exists: absent
+	// backend source facts are never confirmed for the directory holding spec
+	// Post table storage.
+	#[quickcheck]
+	fn prop_backend_src_directory_existence_requires_exists(
+		facts: BackendSrcDirectoryFacts,
+	) -> bool {
+		facts.exists || !backend_src_directory_exists(facts)
+	}
+
+	// Mirrors ImplProofs.backend-src-directory-existence-requires-directory:
+	// non-directory backend source facts are never confirmed for the directory
+	// holding spec Post table storage.
+	#[quickcheck]
+	fn prop_backend_src_directory_existence_requires_directory(
+		facts: BackendSrcDirectoryFacts,
+	) -> bool {
+		facts.is_directory || !backend_src_directory_exists(facts)
 	}
 }

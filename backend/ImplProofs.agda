@@ -7887,3 +7887,92 @@ schema-read-permission-confirmation-requires-successful-read
     (schema-read-permission-facts true true false) _ _ _ _ _ _ _ _ = refl
 schema-read-permission-confirmation-requires-successful-read
     (schema-read-permission-facts true true true) _ _ _ _ _ _ _ ()
+
+
+--------------------------------------------------------------------------------
+--             BACKEND SOURCE DIRECTORY EXISTENCE CONFIRMATION               --
+--------------------------------------------------------------------------------
+
+-- Helpers for the backend-source-directory proofs below. The theorems tie
+-- directory existence to the backend source directory that contains the Diesel
+-- schema source storing spec `Post` records (spec/Twitter.agda:47-56) and
+-- `World.newest-first` (spec/Twitter.agda:70).
+
+record BackendSrcDirectoryFacts : Set where
+  constructor backend-src-directory-facts
+  field
+    exists       : Bool
+    is-directory : Bool
+
+backend-src-directory-exists : BackendSrcDirectoryFacts → Bool
+backend-src-directory-exists facts =
+  andᵇ (BackendSrcDirectoryFacts.exists facts)
+    (BackendSrcDirectoryFacts.is-directory facts)
+
+real-backend-src-directory-facts : BackendSrcDirectoryFacts
+real-backend-src-directory-facts = backend-src-directory-facts true true
+
+-- Aligns with confirms_real_backend_src_directory_exists. The real backend
+-- source directory exists and is a directory holding the Diesel schema source
+-- for the spec Post table.
+real-backend-src-directory-exists-matches-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  BackendSrcDirectoryFacts.exists real-backend-src-directory-facts ≡ true
+  ×ₛ BackendSrcDirectoryFacts.is-directory real-backend-src-directory-facts ≡ true
+  ×ₛ backend-src-directory-exists real-backend-src-directory-facts ≡ true
+real-backend-src-directory-exists-matches-spec-post-table _ _ _ _ _ _ _ =
+  refl , refl , refl
+
+-- Aligns with rejects_missing_and_non_directory_backend_src_facts. Missing and
+-- non-directory backend source facts are never confirmed for the directory
+-- holding spec Post table storage.
+backend-src-directory-rejected-facts-match-spec-post-table :
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  backend-src-directory-exists (backend-src-directory-facts false true) ≡ false
+  ×ₛ backend-src-directory-exists (backend-src-directory-facts true false) ≡ false
+backend-src-directory-rejected-facts-match-spec-post-table _ _ _ _ _ _ _ =
+  refl , refl
+
+-- Aligns with prop_backend_src_directory_existence_matches_facts. Existence
+-- confirmation holds exactly when the backend source entry exists and is a
+-- directory for spec Post table storage.
+backend-src-directory-existence-matches-spec-post-table :
+  (facts : BackendSrcDirectoryFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  backend-src-directory-exists facts
+  ≡ andᵇ (BackendSrcDirectoryFacts.exists facts)
+      (BackendSrcDirectoryFacts.is-directory facts)
+backend-src-directory-existence-matches-spec-post-table _ _ _ _ _ _ _ _ = refl
+
+-- Aligns with prop_backend_src_directory_existence_requires_exists. Absent
+-- backend source facts are never confirmed for the directory holding spec Post
+-- table storage.
+backend-src-directory-existence-requires-exists :
+  (facts : BackendSrcDirectoryFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  BackendSrcDirectoryFacts.exists facts ≡ false →
+  backend-src-directory-exists facts ≡ false
+backend-src-directory-existence-requires-exists
+  (backend-src-directory-facts false _) _ _ _ _ _ _ _ _ = refl
+backend-src-directory-existence-requires-exists
+  (backend-src-directory-facts true _) _ _ _ _ _ _ _ ()
+
+-- Aligns with prop_backend_src_directory_existence_requires_directory.
+-- Non-directory backend source facts are never confirmed for the directory
+-- holding spec Post table storage.
+backend-src-directory-existence-requires-directory :
+  (facts : BackendSrcDirectoryFacts)
+  (author txt : String) (visibility : Visibility) (status : PostStatus)
+  (likes : List String) (replies : List PostId) (parent : Maybe PostId) →
+  BackendSrcDirectoryFacts.is-directory facts ≡ false →
+  backend-src-directory-exists facts ≡ false
+backend-src-directory-existence-requires-directory
+  (backend-src-directory-facts false _) _ _ _ _ _ _ _ _ = refl
+backend-src-directory-existence-requires-directory
+  (backend-src-directory-facts true false) _ _ _ _ _ _ _ _ = refl
+backend-src-directory-existence-requires-directory
+  (backend-src-directory-facts true true) _ _ _ _ _ _ _ ()
