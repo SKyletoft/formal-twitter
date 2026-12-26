@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Persistence: ensure posts are written to SQLite before serving
 - [ ] Unit tests, property tests, and matching Agda proofs for visibility default, ordering, and persistence
 - [ ] Integration test covering publish, timeline order, and restart-persistence
 - [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
@@ -28,6 +27,7 @@
 - [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
 - [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
 - [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
+- [ ] Persistence: ensure posts are written to SQLite before serving
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
