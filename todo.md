@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a `diesel::table!` declaration for the `replies` table in `backend/src/schema.rs` with composite primary key `(parent_id, child_id)` and columns `parent_id -> Integer` and `child_id -> Integer`.
 - [ ] Add a comment in `backend/src/schema.rs` noting that the `replies` migration is authoritative for the `CHECK (parent_id <> child_id)` constraint, the `UNIQUE` constraint on `child_id`, the foreign keys to `posts(id)`, and STRICT table enforcement, which Diesel does not represent.
 - [ ] Add a Diesel SQLite migration pair creating a STRICT `used_post_ids` table with `post_id INTEGER NOT NULL PRIMARY KEY`, enforcing unique used post identifiers.
 - [ ] Add a `diesel::table!` declaration for `used_post_ids` in `backend/src/schema.rs` mapping `post_id` to `Integer`.
@@ -100,3 +99,4 @@
 - [x] Add Diesel SQLite schema declarations and a migration for backend accounts, with columns and constraints matching every World account field and invariant.
 - [x] Implement persistent SQLite newest-first ordering of posts in the formal Twitter Rust backend so reloading a database returns post IDs in descending publication order after restarts.
 - [x] Add a `diesel::table!` declaration for `posts` in `backend/src/schema.rs` mapping `id`, `author`, `text`, `visibility`, `status`, and nullable `parent_id` to matching Diesel SQL types.
+- [x] Add a Diesel SQLite migration pair creating a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
