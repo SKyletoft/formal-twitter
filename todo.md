@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that publishing a tweet prepends a fresh unique post ID to newest-first while preserving all existing post IDs in order.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend sessions and used session IDs, including foreign keys and constraints matching World session fields and invariants.
 - [ ] Add a network integration test in `backend/tests` that authenticates a user, publishes tweets through `POST /api/post-tweet`, asserts returned TweetIds and persisted rows, and checks unauthenticated or expired-token rejection.
 - [ ] Add Diesel SQLite schema declarations and a migration for backend likes, including composite uniqueness, foreign keys, and constraints matching World like fields and invariants.
@@ -244,6 +243,7 @@
 - [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a `newest_first` ordering table with `position INTEGER NOT NULL UNIQUE`, `post_id INTEGER NOT NULL PRIMARY KEY REFERENCES posts(id)`, and an index on `position DESC`, persisting `World.newest-first` order.
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
+- [ ] Add a QuickCheck property with a matching `backend/ImplProofs.agda` proof that a published post persists and reloads with the exact author, text, default visibility, live status, empty likes and replies, and parent ID.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
