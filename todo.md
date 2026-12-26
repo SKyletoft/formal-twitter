@@ -244,6 +244,7 @@
 - [ ] In `backend/src/schema.rs`, confirm the new comment on the `replies` table does not modify any column, primary key, or foreign key declarations in the `table!` block.
 - [ ] Determine whether any `replies` table or `replies` migration is absent from the repository and report the missing artifact
 - [ ] Run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in the Nix devShell after updating `backend/src/schema.rs` to confirm the comment change is clean.
+- [ ] In `backend/src/schema.rs`, add a comment on the `replies` table documenting that the `replies` migration is authoritative for the `CHECK (parent_id <> child_id)` constraint.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
