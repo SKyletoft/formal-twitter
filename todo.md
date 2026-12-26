@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a directory and report the result.
 - [ ] Report the filesystem type of the entry at `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` using the file type information available on the system.
 - [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a symlink and report the result.
 - [ ] Check whether `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is a regular file and report the result.
@@ -244,6 +243,7 @@
 - [ ] Run `ls -l /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and report whether it succeeds and the listed entry
 - [ ] Run `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` and record its exit status.
 - [ ] Verify that the exit status of `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` is 0, indicating a regular file.
+- [ ] Capture the exit status of `test -f /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` into `/tmp/schema-exists-status.txt` and report the file's contents
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
