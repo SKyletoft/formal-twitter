@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
 - [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
@@ -244,6 +243,7 @@
 - [ ] Confirm the directory `/home/u3836/git/formal-twitter.git/maki-loop-8/backend` exists
 - [ ] Run `ls -d /home` and capture its exit code [needs to be split into smaller tasks]
 - [ ] Run `test -e /home` and report its exit status to determine whether `/home` exists.
+- [ ] Check whether the standard output of `ls -d /home` contains the path `/home`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
