@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `UNIQUE (child_id)` constraint and that the `replies` migration is authoritative.
 - [ ] Verify `backend/src/schema.rs` has both required statements in the comment immediately above the `replies` `diesel::table!` macro and that no unrelated changes were made.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's `STRICT` enforcement and that the `replies` migration is authoritative.
 - [ ] Add a comment to `backend/src/schema.rs` documenting that Diesel does not represent the `replies` table's foreign keys to `posts(id)` and that the `replies` migration is authoritative.
@@ -244,6 +243,7 @@
 - [ ] Determine whether any `replies` table or `replies` migration is absent from the repository and report the missing artifact
 - [ ] Run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in the Nix devShell after updating `backend/src/schema.rs` to confirm the comment change is clean.
 - [ ] In `backend/src/schema.rs`, add a comment on the `replies` table documenting that the `replies` migration is authoritative for the `CHECK (parent_id <> child_id)` constraint.
+- [ ] In `backend/src/schema.rs`, verify the new `replies` table comment explicitly names `CHECK (parent_id <> child_id)` and references both `parent_id` and `child_id`.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
