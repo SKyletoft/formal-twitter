@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Run `stat --version` in a terminal and capture its complete stdout output
+- [ ] Run `ls -A /` to list all entries in the root directory.
+- [ ] Run `ls -d /home` to check whether the path `/home` is reported by the filesystem.
+- [ ] Run `test -e /home` and report its exit status to determine whether `/home` exists.
+- [ ] Run `test -d /home` and report its exit status to determine whether `/home` is a directory.
+- [ ] Run `stat /home` to display metadata for `/home` and confirm its file type.
+- [ ] Confirm that the name `home` appears among the entries output by listing `/`.
 - [ ] Read the first line of `stat --version` output to extract the program name and version string
 - [ ] Determine whether `stat --version` output contains "GNU coreutils"
 - [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
