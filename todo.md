@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement persistent SQLite loading and saving of posts in the formal Twitter Rust backend, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
 - [ ] Implement persistent SQLite newest-first ordering of posts in the formal Twitter Rust backend so reloading a database returns post IDs in descending publication order after restarts.
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
 - [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
@@ -46,6 +45,7 @@
 - [ ] Audit `spec/Interface.agda` `to-request` route paths and trailing-slash behavior against backend route matching; align routes and add unit/property tests and proofs for wrong paths, trailing slashes, case variants, query strings, duplicate slashes, and missing leading slashes, raising `SPEC_FIX` if the spec is silent
 - [ ] Audit every `forall` in `spec/Twitter.agda`: map each to its implementing function, QuickCheck property test, and `ImplProofs.agda` theorem; add missing tests and proofs for internal functions, fix divergent assertions, remove unrelated or redundant proofs, audit auth/session, validation, visibility, and timeline modules for uncovered branches, and keep `ImplProofs.agda` typechecking without postulates
 - [ ] Add network integration tests under `backend/tests` covering all API endpoints over HTTP: valid and malformed requests, malformed method/route/line-count/UTF-8/framing cases, auth and session flows, timeline selection and hydration, and error responses
+- [ ] Implement likes, unlikes, follows, and unfollows with permission checks, duplicate-free like lists, and relationship updates
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
