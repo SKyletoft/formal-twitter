@@ -244,6 +244,7 @@
 - [ ] Implement SQLite loading and saving for likes and follow relationships, including de-duplication and referential consistency.
 - [ ] Implement idempotent database initialization and reentrant startup from an existing SQLite database, ensuring migrations run safely on an existing persistent database and that domain state reloads correctly after restart without recreating or losing data.
 - [ ] Implement tweet deletion in the formal Twitter Rust backend so only the author can delete a tweet and deleted posts are represented as tombstones, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
+- [ ] Implement transactional full-`World` persistence to SQLite so writes are atomic and preserve invariants across accounts, sessions, posts, replies, likes, follows, used IDs, and newest-first ordering.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
