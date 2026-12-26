@@ -244,6 +244,7 @@
 - [ ] List every constraint clause written in the `replies` table migration SQL, including primary key, foreign key, unique, and check constraints
 - [ ] Determine whether any `replies` table or `replies` migration is absent from the repository and report the missing artifact
 - [ ] Check whether `backend/migrations/` contains a migration directory for creating the `replies` table; if present, report its full directory name
+- [ ] In `backend/src/schema.rs`, confirm the new comment on the `replies` table does not modify any column, primary key, or foreign key declarations in the `table!` block.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
