@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Report whether a `stat` executable is available on the system PATH [needs to be split into smaller tasks]
 - [ ] Confirm `stat` is executable by running `stat --version`
 - [ ] Interpret a nonzero exit status from `test -d /home` as indicating that `/home` is missing or not a directory.
 - [ ] Run `stat` on an existing file (e.g. `README.md` or `flake.nix`) and verify it exits successfully with file metadata
@@ -244,6 +243,7 @@
 - [ ] Identify and report the program name appearing in the first line of `stat --version` output
 - [ ] Extract only the first line from the output of `stat --version`
 - [ ] Extract and report the version string appearing in the first line of `stat --version` output
+- [ ] Determine the absolute path of the `stat` executable using `command -v stat`
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
