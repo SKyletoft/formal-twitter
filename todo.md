@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, add a `diesel::table!` block for the `replies` table keyed by the composite primary key `(parent_id, child_id)`.
 - [ ] Open `backend/src/schema.rs` and report the line number where the `diesel::table!` block defining the `replies` table begins
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with E or F, with its starting line number.
 - [ ] Report the exact line number where the `diesel::table!` block for the `replies` table begins in `backend/src/schema.rs`, if such a block exists.
@@ -244,6 +243,7 @@
 - [ ] Add network integration tests under `backend/tests` covering all API endpoints over HTTP: valid and malformed requests, malformed method/route/line-count/UTF-8/framing cases, auth and session flows, timeline selection and hydration, and error responses
 - [ ] Audit every `forall` in `spec/Twitter.agda`: map each to its implementing function, QuickCheck property test, and `ImplProofs.agda` theorem; add missing tests and proofs for internal functions, fix divergent assertions, remove unrelated or redundant proofs, audit auth/session, validation, visibility, and timeline modules for uncovered branches, and keep `ImplProofs.agda` typechecking without postulates
 - [ ] Implement likes, unlikes, follows, and unfollows with permission checks, duplicate-free like lists, and relationship updates
+- [ ] Inspect the backend migration defining the `replies` table and confirm that `parent_id` and `child_id` are non-null SQLite `INTEGER` columns whose matching Diesel SQL type is `Integer`.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
