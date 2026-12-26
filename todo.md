@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Run `stat --version` and confirm the output identifies the installed `stat` implementation
+- [ ] Verify that the entry `/home` is listed in the contents of the root directory `/`
+- [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
+- [ ] Verify that the path `/home` can be opened as a directory without error
+- [ ] Verify that the path `/home` has directory file type rather than regular-file type
+- [ ] Verify that `/home` can be traversed to by listing its contents without error
 - [ ] Confirm that `stat` is available inside the project's Nix devShell
 - [ ] Run `stat` on an existing file (e.g. `README.md` or `flake.nix`) and verify it exits successfully with file metadata
 - [ ] If `stat` is missing from the Nix devShell, add `coreutils` to the devShell build inputs in `flake.nix`
