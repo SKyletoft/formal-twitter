@@ -1,6 +1,10 @@
 # Tasks
 
-- [ ] Verify that the entry `/home` is listed in the contents of the root directory `/`
+- [ ] Run `stat --version` in a terminal and capture its complete stdout output
+- [ ] Read the first line of `stat --version` output to extract the program name and version string
+- [ ] Determine whether `stat --version` output contains "GNU coreutils"
+- [ ] Determine whether `stat --version` output mentions BusyBox, BSD, or another non-GNU implementation
+- [ ] State which `stat` implementation the `stat --version` output identifies
 - [ ] Verify that a directory-existence test on the path `/home` returns success and report the exit code
 - [ ] Verify that the path `/home` can be opened as a directory without error
 - [ ] Verify that the path `/home` has directory file type rather than regular-file type
