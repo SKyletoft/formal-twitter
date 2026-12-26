@@ -1,5 +1,8 @@
 # Tasks
 
+- [ ] Open `backend/src/schema.rs` and list every `diesel::table!` macro definition with its table name and starting line number.
+- [ ] Search `backend/src/schema.rs` for a `diesel::table!` definition for a table named `replies`, and report its starting line number or state that no such definition exists.
+- [ ] For any `diesel::table!` definition named `replies` in `backend/src/schema.rs`, determine the line number of its closing brace and report the inclusive line range; if the definition does not exist, report that explicitly.
 - [ ] Check whether `backend/src/schema.rs` contains a Diesel table declaration named `replies`, and report yes or no (also report if the file is missing).
 - [ ] Report the exact line numbers and full text of any `replies` table definition found in `backend/src/schema.rs` (or state that none exists).
 - [ ] List the column names and SQL types of any `replies` Diesel table defined in `backend/src/schema.rs` (or state that none exists).
