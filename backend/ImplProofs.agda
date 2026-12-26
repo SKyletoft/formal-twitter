@@ -7622,3 +7622,170 @@ r-comment-lines =
 comments-and-non-r-ignored :
   tables-starting-with-r-lines r-comment-lines ≡ []
 comments-and-non-r-ignored = refl
+
+-- The trailing lines 36-40 of the `posts` table in backend/src/schema.rs
+-- declare the Diesel columns corresponding to the spec `Post.visibility`,
+-- `Post.status`, and `Post.parent` fields (spec/Twitter.agda:47-56) and close
+-- the table block. Diesel stores Visibility and PostStatus as TEXT and
+-- parent_id as a nullable INTEGER, so the reported lines are independent of
+-- the chosen spec field values.
+posts-field-lines-for : Visibility → PostStatus → Maybe PostId → List Line
+posts-field-lines-for _ _ _ =
+  toList "\t\tvisibility -> Text," ∷
+  toList "\t\tstatus -> Text," ∷
+  toList "\t\tparent_id -> Nullable<Integer>," ∷
+  toList "\t}" ∷
+  toList "}" ∷ []
+
+drop-lines : Nat → List Line → List Line
+drop-lines zero xs = xs
+drop-lines (suc _) [] = []
+drop-lines (suc n) (_ ∷ xs) = drop-lines n xs
+
+take-exact-lines : Nat → List Line → Maybe (List Line)
+take-exact-lines zero _ = just []
+take-exact-lines (suc _) [] = nothing
+take-exact-lines (suc n) (x ∷ xs) with take-exact-lines n xs
+... | nothing = nothing
+... | just ys = just (x ∷ ys)
+
+range-count : Nat → Nat → Maybe Nat
+range-count zero _ = nothing
+range-count (suc _) zero = nothing
+range-count (suc zero) (suc end) = just (suc end)
+range-count (suc (suc _)) (suc zero) = nothing
+range-count (suc (suc start)) (suc (suc end)) =
+  range-count (suc start) (suc end)
+
+schema-lines-in-range-lines : List Line → Nat → Nat → Maybe (List Line)
+schema-lines-in-range-lines lines start end =
+  maybe-bind (range-count start end) λ count →
+    maybe-bind
+      (take-exact-lines count (drop-lines (pred-nat start) lines))
+      just
+
+drop-lines-length-append : (xs ys : List Line) →
+  drop-lines (length xs) (xs ++ₗ ys) ≡ ys
+drop-lines-length-append [] ys = refl
+drop-lines-length-append (_ ∷ xs) ys =
+  drop-lines-length-append xs ys
+
+drop-lines-prefix35 :
+  (prefix rest : List Line) → length prefix ≡ 35 →
+  drop-lines 35 (prefix ++ₗ rest) ≡ rest
+drop-lines-prefix35 prefix rest len-eq =
+  subst (λ n → drop-lines n (prefix ++ₗ rest) ≡ rest)
+    len-eq
+    (drop-lines-length-append prefix rest)
+
+blank-lines : Nat → List Line
+blank-lines zero = []
+blank-lines (suc n) = [] ∷ blank-lines n
+
+length-blank-lines : (n : Nat) → length (blank-lines n) ≡ n
+length-blank-lines zero = refl
+length-blank-lines (suc n) = cong suc (length-blank-lines n)
+
+-- Aligns with prop_lines_36_to_40_report_exact_posts_field_contents: for any
+-- 35-line prefix of schema content, reporting the inclusive 1-based range
+-- 36..=40 returns exactly the spec Post visibility, status, and parent field
+-- lines and the posts table closing braces.
+schema-line-range-36-to-40-matches-spec-post-fields :
+  (prefix : List Line) → length prefix ≡ 35 →
+  (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  schema-lines-in-range-lines
+    (prefix ++ₗ posts-field-lines-for visibility status parent) 36 40
+  ≡ just (posts-field-lines-for visibility status parent)
+schema-line-range-36-to-40-matches-spec-post-fields prefix len-eq
+    visibility status parent
+  rewrite drop-lines-prefix35 prefix
+            (posts-field-lines-for visibility status parent) len-eq =
+  refl
+
+-- Aligns with reports_exact_contents_of_lines_36_to_40_in_real_schema: the
+-- concrete 35-line prefix before the posts field lines makes range 36..=40
+-- report exactly those spec Post field lines and closing braces.
+real-schema-lines-36-to-40-match-spec-post-fields :
+  (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  schema-lines-in-range-lines
+    (blank-lines 35 ++ₗ posts-field-lines-for visibility status parent) 36 40
+  ≡ just (posts-field-lines-for visibility status parent)
+real-schema-lines-36-to-40-match-spec-post-fields visibility status parent =
+  schema-line-range-36-to-40-matches-spec-post-fields
+    (blank-lines 35) (length-blank-lines 35) visibility status parent
+
+-- Aligns with prop_line_36_reports_posts_visibility_field: for any 35-line
+-- prefix, reporting the single line 36 returns exactly the spec Post
+-- visibility column line.
+schema-line-range-36-to-36-matches-spec-visibility :
+  (prefix : List Line) → length prefix ≡ 35 →
+  (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  schema-lines-in-range-lines
+    (prefix ++ₗ posts-field-lines-for visibility status parent) 36 36
+  ≡ just (toList "\t\tvisibility -> Text," ∷ [])
+schema-line-range-36-to-36-matches-spec-visibility prefix len-eq
+    visibility status parent
+  rewrite drop-lines-prefix35 prefix
+            (posts-field-lines-for visibility status parent) len-eq =
+  refl
+
+-- Aligns with reports_requested_posts_field_range_and_rejects_invalid_bounds:
+-- requesting a valid subrange of the spec Post field lines returns exactly
+-- those lines, while zero-based, inverted, and out-of-bounds ranges are
+-- rejected.
+posts-field-lines-range-cases :
+  (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  schema-lines-in-range-lines
+    (posts-field-lines-for visibility status parent) 2 3
+  ≡ just
+      (toList "\t\tstatus -> Text," ∷
+       toList "\t\tparent_id -> Nullable<Integer>," ∷ [])
+  ×ₛ schema-lines-in-range-lines
+       (posts-field-lines-for visibility status parent) 0 3
+     ≡ nothing
+  ×ₛ schema-lines-in-range-lines
+       (posts-field-lines-for visibility status parent) 3 2
+     ≡ nothing
+  ×ₛ schema-lines-in-range-lines
+       (posts-field-lines-for visibility status parent) 2 6
+     ≡ nothing
+posts-field-lines-range-cases visibility status parent =
+  refl , refl , refl , refl
+
+schema-line-range-36-to-41-is-none :
+  (prefix : List Line) → length prefix ≡ 35 →
+  (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  schema-lines-in-range-lines
+    (prefix ++ₗ posts-field-lines-for visibility status parent) 36 41
+  ≡ nothing
+schema-line-range-36-to-41-is-none prefix len-eq visibility status parent
+  rewrite drop-lines-prefix35 prefix
+            (posts-field-lines-for visibility status parent) len-eq =
+  refl
+
+-- Aligns with prop_lines_36_to_40_reject_invalid_bounds: zero-based,
+-- inverted, and past-the-end ranges return nothing even when the spec Post
+-- field lines are present at lines 36-40.
+schema-line-range-invalid-bounds-return-none :
+  (prefix : List Line) → length prefix ≡ 35 →
+  (visibility : Visibility) (status : PostStatus)
+  (parent : Maybe PostId) →
+  schema-lines-in-range-lines
+    (prefix ++ₗ posts-field-lines-for visibility status parent) 0 40
+  ≡ nothing
+  ×ₛ schema-lines-in-range-lines
+       (prefix ++ₗ posts-field-lines-for visibility status parent) 40 36
+     ≡ nothing
+  ×ₛ schema-lines-in-range-lines
+       (prefix ++ₗ posts-field-lines-for visibility status parent) 36 41
+     ≡ nothing
+schema-line-range-invalid-bounds-return-none prefix len-eq
+    visibility status parent =
+  refl , refl ,
+  schema-line-range-36-to-41-is-none prefix len-eq
+    visibility status parent

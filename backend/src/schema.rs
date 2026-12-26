@@ -219,6 +219,20 @@ pub fn tables_starting_with_r(schema_lines: &[&str]) -> Vec<(String, usize)> {
 		.collect()
 }
 
+/// Reports the exact contents of the inclusive 1-based line range
+/// `start_line..=end_line` in `_schema_lines`, or `None` if the range is
+/// invalid, starts past the end, or extends beyond `_schema_lines`.
+pub fn schema_lines_in_range<'a>(
+	schema_lines: &'a [&'a str],
+	start_line: usize,
+	end_line: usize,
+) -> Option<&'a [&'a str]> {
+	if start_line == 0 || end_line == 0 || start_line > end_line || end_line > schema_lines.len() {
+		return None;
+	}
+	Some(&schema_lines[start_line - 1..end_line])
+}
+
 #[cfg(test)]
 mod tests {
 	use std::collections::HashSet;
@@ -229,8 +243,8 @@ mod tests {
 
 	use super::{
 		diesel_table_blocks, line_above_first_diesel_table, line_above_replies_table,
-		lines_between_replies_and_preceding_table, table_declaration_in_line_range,
-		tables_starting_with_n, tables_starting_with_r,
+		lines_between_replies_and_preceding_table, schema_lines_in_range,
+		table_declaration_in_line_range, tables_starting_with_n, tables_starting_with_r,
 	};
 	use crate::database::Database;
 	use crate::post_order::{PostOrderStore, SqlitePostOrderStore};
@@ -255,6 +269,16 @@ mod tests {
 
 	fn replies_block_lines() -> Vec<String> {
 		table_block_lines("replies", "parent_id, child_id", &["parent_id", "child_id"])
+	}
+
+	fn posts_field_lines() -> [&'static str; 5] {
+		[
+			"\t\tvisibility -> Text,",
+			"\t\tstatus -> Text,",
+			"\t\tparent_id -> Nullable<Integer>,",
+			"\t}",
+			"}",
+		]
 	}
 
 	fn inline_table_line(name: &str) -> String {
@@ -1511,5 +1535,90 @@ mod tests {
 		let (lines, _) = render_r_prefixed_schema_parts(&case.parts);
 		let listed = tables_starting_with_r(&as_refs(&lines));
 		listed.windows(2).all(|pair| pair[0].1 < pair[1].1)
+	}
+
+	fn arbitrary_schema_line(g: &mut Gen) -> String {
+		if bool::arbitrary(g) {
+			gap_line(g)
+		} else {
+			format!("// {}", comment_text(g))
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct GeneratedPostsFieldPrefixCase {
+		prefix: Vec<String>,
+	}
+
+	impl Arbitrary for GeneratedPostsFieldPrefixCase {
+		fn arbitrary(g: &mut Gen) -> Self {
+			Self {
+				prefix: (0..35).map(|_| arbitrary_schema_line(g)).collect(),
+			}
+		}
+
+		fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+			empty_shrinker()
+		}
+	}
+
+	// Mirrors ImplProofs.real-schema-lines-36-to-40-match-spec-post-fields:
+	// lines 36-40 in schema.rs are the visibility, status, and parent columns
+	// of the posts table followed by its closing braces.
+	#[test]
+	fn reports_exact_contents_of_lines_36_to_40_in_real_schema() {
+		assert_eq!(
+			schema_lines_in_range(&schema_lines(), 36, 40),
+			Some(&posts_field_lines()[..])
+		);
+	}
+
+	// Mirrors ImplProofs.posts-field-lines-range-cases: requesting a subrange
+	// of the posts field lines returns those exact lines, while zero-based,
+	// inverted, and out-of-bounds ranges are rejected.
+	#[test]
+	fn reports_requested_posts_field_range_and_rejects_invalid_bounds() {
+		let lines = posts_field_lines();
+		assert_eq!(schema_lines_in_range(&lines, 2, 3), Some(&lines[1..3]));
+		assert_eq!(schema_lines_in_range(&lines, 0, 3), None);
+		assert_eq!(schema_lines_in_range(&lines, 3, 2), None);
+		assert_eq!(schema_lines_in_range(&lines, 2, 6), None);
+	}
+
+	// Mirrors ImplProofs.schema-line-range-36-to-40-matches-spec-post-fields:
+	// regardless of the contents of the first 35 lines, lines 36-40 are the
+	// posts visibility, status, and parent field lines and closing braces.
+	#[quickcheck]
+	fn prop_lines_36_to_40_report_exact_posts_field_contents(
+		case: GeneratedPostsFieldPrefixCase,
+	) -> bool {
+		let mut lines = case.prefix;
+		lines.extend(posts_field_lines().map(str::to_owned));
+		let expected = posts_field_lines();
+		schema_lines_in_range(&as_refs(&lines), 36, 40) == Some(&expected[..])
+	}
+
+	// Mirrors ImplProofs.schema-line-range-36-to-36-matches-spec-visibility:
+	// line 36 reports only the posts visibility column line even with arbitrary
+	// preceding schema content.
+	#[quickcheck]
+	fn prop_line_36_reports_posts_visibility_field(case: GeneratedPostsFieldPrefixCase) -> bool {
+		let mut lines = case.prefix;
+		lines.extend(posts_field_lines().map(str::to_owned));
+		let expected = posts_field_lines();
+		schema_lines_in_range(&as_refs(&lines), 36, 36) == Some(&expected[..1])
+	}
+
+	// Mirrors ImplProofs.schema-line-range-invalid-bounds-return-none:
+	// zero-based, inverted, and past-the-end ranges return None even when the
+	// posts field lines are present at lines 36-40.
+	#[quickcheck]
+	fn prop_lines_36_to_40_reject_invalid_bounds(case: GeneratedPostsFieldPrefixCase) -> bool {
+		let mut lines = case.prefix;
+		lines.extend(posts_field_lines().map(str::to_owned));
+		let refs = as_refs(&lines);
+		schema_lines_in_range(&refs, 0, 40).is_none()
+			&& schema_lines_in_range(&refs, 40, 36).is_none()
+			&& schema_lines_in_range(&refs, 36, 41).is_none()
 	}
 }
