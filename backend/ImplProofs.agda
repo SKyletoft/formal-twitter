@@ -460,6 +460,78 @@ published-tweet-fields {before} {after} {sid} {txt} {pid}
                 ( refl ,
                   ( refl , sym prepend )))))))))
 
+-- The visibility default, isolated: `new-post` (spec/Twitter.agda:207-209) is
+-- `post username txt (Account.default-visibility user) live [] [] nothing`, so
+-- the created post's `Post.visibility` *is* the publishing account's
+-- `Account.default-visibility` — and `Step.successful-post`
+-- (spec/Twitter.agda:385-397) passes exactly that account, the one
+-- `ValidSession.account-unchanged` witnesses for the session's username
+-- (`World.account-at before username ≡ just acc`), as `new-post`'s account
+-- argument. So the visibility is neither a client-supplied field (the command
+-- carries only a session id and a text) nor another account's default: it is
+-- inherited from the session's `World.account-at`. Both equalities hold
+-- definitionally (`Post.visibility` is the visibility field of the `post`
+-- constructor), so this is pure inversion of `Step.successful-post`.
+--
+-- Property test: publish_inherits_account_default_visibility (arbitrary
+-- accounts with random `everyone` / `followers-only` defaults, arbitrary
+-- session, arbitrary text) and the unit test
+-- `default_visibility_is_inherited` in `src/posts.rs`.
+published-tweet-inherits-default-visibility :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {pid : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  ∃[ username ] ∃[ user ] ∃[ acc ]
+    ( ValidSession before sid acc username
+    ∧ World.account-at before username ≡ just acc
+    ∧ World.post-at after pid ≡ just (new-post username txt user)
+    ∧ Post.visibility (new-post username txt user)
+      ≡ Account.default-visibility user )
+published-tweet-inherits-default-visibility
+  {before} {after} {sid} {txt} {pid}
+  (successful-post {username = username} {user = user} {acc = acc} vs pin _ _) =
+  username , user , acc ,
+  ( vs ,
+    ( ValidSession.account-unchanged vs ,
+      ( PostIsNew.is-present pin , refl ) ) )
+
+-- The visibility is a *function of the publishing account*, not a constant: two
+-- parentless publishes, each under its own valid session (the second session is
+-- still valid in the world the first publish produced — `Step.successful-post`
+-- changes no `session-at` and no `account-at`), yield posts whose visibilities
+-- are their own accounts' defaults, so the two defaults are equal exactly when
+-- the two posts' visibilities are. Both directions are the identity: each
+-- `Post.visibility` reduces to its account's `Account.default-visibility`, so
+-- the two sides are convertible (again `new-post`, spec/Twitter.agda:207-209).
+--
+-- Property test: publish_visibility_tracks_each_accounts_default (accounts with
+-- independently generated defaults, compared both when they coincide and when
+-- they differ), and the unit test
+-- `default_visibility_follows_the_publishing_session` in `src/posts.rs`.
+published-tweet-visibility-determined-by-account :
+  ∀ {before after₁ after₂ : World} {sid₁ sid₂ : SessionId}
+    {txt₁ txt₂ : String} {pid₁ pid₂ : PostId} →
+  Step before (publish sid₁ txt₁ nothing) after₁ (created-post pid₁) →
+  Step after₁ (publish sid₂ txt₂ nothing) after₂ (created-post pid₂) →
+  ∃[ username₁ ] ∃[ user₁ ] ∃[ username₂ ] ∃[ user₂ ]
+    ( Post.visibility (new-post username₁ txt₁ user₁)
+      ≡ Account.default-visibility user₁
+    ∧ Post.visibility (new-post username₂ txt₂ user₂)
+      ≡ Account.default-visibility user₂
+    ∧ ( Account.default-visibility user₁ ≡ Account.default-visibility user₂
+        → Post.visibility (new-post username₁ txt₁ user₁)
+          ≡ Post.visibility (new-post username₂ txt₂ user₂) )
+    ∧ ( Post.visibility (new-post username₁ txt₁ user₁)
+        ≡ Post.visibility (new-post username₂ txt₂ user₂)
+        → Account.default-visibility user₁ ≡ Account.default-visibility user₂ ) )
+published-tweet-visibility-determined-by-account
+  {before} {after₁} {after₂} {sid₁} {sid₂} {txt₁} {txt₂} {pid₁} {pid₂}
+  (successful-post {username = username₁} {user = user₁} {acc = acc₁} _ _ _ _)
+  (successful-post {username = username₂} {user = user₂} {acc = acc₂} _ _ _ _) =
+  username₁ , user₁ , username₂ , user₂ ,
+  ( refl ,
+    ( refl ,
+      ( ( λ p → p ) , ( λ p → p ) ) ) )
+
 -- Freshness of the created pid, the `PostIsNew` side of
 -- `Step.successful-post`: the pid was absent before
 -- (`World.post-at before pid ≡ nothing`), is present after, and — via the
