@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Determine the total number of lines in `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` using a line-counting command such as `wc -l`
+- [ ] Verify that the file `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` exists and is readable.
+- [ ] Read lines 1 through 40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`.
+- [ ] Report the exact text of line 32 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs`.
 - [ ] Report the exact total line count of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` as a single number in the final answer
 - [ ] Report the exact verbatim text of line 33 of the file /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs, preserving all characters including indentation and punctuation.
 - [ ] Run stat on /home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs to check whether the path exists.
