@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add Diesel migration tests that run the new migrations against a temporary SQLite database and assert that all primary keys, foreign keys, CHECK constraints, and uniqueness constraints reject duplicate or invalid rows and that every down migration cleanly reverses its up migration.
 - [ ] Wire `POST /api/post-tweet` in the formal Twitter Rust Rocket server to decode the session token and text, validate the session and payload, persist the new post, return `created-post` with its TweetId, and map invalid or expired sessions and malformed requests to the specified errors.
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a `newest_first` ordering table with `position INTEGER NOT NULL UNIQUE`, `post_id INTEGER NOT NULL PRIMARY KEY REFERENCES posts(id)`, and an index on `position DESC`, persisting `World.newest-first` order.
 - [ ] Implement the publish domain transition in the formal Twitter Rust backend so a valid session creates a live post with the author account's default visibility and optional parent ID, assigns a fresh unique PostId, and prepends it to newest-first.
@@ -244,6 +243,7 @@
 - [ ] Create `backend/migrations/<timestamp>_create_accounts/up.sql` containing `CREATE TABLE accounts` with `username TEXT NOT NULL COLLATE BINARY PRIMARY KEY`, `password TEXT NOT NULL`, and `default_visibility TEXT NOT NULL CHECK (default_visibility IN ('everyone','followers_only'))`, ending with `STRICT`
 - [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `posts` table with `id INTEGER NOT NULL PRIMARY KEY`, `author TEXT NOT NULL REFERENCES accounts(username)`, `text TEXT NOT NULL`, `visibility TEXT NOT NULL CHECK (visibility IN ('everyone','followers_only'))`, `status TEXT NOT NULL CHECK (status IN ('live','deleted'))`, and nullable `parent_id INTEGER REFERENCES posts(id)`.
 - [ ] Add a `diesel::table!` block in `backend/src/schema.rs` defining `accounts (username)` with `username -> Text`, `password -> Text`, and `default_visibility -> Text`
+- [ ] Add a Diesel SQLite migration pair and matching `diesel::table!` block in `backend/src/schema.rs` for a STRICT `follows` table with `follower TEXT NOT NULL REFERENCES accounts(username)`, `followee TEXT NOT NULL REFERENCES accounts(username)`, and `PRIMARY KEY (follower, followee)`, enforcing unique follow relationships.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
