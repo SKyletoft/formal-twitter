@@ -244,6 +244,7 @@
 - [ ] Report whether any file under `backend/migrations` contains a SQL table definition named `replies`, including the exact matching line and file path.
 - [ ] Inspect all SQL migration files under `backend/migrations` that define or alter a table whose name is exactly `replies`, and report those file paths.
 - [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter U, with its starting line number.
+- [ ] In `backend/src/schema.rs`, list every table name declared by a `diesel::table!` macro whose name begins with the letter V, with its starting line number.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
