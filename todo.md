@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement idempotent database initialization and reentrant startup from an existing SQLite database, ensuring migrations run safely on an existing persistent database and that domain state reloads correctly after restart without recreating or losing data.
 - [ ] Implement tweet deletion in the formal Twitter Rust backend so only the author can delete a tweet and deleted posts are represented as tombstones, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
 - [ ] Implement transactional full-`World` persistence to SQLite so writes are atomic and preserve invariants across accounts, sessions, posts, replies, likes, follows, used IDs, and newest-first ordering.
 - [ ] Implement tweet reading in the formal Twitter Rust backend so public and followers-only visibility plus live/deleted status checks are enforced, with unit tests, QuickCheck properties, matching Agda proofs, and network integration tests.
@@ -244,6 +243,7 @@
 - [ ] Add Diesel SQLite schema declarations and a migration for backend follows, including composite uniqueness, foreign keys, and constraints matching World follow fields and invariants.
 - [ ] Add Diesel SQLite schema declarations and migrations for backend posts, replies, and used post IDs, including foreign keys and constraints matching World post and reply fields and invariants.
 - [ ] Implement SQLite loading and saving for posts and replies, including author, text, visibility, deletion status, parent links, reply references, and used post IDs.
+- [ ] Add unit and integration tests covering `World` invariant validation, SQLite migration/idempotency, persistence round-trips, and reentrant startup from an existing database.
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
