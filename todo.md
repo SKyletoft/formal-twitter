@@ -244,6 +244,7 @@
 - [ ] Determine the closing brace line number of the `diesel::table!` macro invocation that starts on line 31 of `backend/src/schema.rs`.
 - [ ] Check whether line 40 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` closes the `diesel::table! {` macro with `}`.
 - [ ] List all column definitions (name and type) contained in the `diesel::table!` macro invocation starting on line 31 of `backend/src/schema.rs`.
+- [ ] Record the exact text of line 31 of `/home/u3836/git/formal-twitter.git/maki-loop-8/backend/src/schema.rs` verbatim, including leading and trailing whitespace and punctuation
 - [x] Define and implement backend tweet summary serialization
 - [x] Implement session validation helper
 - [x] Implement visibility and filter helpers for timeline reads
