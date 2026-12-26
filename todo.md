@@ -1,6 +1,7 @@
 # Tasks
 
-- [ ] In `backend/src/schema.rs`, identify the `diesel::table!` macro invocation for the `replies` table and the insertion point immediately above it.
+- [ ] In `backend/src/schema.rs`, add a comment on the `replies` table documenting that Diesel does not represent the `CHECK (parent_id <> child_id)` constraint.
+- [ ] In `backend/src/schema.rs`, add a comment on the `replies` table documenting that the `replies` migration is authoritative for the `CHECK (parent_id <> child_id)` constraint.
 - [ ] In `backend/src/schema.rs`, add a comment immediately above the `diesel::table!` macro for the `replies` table stating that Diesel does not represent the `CHECK (parent_id <> child_id)` constraint.
 - [ ] In `backend/src/schema.rs`, ensure the comment immediately above the `diesel::table!` macro for the `replies` table states that the `replies` migration is authoritative for `CHECK (parent_id <> child_id)`.
 - [ ] Verify `backend/src/schema.rs` has both required statements in the comment immediately above the `replies` `diesel::table!` macro and that no unrelated changes were made.
