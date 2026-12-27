@@ -3573,3 +3573,71 @@ fn model_take_n_personal_timeline_mixed_fixture_exact_ids() {
 	assert_eq!(beyond, vec![4, 1]);
 	assert!(unique_i64(&beyond));
 }
+
+/// A generated timeline fixture plus an independently drawn, non-negative `n`
+/// for the `take n` length law: half the time from `0..=post_count + 2` — the
+/// fixture's own sampling range, which contains `n = 0`, `n = count` and
+/// `n > count` for every possible readable count — and half the time an
+/// arbitrary wide `usize`, so `min(n, count) = count` is also checked far
+/// beyond the post count. The session user is one of the fixture's accounts
+/// (`TimelineSessionCase`), so every generated world has a `ValidSession`
+/// witness.
+#[derive(Clone, Debug)]
+struct TakeNLengthCase {
+	/// The fixture and its active session.
+	case: TimelineSessionCase,
+	/// The non-negative `take n` length of `Step.get-personal-timeline`.
+	n: usize,
+}
+
+impl Arbitrary for TakeNLengthCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let case = TimelineSessionCase::arbitrary(g);
+		let n = if u32::arbitrary(g) % 2 == 0 {
+			// Near the readable count: `0..=post_count + 2`, the fixture's own
+			// sampling range, spanning `n = 0`, `n = count` and `n > count`.
+			usize::arbitrary(g) % (case.fixture.posts.len() + 3)
+		} else {
+			// Arbitrarily wide and non-negative: `min(n, count) = count`.
+			usize::arbitrary(g)
+		};
+		Self { case, n }
+	}
+}
+
+/// Mirrors `ImplProofs.personal-pipeline-length-min` (built on the general
+/// `length-take-min`): the pure model `model_take_n_personal_timeline` of
+/// `Step.get-personal-timeline`'s pipeline (`spec/Twitter.agda:555-564`) holds
+/// exactly `min(n, count)` entries, where `count` is the number of readable,
+/// live, followed posts in the generated fixture — the posts both filter
+/// stages keep: `filter (can-read-post before sid)` (via `model_can_read_post`,
+/// which already requires `status == live`) and `filterᵇ (follows-post-author
+/// before user)` (the session user follows the author). `count` is the
+/// fixture-side counterpart of `ImplProofs.personal-timeline-count`, and the
+/// `Step`-level outcome `personal-timeline-result-length-min` says every
+/// `returned-timeline` of `read-personal-timeline` carries exactly
+/// `min(n, count)` ids. The two boundary regimes are pinned by the unit tests
+/// above (`n = 0`, and `n` at and beyond the count).
+#[quickcheck]
+fn model_take_n_personal_timeline_length_is_min_n_count(case: TakeNLengthCase) -> TestResult {
+	let TakeNLengthCase { case, n } = case;
+	let TimelineSessionCase { fixture, user, .. } = case;
+	// `personal-timeline-count` over the fixture: the posts that pass both
+	// filter stages — readable and live (`model_can_read_post`) and authored by
+	// someone the session user follows.
+	let count = fixture
+		.posts
+		.iter()
+		.filter(|(pid, author, ..)| {
+			model_can_read_post(&fixture.posts, &fixture.follows, &user, *pid)
+				&& fixture
+					.follows
+					.iter()
+					.any(|(f, e)| *f == user && e == author)
+		})
+		.count();
+	let result = model_take_n_personal_timeline(&fixture.posts, &fixture.follows, &user, n);
+	// `length-take-min`: `take n` of the filtered list has exactly
+	// `min(n, count)` entries, for every `n` — below, at, and beyond the count.
+	TestResult::from_bool(result.len() == n.min(count))
+}

@@ -1432,12 +1432,11 @@ personal-timeline-take-beyond-any-session {w} {sid} {acc} {user} {n} vs hlen =
 --  personal_timeline_take_zero_returns_empty_timeline (the boundary regimes
 --  over generated worlds).
 --
---  The QuickCheck property asserting the full law over generated fixtures —
---  a `TimelineWorldFixture` plus a non-negative `n`, `count` computed over the
---  fixture's readable/live/followed posts, and the result length
---  `min(n, count)` — is the matching property test for
---  `personal-pipeline-length-min`; it is not yet written (the regime unit
---  tests above pin its two boundary cases).
+--  Property test: model_take_n_personal_timeline_length_is_min_n_count — the
+--  QuickCheck property asserting the full law over generated fixtures: a
+--  `TimelineWorldFixture` plus a non-negative `n`, `count` computed over the
+--  fixture's readable/live/followed posts, and the result length `min(n,
+--  count)` (the regime unit tests above pin its two boundary cases).
 --------------------------------------------------------------------------------
 
 -- The general law behind `min(n, count)`: `take n` of any list has exactly
@@ -1490,9 +1489,10 @@ personal-pipeline-length-min {w} {user} {sid} {n} =
 -- whose pipeline term is `personal-pipeline before user sid n`; its length is
 -- then `personal-pipeline-length-min`.
 --
--- Property test: the same generated-fixture property read through the
--- DB-backed `posts::read_personal_timeline` (whose result is the pipeline,
--- `private-timeline-valid-session-result-is-pipeline`).
+-- Property test: the length law is checked on the model by
+-- model_take_n_personal_timeline_length_is_min_n_count, and the DB-backed
+-- result is pinned to the pipeline — hence to that length — by
+-- personal_timeline_matches_spec_pipeline.
 personal-timeline-result-length-min :
   ∀ {before after : World} {sid : SessionId} {n : Nat} {xs : List PostId} →
   Step before (read-personal-timeline sid n) after (returned-timeline xs) →
