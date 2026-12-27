@@ -5,7 +5,7 @@ open import Agda.Builtin.Nat
 open import Agda.Builtin.Sigma
 open import Data.Empty                            using (⊥; ⊥-elim)
 open import Data.List                             using (take; filter; filterᵇ; length)
-open import Data.Nat                              using (_≤_; ≤-pred)
+open import Data.Nat                              using (_≤_; ≤-pred; _⊓_)
 open import Data.Product                          using (∃-syntax; proj₁; proj₂)
 open import Data.String                           using (String)
 open import Data.Unit                             using (tt)
@@ -1403,6 +1403,105 @@ personal-timeline-take-beyond-any-session {w} {sid} {acc} {user} {n} vs hlen =
             hlen))
         (get-personal-timeline {before = w} {n = n} {sid = sid} {acc = acc}
                                {user = user} vs)
+
+--------------------------------------------------------------------------------
+--  The length of the personal timeline: min(n, count)
+--
+--  `model_take_n_personal_timeline` (`tests/properties.rs`) is the pure model of
+--  `Step.get-personal-timeline`'s result list (`spec/Twitter.agda:555-564`): it
+--  orders the fixture's posts newest-first (`model_newest_first`), keeps the
+--  readable posts (`model_can_read_post`, which already requires
+--  `status == live`), keeps the posts whose author the session user follows
+--  (`follows-post-author`), and truncates with `take n`. It returns exactly
+--  `min(n, count)` entries, where `count` is the number of readable, live,
+--  followed posts in the world. The lemmas below are the spec-side counterpart
+--  of that property: the general `take`-length law, its instance on
+--  `personal-pipeline`, and the `Step`-level outcome statement. The two `take`
+--  boundary regimes are its special cases (`min 0 count = 0`, and
+--  `count ≤ n ⇒ min n count = count`), which is what
+--  `personal-pipeline-take-zero`/`personal-pipeline-take-beyond` and their
+--  any-session counterparts pin.
+--
+--  Unit tests: model_take_n_personal_timeline_take_zero_returns_empty_list
+--  (the `n = 0` regime),
+--  model_take_n_personal_timeline_keep_whole_list_at_and_beyond_count (the
+--  `count ≤ n` regime), and
+--  model_take_n_personal_timeline_mixed_fixture_exact_ids (the exact ids at and
+--  beyond the count, over a fixture exercising every filter branch).
+--  Property tests: timeline_fixture_take_boundaries and
+--  personal_timeline_take_zero_returns_empty_timeline (the boundary regimes
+--  over generated worlds).
+--
+--  The QuickCheck property asserting the full law over generated fixtures —
+--  a `TimelineWorldFixture` plus a non-negative `n`, `count` computed over the
+--  fixture's readable/live/followed posts, and the result length
+--  `min(n, count)` — is the matching property test for
+--  `personal-pipeline-length-min`; it is not yet written (the regime unit
+--  tests above pin its two boundary cases).
+--------------------------------------------------------------------------------
+
+-- The general law behind `min(n, count)`: `take n` of any list has exactly
+-- `min(n, length xs)` elements. Induction on `n`, generalising the list, using
+-- the defining clauses of `_⊓_` (`zero ⊓ y ≡ zero`, `suc x ⊓ zero ≡ zero`,
+-- `suc x ⊓ suc y ≡ suc (x ⊓ y)`) and of `take`/`length`. No postulates.
+length-take-min :
+  ∀ {A : Set} (n : Nat) (xs : List A) →
+  length (take n xs) ≡ n ⊓ length xs
+length-take-min zero     xs       = refl
+length-take-min (suc _)  []       = refl
+length-take-min (suc n)  (x ∷ xs) = cong suc (length-take-min n xs)
+
+-- `count`: the number of posts of `World.newest-first` that the two filter
+-- stages of the personal-timeline pipeline keep — the posts readable by `sid`
+-- (`can-read-post` decides `CanReadPost`, which requires the post to exist and
+-- to be `live`) and whose author `user` follows (`follows-post-author` requires
+-- the post to exist and the author to be followed). This is exactly the `count`
+-- the property test computes over the fixture: `model_can_read_post` already
+-- requires `status == live`, and the follow filter requires the author to be
+-- followed.
+personal-timeline-count : World → String → SessionId → Nat
+personal-timeline-count w user sid =
+  length
+    (filterᵇ (follows-post-author w user)
+      (filter (can-read-post w sid) (World.newest-first w)))
+
+-- The pipeline length law — the direct counterpart of
+-- `model_take_n_personal_timeline`: `personal-pipeline` is `take n` of the
+-- filtered list (its definition above), so by `length-take-min` it holds
+-- exactly `min(n, count)` entries — for every world, session, user, and `n`.
+--
+-- Property test: the QuickCheck property that generates a
+-- `TimelineWorldFixture` and a non-negative `n`, computes `count` over the
+-- fixture's readable/live/followed posts, and asserts
+-- `model_take_n_personal_timeline` returns exactly `min(n, count)` entries.
+personal-pipeline-length-min :
+  ∀ {w : World} {user : String} {sid : SessionId} {n : Nat} →
+  length (personal-pipeline w user sid n) ≡ n ⊓ personal-timeline-count w user sid
+personal-pipeline-length-min {w} {user} {sid} {n} =
+  length-take-min n
+    (filterᵇ (follows-post-author w user)
+      (filter (can-read-post w sid) (World.newest-first w)))
+
+-- The `Step`-level outcome: every `returned-timeline` outcome of
+-- `read-personal-timeline` carries exactly `min(n, count)` ids, for the
+-- session's user. Inversion of `Step`: the only rule concluding with
+-- `returned-timeline` for this command is `get-personal-timeline`
+-- (`failed-access` concludes `expired` — `private-timeline-never-denied`),
+-- whose pipeline term is `personal-pipeline before user sid n`; its length is
+-- then `personal-pipeline-length-min`.
+--
+-- Property test: the same generated-fixture property read through the
+-- DB-backed `posts::read_personal_timeline` (whose result is the pipeline,
+-- `private-timeline-valid-session-result-is-pipeline`).
+personal-timeline-result-length-min :
+  ∀ {before after : World} {sid : SessionId} {n : Nat} {xs : List PostId} →
+  Step before (read-personal-timeline sid n) after (returned-timeline xs) →
+  ∃[ user ]
+    length xs ≡ n ⊓ personal-timeline-count before user sid
+personal-timeline-result-length-min
+  {before = before} {sid = sid} {n = n}
+  (get-personal-timeline {user = user} _) =
+  user , personal-pipeline-length-min {w = before} {user = user} {sid = sid} {n = n}
 
 -- Both rules for `read-personal-timeline` step `before → before`: the
 -- timeline read is pure — the query mutates no row, and the expired path
