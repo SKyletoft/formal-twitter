@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Implement the frontend.
+- [ ] The frontend already exists (`frontend/index.html`, `app.js`, `style.css`) and `flake.nix` already packages it (`postInstall` copies `frontend/` to `$out`).
+- [ ] However, it is **not** done: `app.js` sends `get-tweet` and `timeline` as **GET with query params** (`frontend/app.js:106-118,126-134`), but `spec/Interface.agda:124-171` mandates **POST with CRLF bodies** for every action (`show tk ∷ show twt ∷ []`, `show tk ∷ show len ∷ []`, optional-token variants for `get-tweet`/`global-timeline`). The backend already implements `POST /api/private-timeline` per spec (`backend/src/api.rs:267`), so the frontend's timeline call fails — matching the `frontend/prompt` note "This never actually loads the timeline."
+- [ ] So real code changes are needed (fix the request layer in `app.js` to spec-compliant POST bodies, handle optional tokens, verify response parsing), which rules out 'pointless'.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
 - [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
 - [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
