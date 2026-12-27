@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Implement `POST /api/get-tweet` in the Rust backend per spec/Interface.agda:124-142: parse the CRLF body (one line tweet id when logged out, two lines token+id when logged in), serve the tweet as JSON with spec-conformant 401/403 handling, add unit tests and matching proofs in backend/ImplProofs.agda
 - [ ] Implement `POST /api/global-timeline` in the Rust backend per spec/Interface.agda:143-161: parse the CRLF body (one line length when logged out, two lines token+length when logged in), return the timeline as JSON per `Step.get-public/private-global-timeline`, add unit tests and matching proofs in backend/ImplProofs.agda
 - [ ] Add HTTP integration tests replicating frontend/app.js's exact wire format (POST, `text/plain` body, CRLF-terminated lines) for `/api/get-tweet` and `/api/global-timeline`, logged-in and logged-out, asserting the JSON the frontend's `parseResponse` consumes
 - [ ] So real code changes are needed (fix the request layer in `app.js` to spec-compliant POST bodies, handle optional tokens, verify response parsing), which rules out 'pointless'.
@@ -44,6 +43,7 @@
 - [ ] Run the property-test target with `cargo test --test properties` and resolve any compilation or test failures caused by the new `TimelineWorldFixture` definition. [needs to be split into smaller tasks]
 - [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
 - [ ] Signup/login/logout with session tokens and password hashing, plus tests
+- [ ] Implement `POST /api/get-tweet` in the Rust backend per spec/Interface.agda:124-142: parse the CRLF body (one line tweet id when logged out, two lines token+id when logged in), serve the tweet as JSON with spec-conformant 401/403 handling, add unit tests and matching proofs in backend/ImplProofs.agda
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
