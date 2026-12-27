@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add the matching Agda proof to `backend/ImplProofs.agda` for the property that a `World` with a valid session user and their posts steps via `Step.get-personal-timeline` to `returned-timeline (take n (filter ... World.newest-first))` — i.e. the first `n` newest-first ids — with no postulates, typechecked against `spec/Twitter.agda` and `spec/Interface.agda` only.
 - [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
 - [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
@@ -85,3 +84,4 @@
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` asserting the `n > post_count` boundary: for any seeded fixture where `n` exceeds the number of posts in the expected filtered newest-first list, `read_personal_timeline(conn, sid, n)` returns the complete expected list from the model function, in the same order, with no truncation and no duplicates.
 - [x] In `backend/tests/properties.rs`, replace the duplicated account, follow, timestamped-post, and `n` fields in `PersonalTimelineCase` with the reusable `TimelineWorldFixture`, updating its generator and property tests accordingly.
 - [x] Add a corresponding Agda proof in `backend/ImplProofs.agda` for each property test added in `backend/tests/properties.rs` for the personal-timeline take-n model (length bound, filter predicates, ordering), with no postulates.
+- [x] Add the matching Agda proof to `backend/ImplProofs.agda` for the property that a `World` with a valid session user and their posts steps via `Step.get-personal-timeline` to `returned-timeline (take n (filter ... World.newest-first))` — i.e. the first `n` newest-first ids — with no postulates, typechecked against `spec/Twitter.agda` and `spec/Interface.agda` only.
