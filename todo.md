@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
 - [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
 - [ ] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
@@ -82,3 +81,4 @@
 - [x] Verify no GET/query-param calls remain in frontend/app.js (check all HTTP calls use POST)
 - [x] Verify every action in spec/Twitter.agda is sent from frontend/app.js as a POST with the correct request body variant
 - [x] So real code changes are needed (fix the request layer in `app.js` to spec-compliant POST bodies, handle optional tokens, verify response parsing), which rules out 'pointless'.
+- [x] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
