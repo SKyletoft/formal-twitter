@@ -1,7 +1,5 @@
 # Tasks
 
-- [ ] In `backend/tests/properties.rs`, define a reusable random-fixture type containing users, follow relationships, timestamped posts, and `n`, with field types matching the existing property tests and Agda spec.
-- [ ] Implement QuickCheck `Arbitrary` generation for well-formed users and follow relationships, ensuring user IDs are unique and every follow references existing, distinct users as required by `spec/Twitter.agda`.
 - [ ] Extend the fixture generator with timestamped posts and `n`, ensuring post authors exist, timestamps satisfy the spec’s validity constraints, and `n` stays within the spec’s allowed range.
 - [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
@@ -41,6 +39,7 @@
 - [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
 - [ ] Persistence: ensure posts are written to SQLite before serving
 - [ ] Add a pure Rust `model_take_n_personal_timeline` in `backend/tests/properties.rs` taking a fixture (posts, follow relations, session user) and `n`, filtering by `model_can_read_post`, by author-followed (`follows-post-author`), and by `status == live`, ordering via `model_newest_first`, and truncating to `min(n, count)` with no database access.
+- [ ] Implement QuickCheck `Arbitrary` generation for well-formed users and follow relationships, ensuring user IDs are unique and every follow references existing, distinct users as required by `spec/Twitter.agda`.
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
