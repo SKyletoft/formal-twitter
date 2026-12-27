@@ -2305,19 +2305,21 @@ fn personal_timeline_take_boundaries(case: FocusedSelfFollowTimelineCase) -> Tes
 // ---------------------------------------------------------------------------
 
 /// A timeline world fixture: a list of accounts with default visibilities, the
-/// `true` entries of `World.follows` over those names, posts with unique ids,
-/// and a take length `n` sampled from `0` to `post_count + 2` — so `n = 0`,
-/// `n = post_count` and `n > post_count` are all reachable from one generator.
+/// `true` entries of `World.follows` over those names, posts with unique,
+/// positive ids, and a take length `n` sampled from `0` to `post_count + 2`
+/// — so `n = 0`, `n = post_count` and `n > post_count` are all reachable from
+/// one generator.
 ///
 /// Each post's `i64` id is used as its timestamp: the database derives
 /// `World.newest-first` with `ORDER BY id DESC`, so a larger id denotes a newer
-/// post. The fixture's ids are unique and ascending, making the derived
+/// post. The fixture's ids are unique, positive and ascending — positive ids
+/// match the AUTOINCREMENT allocator's guarantees — making the derived
 /// newest-first order duplicate-free.
 ///
 /// The fixture is always a valid `World` fragment:
 /// - the account usernames are distinct, so `World.account-at` is defined on
 ///   each of them;
-/// - the post ids are unique, so the derived `World.newest-first`
+/// - the post ids are unique and positive, so the derived `World.newest-first`
 ///   (`SELECT id FROM posts ORDER BY id DESC`) is duplicate-free
 ///   (`World.no-duplicate-posts`) and every entry of it is a stored post
 ///   (`World.only-valid-posts`, `World.only-used-pids`);
@@ -2333,8 +2335,9 @@ struct TimelineWorldFixture {
 	/// names, self-follows included.
 	follows: Vec<(String, String)>,
 	/// `(id, author, visibility, status)` — the `World.post-at` entries with
-	/// unique ids, ascending. The `i64` id is also the post's timestamp: larger
-	/// ids are newer, matching the derived `ORDER BY id DESC` order.
+	/// unique, positive, ascending ids (positive as the AUTOINCREMENT allocator
+	/// guarantees). The `i64` id is also the post's timestamp: larger ids are
+	/// newer, matching the derived `ORDER BY id DESC` order.
 	posts: Vec<(i64, String, Visibility, PostStatus)>,
 	/// The `take n` length: `0..=post_count + 2`, so the `n = 0`,
 	/// `n = post_count` and `n > post_count` stages of the spec pipeline are all
@@ -2366,12 +2369,15 @@ impl Arbitrary for TimelineWorldFixture {
 				follows.push(pair);
 			}
 		}
-		// Posts: unique ids, ascending, so the derived `World.newest-first` —
-		// the same ids descending — is duplicate-free.
+		// Posts: unique, positive, ascending ids, so the derived `World.newest-first`
+		// — the same ids descending — is duplicate-free.
 		let n_posts = usize::arbitrary(g) % 8;
 		let mut ids: Vec<i64> = Vec::new();
 		while ids.len() < n_posts {
-			let id = 1 + (i64::arbitrary(g) % 12);
+			// `unsigned_abs` keeps the id in 1..=12 (a negative `i64 % 12` would
+			// yield a negative remainder and could drop the id below the positive
+			// range the AUTOINCREMENT allocator guarantees).
+			let id = 1 + ((i64::arbitrary(g).unsigned_abs() % 12) as i64);
 			if !ids.contains(&id) {
 				ids.push(id);
 			}
@@ -2457,8 +2463,8 @@ fn seed_timeline_fixture(fixture: &TimelineWorldFixture, sid: i64, user: &str) -
 
 /// Mirrors `ImplProofs.timeline-fixture-is-a-valid-world`: the fixture always
 /// describes a valid `World` fragment. Its account usernames are distinct and
-/// its post ids unique; the separately supplied session is active for one of
-/// the accounts (`World.only-valid-sessions`), every id of the derived
+/// its post ids unique and positive; the separately supplied session is
+/// active for one of the accounts (`World.only-valid-sessions`), every id of the derived
 /// `World.newest-first` has a stored post (`World.only-valid-posts`) and that
 /// list is duplicate-free (`World.no-duplicate-posts`) — and, since the fixture
 /// seeds no likes and no replies, the reply and like clauses of `World` hold
@@ -2480,12 +2486,13 @@ fn timeline_fixture_is_a_valid_world(case: TimelineSessionCase) -> TestResult {
 	let mut ordered_follows: Vec<(String, String)> = case.follows.clone();
 	ordered_follows.sort();
 
-	// The generator's invariants: distinct usernames, unique and ascending post
-	// ids, unique follows over the account names, authors and the session user
-	// among them, and `n` within `0..=post_count + 2`.
+	// The generator's invariants: distinct usernames, unique, positive and
+	// ascending post ids, unique follows over the account names, authors and the
+	// session user among them, and `n` within `0..=post_count + 2`.
 	let mut follows_seen = BTreeSet::new();
 	let generator_invariants = unique_str(&names)
 		&& unique_i64(&ids)
+		&& ids.iter().all(|id| *id > 0)
 		&& ids.windows(2).all(|w| w[0] < w[1])
 		&& case
 			.follows
