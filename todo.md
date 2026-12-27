@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Verify no GET/query-param calls remain in frontend/app.js (check all HTTP calls use POST)
 - [ ] Verify every action in spec/Twitter.agda is sent from frontend/app.js as a POST with the correct request body variant
 - [ ] Implement `POST /api/get-tweet` in the Rust backend per spec/Interface.agda:124-142: parse the CRLF body (one line tweet id when logged out, two lines token+id when logged in), serve the tweet as JSON with spec-conformant 401/403 handling, add unit tests and matching proofs in backend/ImplProofs.agda
 - [ ] Implement `POST /api/global-timeline` in the Rust backend per spec/Interface.agda:143-161: parse the CRLF body (one line length when logged out, two lines token+length when logged in), return the timeline as JSON per `Step.get-public/private-global-timeline`, add unit tests and matching proofs in backend/ImplProofs.agda
@@ -82,3 +81,4 @@
 - [x] Audit frontend/app.js for any HTTP call that is not a POST or whose body is not CRLF-terminated per the spec format; list every non-compliant call site with line numbers.
 - [x] Fix frontend/app.js so get-tweet sends `show tk ∷ show twt ∷ []` when a token is available and `show twt ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
 - [x] Fix frontend/app.js so timeline sends `show tk ∷ show len ∷ []` when a token is available and `show len ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
+- [x] Verify no GET/query-param calls remain in frontend/app.js (check all HTTP calls use POST)
