@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
 - [ ] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
 - [ ] Implement the frontend.
@@ -72,3 +71,4 @@
 - [x] Add unit tests for `model_can_read_post` in `backend/tests/properties.rs` covering all combinations: both visibilities × (followed, unfollowed) author, plus deleted post and missing post, asserting each expected boolean.
 - [x] Add unit tests for `model_take_n_personal_timeline` covering `n == 0`, `n` larger than the readable count, `n` exactly equal, and mixed visibility/status/filter cases, asserting the exact expected post id list.
 - [x] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`; derive `Clone` and `Debug`, add the necessary imports, and document that each post’s `i64` ID is used as its timestamp.
+- [x] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
