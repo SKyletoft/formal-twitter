@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
 - [ ] Implement the frontend.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
 - [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
@@ -72,3 +71,4 @@
 - [x] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`; derive `Clone` and `Debug`, add the necessary imports, and document that each post’s `i64` ID is used as its timestamp.
 - [x] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
 - [x] Reentrant startup that opens or initializes the persistent SQLite DB
+- [x] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
