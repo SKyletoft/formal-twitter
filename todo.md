@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] The frontend already exists (`frontend/index.html`, `app.js`, `style.css`) and `flake.nix` already packages it (`postInstall` copies `frontend/` to `$out`).
 - [ ] However, it is **not** done: `app.js` sends `get-tweet` and `timeline` as **GET with query params** (`frontend/app.js:106-118,126-134`), but `spec/Interface.agda:124-171` mandates **POST with CRLF bodies** for every action (`show tk ∷ show twt ∷ []`, `show tk ∷ show len ∷ []`, optional-token variants for `get-tweet`/`global-timeline`). The backend already implements `POST /api/private-timeline` per spec (`backend/src/api.rs:267`), so the frontend's timeline call fails — matching the `frontend/prompt` note "This never actually loads the timeline."
 - [ ] So real code changes are needed (fix the request layer in `app.js` to spec-compliant POST bodies, handle optional tokens, verify response parsing), which rules out 'pointless'.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
@@ -74,3 +73,4 @@
 - [x] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
 - [x] Reentrant startup that opens or initializes the persistent SQLite DB
 - [x] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
+- [x] The frontend already exists (`frontend/index.html`, `app.js`, `style.css`) and `flake.nix` already packages it (`postInstall` copies `frontend/` to `$out`).
