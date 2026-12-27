@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
+- [ ] Implement reply creation in the backend model (`backend/src/posts.rs`): given a session and a parent post id, create the child post inheriting the parent's visibility, rejecting the reply per `Step.failed-reply` in `spec/Twitter.agda` when the parent is missing, deleted, or unreadable to the session user; persist the reply with `parent_id` set; add unit tests and matching proofs in `backend/ImplProofs.agda`.
+- [ ] Implement reply listing/linking: derive a post's replies and reply count from `posts.parent_id` (newest-first ordering), verify replies are linked into the parent's replies and survive database re-establishment (reentrant startup), with unit tests and matching proofs in `backend/ImplProofs.agda`.
+- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering every `forall` reply invariant in the spec (only-valid-replies, no-duplicate-replies, visibility inheritance / `CantMakePublicReplyToPrivateParent`, failed-reply rejection cases), with matching proofs in `backend/ImplProofs.agda`.
 - [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
 - [ ] Unit tests and QuickCheck property tests for `publish`
