@@ -1,6 +1,7 @@
 # Tasks
 
-- [ ] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`, using post IDs as timestamps, and derive `Clone` and `Debug`.
+- [ ] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`; derive `Clone` and `Debug`, add the necessary imports, and document that each post’s `i64` ID is used as its timestamp.
+- [ ] Run the property-test target with `cargo test --test properties` and resolve any compilation or test failures caused by the new `TimelineWorldFixture` definition.
 - [ ] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
 - [ ] In `backend/tests/properties.rs`, replace the duplicated account, follow, timestamped-post, and `n` fields in `PersonalTimelineCase` with the reusable `TimelineWorldFixture`, updating its generator and property tests accordingly.
 - [ ] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
