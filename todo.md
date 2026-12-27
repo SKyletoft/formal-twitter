@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Fix frontend/app.js so get-tweet sends `show tk ∷ show twt ∷ []` when a token is available and `show twt ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
 - [ ] Fix frontend/app.js so timeline sends `show tk ∷ show len ∷ []` when a token is available and `show len ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
 - [ ] Verify no GET/query-param calls remain in frontend/app.js and that every spec action is sent as POST with the correct body variant.
 - [ ] Implement `POST /api/get-tweet` in the Rust backend per spec/Interface.agda:124-142: parse the CRLF body (one line tweet id when logged out, two lines token+id when logged in), serve the tweet as JSON with spec-conformant 401/403 handling, add unit tests and matching proofs in backend/ImplProofs.agda
@@ -81,3 +80,4 @@
 - [x] The frontend already exists (`frontend/index.html`, `app.js`, `style.css`) and `flake.nix` already packages it (`postInstall` copies `frontend/` to `$out`).
 - [x] Read spec/Interface.agda lines 124-171 and record the exact request format for every action (method, CRLF line-body layout, and the optional-token body variants `show tk ∷ show twt ∷ []` / `show twt ∷ []` for get-tweet and `show tk ∷ show len ∷ []` / `show len ∷ []` for timeline).
 - [x] Audit frontend/app.js for any HTTP call that is not a POST or whose body is not CRLF-terminated per the spec format; list every non-compliant call site with line numbers.
+- [x] Fix frontend/app.js so get-tweet sends `show tk ∷ show twt ∷ []` when a token is available and `show twt ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
