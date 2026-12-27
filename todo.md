@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Persistence: ensure posts are written to SQLite before serving
 - [ ] In `backend/ImplProofs.agda`, add proofs that the spec's take-n personal timeline returns only readable/live/followed entries and that the result is newest-first ordered, matching the property tests in `backend/tests/properties.rs`
 - [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting the `n > post_count` boundary: for any seeded fixture where `n` exceeds the number of posts in the expected filtered newest-first list, `read_personal_timeline(conn, sid, n)` returns the complete expected list from the model function, in the same order, with no truncation and no duplicates.
@@ -82,3 +81,4 @@
 - [x] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
 - [x] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
 - [x] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
+- [x] Persistence: ensure posts are written to SQLite before serving
