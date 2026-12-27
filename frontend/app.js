@@ -104,9 +104,9 @@ function byRegex(s) {
 // Every action is a POST whose body is the spec's line list framed with
 // CRLF terminators (`unlines-crlf`, Interface.agda): login/signup send
 // [username, password]; post-tweet sends [token, text]; get-tweet sends
-// [token, id], or just [id] when logged out; the timeline sends
-// [token, len] to private-timeline, or [len] to global-timeline when
-// logged out.
+// [token, id], or just [id] when logged out; the timeline always targets
+// global-timeline, sending [token, len] when logged in and [len] when
+// logged out (Interface.agda:143-161).
 function frameBody(lines) {
   return lines.map((line) => line + '\r\n').join('');
 }
@@ -133,9 +133,12 @@ async function performAction(kind, args, opts) {
   }
   const authAction = kind === 'login' || kind === 'signup';
   const token = authAction ? null : currentToken();
-  // Known backend gap: /api/get-tweet and /api/global-timeline have no
-  // route yet, so those calls answer 404 until the backend catches up.
-  const pathName = kind === 'timeline' ? (token ? 'private-timeline' : 'global-timeline') : kind;
+  // The timeline is the spec's single global-timeline action
+  // (Interface.agda:143-161): the body variant (token+len, or just len)
+  // carries the session, not the path. Known backend gap: /api/get-tweet
+  // and /api/global-timeline have no route yet, so those calls answer 404
+  // until the backend catches up.
+  const pathName = kind === 'timeline' ? 'global-timeline' : kind;
   const url = '/api/' + pathName;
   let response;
   try {
