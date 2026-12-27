@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Read spec/Interface.agda lines 124-171 and record the exact request format for every action (method, CRLF line-body layout, and the optional-token body variants `show tk ∷ show twt ∷ []` / `show twt ∷ []` for get-tweet and `show tk ∷ show len ∷ []` / `show len ∷ []` for timeline).
 - [ ] Audit frontend/app.js for any HTTP call that is not a POST or whose body is not CRLF-terminated per the spec format; list every non-compliant call site with line numbers.
 - [ ] Fix frontend/app.js so get-tweet sends `show tk ∷ show twt ∷ []` when a token is available and `show twt ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
 - [ ] Fix frontend/app.js so timeline sends `show tk ∷ show len ∷ []` when a token is available and `show len ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
@@ -81,3 +80,4 @@
 - [x] Reentrant startup that opens or initializes the persistent SQLite DB
 - [x] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
 - [x] The frontend already exists (`frontend/index.html`, `app.js`, `style.css`) and `flake.nix` already packages it (`postInstall` copies `frontend/` to `$out`).
+- [x] Read spec/Interface.agda lines 124-171 and record the exact request format for every action (method, CRLF line-body layout, and the optional-token body variants `show tk ∷ show twt ∷ []` / `show twt ∷ []` for get-tweet and `show tk ∷ show len ∷ []` / `show len ∷ []` for timeline).
