@@ -1,7 +1,7 @@
 # Tasks
 
-- [ ] In `backend/tests/properties.rs`, add a reusable QuickCheck arbitrary generator that produces a random fixture (list of users, follow relation, posts with timestamps, and a random n), plus a unit test asserting the generator only yields well-formed fixtures (unique ids, valid timestamps, n within the spec's allowed range)
-- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test using the random fixture generator asserting `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts in the fixture
+- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
+- [ ] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
 - [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
