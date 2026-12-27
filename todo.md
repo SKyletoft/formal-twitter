@@ -1,49 +1,49 @@
 # Tasks
 
-- [ ] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`; derive `Clone` and `Debug`, add the necessary imports, and document that each post’s `i64` ID is used as its timestamp.
-- [ ] Run the property-test target with `cargo test --test properties` and resolve any compilation or test failures caused by the new `TimelineWorldFixture` definition.
-- [ ] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
-- [ ] In `backend/tests/properties.rs`, replace the duplicated account, follow, timestamped-post, and `n` fields in `PersonalTimelineCase` with the reusable `TimelineWorldFixture`, updating its generator and property tests accordingly.
 - [ ] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
-- [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
-- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
-- [ ] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
-- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
-- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
-- [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
-- [ ] In `backend/ImplProofs.agda`, add proofs that the spec's take-n personal timeline returns only readable/live/followed entries and that the result is newest-first ordered, matching the property tests in `backend/tests/properties.rs`
-- [ ] Add a corresponding Agda proof in `backend/ImplProofs.agda` for each property test added in `backend/tests/properties.rs` for the personal-timeline take-n model (length bound, filter predicates, ordering), with no postulates.
-- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting the `n > post_count` boundary: for any seeded fixture where `n` exceeds the number of posts in the expected filtered newest-first list, `read_personal_timeline(conn, sid, n)` returns the complete expected list from the model function, in the same order, with no truncation and no duplicates.
-- [ ] Add the matching Agda proof to `backend/ImplProofs.agda` for the property that a `World` with a valid session user and their posts steps via `Step.get-personal-timeline` to `returned-timeline (take n (filter ... World.newest-first))` — i.e. the first `n` newest-first ids — with no postulates, typechecked against `spec/Twitter.agda` and `spec/Interface.agda` only.
-- [ ] Integration test: published tweets and timelines are fully persisted and still served correctly after restarting the server against the same database
-- [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
-- [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
-- [ ] Unit tests and QuickCheck property tests for `publish`
-- [ ] Matching Agda proofs in `backend/ImplProofs.agda`
-- [ ] Delete tweet: endpoint (mark deleted), unit tests and Agda proofs
-- [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
-- [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
-- [ ] Integration tests over HTTP for post/delete/timeline endpoints
-- [ ] Replies: link tweets to parents, list replies, plus tests
-- [ ] Likes: follow/like/unlike models and queries, plus tests
-- [ ] Follows: follow/unfollow models, follower/following queries, plus tests
-- [ ] Session middleware and Rocket route wiring for all endpoints
-- [ ] Integration tests over HTTP for signup, login, tweets, replies, likes, follows
-- [ ] Implement Rocket HTTP endpoints matching `spec/Interface.agda` request/response format for all 13 actions
-- [ ] Write unit tests and QuickCheck property tests covering every `forall` in the spec
-- [ ] Write network integration tests against a running server
-- [ ] Add matching proofs in `backend/ImplProofs.agda`; pass Agda typecheck without postulates, `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`
-- [ ] Implement the frontend.
-- [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
-- [ ] flake.nix with devShell and `nix run` entrypoint
 - [ ] Reentrant startup that opens or initializes the persistent SQLite DB
-- [ ] Signup/login/logout with session tokens and password hashing, plus tests
-- [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
-- [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
-- [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
+- [ ] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
+- [ ] Implement the frontend.
+- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
+- [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
+- [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
+- [ ] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
+- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
 - [ ] Persistence: ensure posts are written to SQLite before serving
-- [ ] Add a pure Rust `model_take_n_personal_timeline` in `backend/tests/properties.rs` taking a fixture (posts, follow relations, session user) and `n`, filtering by `model_can_read_post`, by author-followed (`follows-post-author`), and by `status == live`, ordering via `model_newest_first`, and truncating to `min(n, count)` with no database access.
+- [ ] In `backend/ImplProofs.agda`, add proofs that the spec's take-n personal timeline returns only readable/live/followed entries and that the result is newest-first ordered, matching the property tests in `backend/tests/properties.rs`
+- [ ] QuickCheck property test for default-visibility inheritance with matching proof in `ImplProofs.agda`
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting the `n > post_count` boundary: for any seeded fixture where `n` exceeds the number of posts in the expected filtered newest-first list, `read_personal_timeline(conn, sid, n)` returns the complete expected list from the model function, in the same order, with no truncation and no duplicates.
+- [ ] In `backend/tests/properties.rs`, replace the duplicated account, follow, timestamped-post, and `n` fields in `PersonalTimelineCase` with the reusable `TimelineWorldFixture`, updating its generator and property tests accordingly.
+- [ ] Add a corresponding Agda proof in `backend/ImplProofs.agda` for each property test added in `backend/tests/properties.rs` for the personal-timeline take-n model (length bound, filter predicates, ordering), with no postulates.
+- [ ] Add the matching Agda proof to `backend/ImplProofs.agda` for the property that a `World` with a valid session user and their posts steps via `Step.get-personal-timeline` to `returned-timeline (take n (filter ... World.newest-first))` — i.e. the first `n` newest-first ids — with no postulates, typechecked against `spec/Twitter.agda` and `spec/Interface.agda` only.
+- [ ] Reply rules: reject missing/deleted/unreadable parents, visibility inheritance, link reply into parent's replies, persist
+- [ ] Matching Agda proofs in `backend/ImplProofs.agda`
+- [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
+- [ ] Unit tests and QuickCheck property tests for `publish`
+- [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
+- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
+- [ ] Integration tests over HTTP for post/delete/timeline endpoints
+- [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
+- [ ] Follows: follow/unfollow models, follower/following queries, plus tests
+- [ ] Write network integration tests against a running server
+- [ ] Integration test: published tweets and timelines are fully persisted and still served correctly after restarting the server against the same database
+- [ ] Integration tests over HTTP for signup, login, tweets, replies, likes, follows
+- [ ] Add matching proofs in `backend/ImplProofs.agda`; pass Agda typecheck without postulates, `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`
+- [ ] Likes: follow/like/unlike models and queries, plus tests
+- [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
+- [ ] Write unit tests and QuickCheck property tests covering every `forall` in the spec
+- [ ] Implement Rocket HTTP endpoints matching `spec/Interface.agda` request/response format for all 13 actions
+- [ ] Delete tweet: endpoint (mark deleted), unit tests and Agda proofs
+- [ ] Session middleware and Rocket route wiring for all endpoints
+- [ ] Cargo project with Diesel/Rocket/SQLite/quickcheck dependencies
 - [ ] Implement QuickCheck `Arbitrary` generation for well-formed users and follow relationships, ensuring user IDs are unique and every follow references existing, distinct users as required by `spec/Twitter.agda`.
+- [ ] flake.nix with devShell and `nix run` entrypoint
+- [ ] Add a pure Rust `model_take_n_personal_timeline` in `backend/tests/properties.rs` taking a fixture (posts, follow relations, session user) and `n`, filtering by `model_can_read_post`, by author-followed (`follows-post-author`), and by `status == live`, ordering via `model_newest_first`, and truncating to `min(n, count)` with no database access.
+- [ ] Replies: link tweets to parents, list replies, plus tests
+- [ ] Extend the fixture generator with timestamped posts and `n`, ensuring post authors exist, timestamps satisfy the spec’s validity constraints, and `n` stays within the spec’s allowed range. [needs to be split into smaller tasks]
+- [ ] Run the property-test target with `cargo test --test properties` and resolve any compilation or test failures caused by the new `TimelineWorldFixture` definition. [needs to be split into smaller tasks]
+- [ ] Implement `publish` in `posts.rs`: resolve session, create post with `Account.default-visibility`, no parent, status `live`; return created post or `Expired`/error outcome, with unit tests
+- [ ] Signup/login/logout with session tokens and password hashing, plus tests
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
@@ -71,3 +71,4 @@
 - [x] Add a plain-Rust `model_newest_first` ordering helper in `backend/tests/properties.rs` that sorts a list of fixture posts newest-first by the spec's ordering on `World.newest-first` (descending creation/version), and unit-test it with hand-built fixtures.
 - [x] Add unit tests for `model_can_read_post` in `backend/tests/properties.rs` covering all combinations: both visibilities × (followed, unfollowed) author, plus deleted post and missing post, asserting each expected boolean.
 - [x] Add unit tests for `model_take_n_personal_timeline` covering `n == 0`, `n` larger than the readable count, `n` exactly equal, and mixed visibility/status/filter cases, asserting the exact expected post id list.
+- [x] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`; derive `Clone` and `Debug`, add the necessary imports, and document that each post’s `i64` ID is used as its timestamp.
