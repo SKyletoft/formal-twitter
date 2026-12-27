@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Extend the fixture generator with timestamped posts and `n`, ensuring post authors exist, timestamps satisfy the spec’s validity constraints, and `n` stays within the spec’s allowed range.
+- [ ] In `backend/tests/properties.rs`, define `TimelineWorldFixture` with `accounts: Vec<(String, String, Visibility)>`, `follows: Vec<(String, String)>`, `posts: Vec<(i64, String, Visibility, PostStatus)>`, and `n: usize`, using post IDs as timestamps, and derive `Clone` and `Debug`.
+- [ ] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
+- [ ] In `backend/tests/properties.rs`, replace the duplicated account, follow, timestamped-post, and `n` fields in `PersonalTimelineCase` with the reusable `TimelineWorldFixture`, updating its generator and property tests accordingly.
+- [ ] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the property-test suite in the Nix devShell, fixing any issues introduced by the `TimelineWorldFixture` refactor.
 - [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test that generates a random fixture and a non-negative `n`, computes `count` as the number of readable/live/followed posts in that fixture, and asserts that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries; do not modify production code.
 - [ ] In `backend/ImplProofs.agda`, add a postulate-free proof matching the personal-timeline property that `model_take_n_personal_timeline` returns exactly `min(n, count)` entries, where `count` is the number of readable/live/followed posts; do not modify production code or anything under `spec/`.
