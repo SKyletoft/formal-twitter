@@ -59,12 +59,20 @@ function tweetRequiredNotice() {
   }
 }
 
+// The backend answers with real JSON (Rocket's `Json`), so parse the raw
+// text first. The quote-swapping and regex paths are fallbacks for
+// malformed or single-quoted leftovers, and no longer corrupt apostrophes
+// in tweet text on well-formed responses.
 function parseResponse(text) {
   const s = String(text == null ? '' : text);
   try {
-    return JSON.parse(s.replace(/'/g, '"'));
+    return JSON.parse(s);
   } catch (e) {
-    return byRegex(s);
+    try {
+      return JSON.parse(s.replace(/'/g, '"'));
+    } catch (e2) {
+      return byRegex(s);
+    }
   }
 }
 
@@ -93,28 +101,30 @@ function byRegex(s) {
   return obj;
 }
 
-function buildBody(kind, args, token) {
-  if (kind === 'login' || kind === 'signup') {
-    return [args.username, args.password];
-  }
-  if (kind === 'post-tweet') {
-    return [token || '', args.text];
-  }
-  return [];
+// Every action is a POST whose body is the spec's line list framed with
+// CRLF terminators (`unlines-crlf`, Interface.agda): login/signup send
+// [username, password]; post-tweet sends [token, text]; get-tweet sends
+// [token, id], or just [id] when logged out; the timeline sends
+// [token, len] to private-timeline, or [len] to global-timeline when
+// logged out.
+function frameBody(lines) {
+  return lines.map((line) => line + '\r\n').join('');
 }
 
-// Browsers cannot send a GET body, so get-tweet/timeline arguments
-// travel as query parameters (the backend decodes them positionally).
-function buildParams(kind, args, token) {
-  const params = new URLSearchParams();
-  if (kind === 'get-tweet') {
-    params.set('token', token || '');
-    params.set('id', String(args.id));
-  } else if (kind === 'timeline') {
-    params.set('token', token || '');
-    params.set('len', String(args.len));
+function buildBody(kind, args, token) {
+  switch (kind) {
+    case 'login':
+    case 'signup':
+      return [args.username, args.password];
+    case 'post-tweet':
+      return [token || '', args.text];
+    case 'get-tweet':
+      return token ? [token, String(args.id)] : [String(args.id)];
+    case 'timeline':
+      return token ? [token, String(args.len)] : [String(args.len)];
+    default:
+      return [];
   }
-  return params.toString();
 }
 
 async function performAction(kind, args, opts) {
@@ -123,15 +133,19 @@ async function performAction(kind, args, opts) {
   }
   const authAction = kind === 'login' || kind === 'signup';
   const token = authAction ? null : currentToken();
-  const useBody = kind === 'post-tweet' || authAction;
+  // Known backend gap: /api/get-tweet and /api/global-timeline have no
+  // route yet, so those calls answer 404 until the backend catches up.
   const pathName = kind === 'timeline' ? (token ? 'private-timeline' : 'global-timeline') : kind;
-  const url = '/api/' + pathName + (useBody ? '' : '?' + buildParams(kind, args, token));
+  const url = '/api/' + pathName;
   let response;
   try {
     response = await fetch(url, {
-      method: useBody ? 'POST' : 'GET',
-      headers: { 'Content-Type': 'text/plain' },
-      body: useBody ? buildBody(kind, args, token).join('\n') + '\n' : undefined
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'text/plain; charset=utf-8'
+      },
+      body: frameBody(buildBody(kind, args, token))
     });
   } catch (e) {
     return { error: 'network-error', message: 'Could not reach the server' };
