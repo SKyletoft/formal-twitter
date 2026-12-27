@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
 - [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
 - [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
 - [ ] In `backend/tests/properties.rs`, implement `Arbitrary` for `TimelineWorldFixture`, generating unique account names, unique positive post IDs/timestamps, valid post authors and follow endpoints, and a bounded `n`.
@@ -43,6 +42,7 @@
 - [ ] Implement `POST /api/get-tweet` in the Rust backend per spec/Interface.agda:124-142: parse the CRLF body (one line tweet id when logged out, two lines token+id when logged in), serve the tweet as JSON with spec-conformant 401/403 handling, add unit tests and matching proofs in backend/ImplProofs.agda
 - [ ] Implement `POST /api/global-timeline` in the Rust backend per spec/Interface.agda:143-161: parse the CRLF body (one line length when logged out, two lines token+length when logged in), return the timeline as JSON per `Step.get-public/private-global-timeline`, add unit tests and matching proofs in backend/ImplProofs.agda
 - [ ] Add HTTP integration tests replicating frontend/app.js's exact wire format (POST, `text/plain` body, CRLF-terminated lines) for `/api/get-tweet` and `/api/global-timeline`, logged-in and logged-out, asserting the JSON the frontend's `parseResponse` consumes
+- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
