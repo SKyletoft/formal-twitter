@@ -62,11 +62,11 @@ pub struct BadBody;
 /// The body is the `unlines-crlf $ show tk ∷ txt ∷ []` of
 /// `Interface.agda:58-62`: a token line (the decimal `LoginToken`, a
 /// `sessions.id`), then the text. The parser is lenient about the line-ending
-/// style — it accepts both the spec's CRLF (`unlines-crlf`) and the frontend's
-/// LF (`join('\n') + '\n'`, `frontend/app.js`): it splits at the first `\n`,
-/// strips the `\r` of a CRLF token line, and removes exactly one trailing
-/// framing newline from the text (so a text with embedded newlines is
-/// preserved).
+/// style — it accepts the spec's CRLF framing (`unlines-crlf`, which is what
+/// `frontend/app.js` sends via `frameBody`) and a plain LF framing: it splits
+/// at the first `\n`, strips the `\r` of a CRLF token line, and removes
+/// exactly one trailing framing newline from the text (so a text with embedded
+/// newlines is preserved).
 ///
 /// Returns [`Err`] when the body carries no parseable token line (empty body,
 /// empty token line, or a non-numeric first line); the route answers those with
@@ -175,7 +175,8 @@ pub fn post_tweet(db: DbRef<'_>, body: String) -> (Status, (ContentType, String)
 /// `Interface.agda:162-171`: a token line (the decimal `LoginToken`, a
 /// `sessions.id`), then the length line (the decimal `Nat` of `take n`),
 /// joined by CRLF. The parser is lenient about the line-ending style — it
-/// accepts both the spec's CRLF (`unlines-crlf`) and the frontend's LF — by
+/// accepts the spec's CRLF framing (`unlines-crlf`, which is what
+/// `frontend/app.js` sends via `frameBody`) and a plain LF framing — by
 /// splitting at the first `\n`, stripping the `\r` of a CRLF line, and
 /// requiring the whole remainder (minus exactly one trailing framing
 /// newline) to parse as the length (same policy as
@@ -333,8 +334,9 @@ mod tests {
 		);
 	}
 
-	/// The frontend's body format (`join('\n') + '\n'`): LF-separated, with a
-	/// trailing LF. The parser is lenient about the line-ending style.
+	/// The frontend's body format: CRLF-separated lines with a trailing CRLF
+	/// (`frameBody`, `frontend/app.js`), the spec's `unlines-crlf` framing.
+	/// The parser is also lenient about a plain LF framing.
 	#[test]
 	fn parse_accepts_lf_body() {
 		assert_eq!(
@@ -681,9 +683,9 @@ mod tests {
 		);
 	}
 
-	/// The frontend's body format (`join('\n') + '\n'`): LF-separated, with a
-	/// trailing LF. The parser is lenient about the line-ending style, and
-	/// also accepts the body without the trailing framing newline.
+	/// A plain LF framing: the parser is lenient about the line-ending style
+	/// (the frontend sends the spec's CRLF framing), and also accepts the body
+	/// without the trailing framing newline.
 	#[test]
 	fn parse_timeline_accepts_lf_body() {
 		assert_eq!(
