@@ -1923,94 +1923,10 @@ fn post_tweet_expired_maps_to_session_expired(pid: i64) -> TestResult {
 // pinned by the unit tests in `src/api.rs`.
 // ---------------------------------------------------------------------------
 
-/// A generated personal-timeline world: accounts with random default
-/// visibility, `World.follows` rows over the account names (including
-/// self-follows — a user's own posts appear only with one), posts with random
-/// visibility/status, an active session for one of the accounts, and a take
-/// length `n`.
-#[derive(Clone, Debug)]
-struct PersonalTimelineCase {
-	/// `(username, password, default-visibility)` — the `World.account-at`
-	/// entries; the session's account is among them.
-	accounts: Vec<(String, String, Visibility)>,
-	/// The `true` entries of `World.follows` (unique pairs).
-	follows: Vec<(String, String)>,
-	/// `(id, author, visibility, status)` — the `World.post-at` entries with
-	/// unique ids.
-	posts: Vec<(i64, String, Visibility, PostStatus)>,
-	/// The queried session id, with an active session for `user`.
-	sid: i64,
-	/// The session's username — the `ValidSession` witness's user.
-	user: String,
-	/// The `take n` length of `Step.get-personal-timeline`.
-	n: usize,
-}
-
-impl Arbitrary for PersonalTimelineCase {
-	fn arbitrary(g: &mut Gen) -> Self {
-		let accounts: Vec<(String, String, Visibility)> =
-			unique_pairs(1 + usize::arbitrary(g) % 4, g)
-				.into_iter()
-				.map(|(u, p)| (u, p, random_visibility(g)))
-				.collect();
-		let names: Vec<String> = accounts.iter().map(|(u, ..)| u.clone()).collect();
-		// Follows rows: unique (follower, followee) pairs over the account
-		// names, including self-follows.
-		let mut follows = Vec::new();
-		let mut seen = BTreeSet::new();
-		for _ in 0..(usize::arbitrary(g) % (names.len() * names.len())) {
-			let pair = (
-				names[usize::arbitrary(g) % names.len()].clone(),
-				names[usize::arbitrary(g) % names.len()].clone(),
-			);
-			if seen.insert(pair.clone()) {
-				follows.push(pair);
-			}
-		}
-		// Posts: unique ids in ascending order, authors from the account set,
-		// random visibility and status.
-		let n_posts = usize::arbitrary(g) % 8;
-		let mut ids: Vec<i64> = Vec::new();
-		while ids.len() < n_posts {
-			let id = 1 + (i64::arbitrary(g) % 12);
-			if !ids.contains(&id) {
-				ids.push(id);
-			}
-		}
-		ids.sort_unstable();
-		let posts: Vec<(i64, String, Visibility, PostStatus)> = ids
-			.into_iter()
-			.map(|id| {
-				(
-					id,
-					names[usize::arbitrary(g) % names.len()].clone(),
-					random_visibility(g),
-					if u32::arbitrary(g) % 2 == 0 {
-						PostStatus::Live
-					} else {
-						PostStatus::Deleted
-					},
-				)
-			})
-			.collect();
-		let user = names[usize::arbitrary(g) % names.len()].clone();
-		Self {
-			accounts,
-			follows,
-			posts,
-			// The session id is generated, not fixed, so neither a hardcoded
-			// session token nor a hardcoded user can pass.
-			sid: i64::from(u32::arbitrary(g) % 8) + 1,
-			user,
-			n: usize::arbitrary(g) % 10,
-		}
-	}
-}
-
 /// Seeds a timeline world: the accounts with their default visibilities
 /// (`World.account-at`), one active session (`World.session-at`), the posts
 /// (`World.post-at`, ids as given) and the `true` entries of `World.follows`.
-/// Shared by `PersonalTimelineCase` and `TimelineSessionCase` fixture seeding.
+/// Used by `seed_timeline_fixture` for `TimelineSessionCase` fixture seeding.
 fn seed_timeline_world(
 	conn: &mut SqliteConnection,
 	accounts: &[(String, String, Visibility)],
@@ -2045,17 +1961,6 @@ fn seed_timeline_world(
 			.execute(conn)
 			.expect("seed follow");
 	}
-}
-
-fn seed_personal_timeline_case(conn: &mut SqliteConnection, case: &PersonalTimelineCase) {
-	seed_timeline_world(
-		conn,
-		&case.accounts,
-		case.sid,
-		&case.user,
-		&case.posts,
-		&case.follows,
-	);
 }
 
 /// The reference implementation of `Step.get-personal-timeline`'s result
@@ -2114,11 +2019,11 @@ fn spec_personal_timeline(
 /// unfollowed authors (including the user's own posts without a self-follow),
 /// and the ordering are all checked over the generated world.
 #[quickcheck]
-fn personal_timeline_matches_spec_pipeline(case: PersonalTimelineCase) -> TestResult {
-	let mut conn = mem();
-	seed_personal_timeline_case(&mut conn, &case);
+fn personal_timeline_matches_spec_pipeline(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase { fixture, sid, user } = case;
+	let mut conn = seed_timeline_fixture(&fixture, sid, &user);
 
-	let outcome = read_personal_timeline(&mut conn, case.sid, case.n as i64)
+	let outcome = read_personal_timeline(&mut conn, sid, fixture.n as i64)
 		.expect("reading the personal timeline must not error");
 	// A valid session concludes `returned-timeline`, never `expired`
 	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`).
@@ -2127,7 +2032,7 @@ fn personal_timeline_matches_spec_pipeline(case: PersonalTimelineCase) -> TestRe
 	};
 
 	TestResult::from_bool(
-		pids == spec_personal_timeline(&case.posts, &case.follows, &case.user, case.n),
+		pids == spec_personal_timeline(&fixture.posts, &fixture.follows, &user, fixture.n),
 	)
 }
 
@@ -2288,7 +2193,14 @@ fn personal_timeline_take_boundaries(case: FocusedSelfFollowTimelineCase) -> Tes
 // keeping the fixture itself a pure description of the non-session world data.
 // It feeds the `take n` boundary stages of `Step.get-personal-timeline`
 // (`spec/Twitter.agda:555-564`) that the focused one-account world cannot reach
-// with an arbitrary `n`, and it is used by `timeline_fixture_is_a_valid_world`,
+// with an arbitrary `n`, and is the shared world generator for the
+// personal- and global-timeline properties —
+// `personal_timeline_matches_spec_pipeline`,
+// `private_timeline_preserves_world`,
+// `global_timeline_private_matches_spec_pipeline`,
+// `global_timeline_public_matches_spec_pipeline`,
+// `global_timeline_preserves_world` — as well as
+// `timeline_fixture_is_a_valid_world`,
 // `timeline_fixture_take_boundaries`,
 // `personal_timeline_take_zero_returns_empty_timeline`, and the concrete unit
 // tests below. Matching proofs:
@@ -2791,12 +2703,12 @@ fn timeline_fixture_take_boundaries_are_empty_then_full() {
 /// `newest-first`, `account-at`, `session-at`, `follows`) is identical before
 /// and after the call, for a valid and an expired session alike.
 #[quickcheck]
-fn private_timeline_preserves_world(case: PersonalTimelineCase) -> TestResult {
-	let mut conn = mem();
-	seed_personal_timeline_case(&mut conn, &case);
+fn private_timeline_preserves_world(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase { fixture, sid, user } = case;
+	let mut conn = seed_timeline_fixture(&fixture, sid, &user);
 
 	let before = world_view(&mut conn);
-	let _ = read_personal_timeline(&mut conn, case.sid, case.n as i64);
+	let _ = read_personal_timeline(&mut conn, sid, fixture.n as i64);
 	let after = world_view(&mut conn);
 
 	TestResult::from_bool(
@@ -2912,11 +2824,11 @@ fn spec_global_timeline_private(
 /// posts readable by the session user (everyone-visible, or followers-only by
 /// followed authors), newest-first, truncated to `n`.
 #[quickcheck]
-fn global_timeline_private_matches_spec_pipeline(case: PersonalTimelineCase) -> TestResult {
-	let mut conn = mem();
-	seed_personal_timeline_case(&mut conn, &case);
+fn global_timeline_private_matches_spec_pipeline(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase { fixture, sid, user } = case;
+	let mut conn = seed_timeline_fixture(&fixture, sid, &user);
 
-	let outcome = read_global_timeline(&mut conn, Some(case.sid), case.n as i64)
+	let outcome = read_global_timeline(&mut conn, Some(sid), fixture.n as i64)
 		.expect("reading the global timeline must not error");
 	// A valid session concludes `returned-timeline`, never `expired`
 	// (`ImplProofs.global-timeline-valid-session-result-is-pipeline`).
@@ -2925,7 +2837,7 @@ fn global_timeline_private_matches_spec_pipeline(case: PersonalTimelineCase) -> 
 	};
 
 	TestResult::from_bool(
-		pids == spec_global_timeline_private(&case.posts, &case.follows, &case.user, case.n),
+		pids == spec_global_timeline_private(&fixture.posts, &fixture.follows, &user, fixture.n),
 	)
 }
 
@@ -2963,16 +2875,18 @@ fn spec_global_timeline_public(
 /// is vacuously applicable to the anonymous command (`extract-sid` is
 /// `nothing`).
 #[quickcheck]
-fn global_timeline_public_matches_spec_pipeline(case: PersonalTimelineCase) -> TestResult {
-	let mut conn = mem();
-	seed_personal_timeline_case(&mut conn, &case);
+fn global_timeline_public_matches_spec_pipeline(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase { fixture, sid, user } = case;
+	// The anonymous read ignores the session, but seeding the fixture's own
+	// active session keeps the seeded world a valid `World` fragment.
+	let mut conn = seed_timeline_fixture(&fixture, sid, &user);
 
-	let outcome = read_global_timeline(&mut conn, None, case.n as i64)
+	let outcome = read_global_timeline(&mut conn, None, fixture.n as i64)
 		.expect("the anonymous global timeline read must not error");
 
 	TestResult::from_bool(match outcome {
 		TimelineOutcome::Returned { pids } => {
-			pids == spec_global_timeline_public(&case.posts, case.n)
+			pids == spec_global_timeline_public(&fixture.posts, fixture.n)
 		}
 		TimelineOutcome::Expired => true,
 	})
@@ -2985,13 +2899,13 @@ fn global_timeline_public_matches_spec_pipeline(case: PersonalTimelineCase) -> T
 /// materialized `World` is identical before and after the call, for an
 /// anonymous, valid, and invalid session alike.
 #[quickcheck]
-fn global_timeline_preserves_world(case: PersonalTimelineCase) -> TestResult {
-	let mut conn = mem();
-	seed_personal_timeline_case(&mut conn, &case);
+fn global_timeline_preserves_world(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase { fixture, sid, user } = case;
+	let mut conn = seed_timeline_fixture(&fixture, sid, &user);
 
 	let before = world_view(&mut conn);
-	let _ = read_global_timeline(&mut conn, Some(case.sid), case.n as i64);
-	let _ = read_global_timeline(&mut conn, None, case.n as i64);
+	let _ = read_global_timeline(&mut conn, Some(sid), fixture.n as i64);
+	let _ = read_global_timeline(&mut conn, None, fixture.n as i64);
 	let after = world_view(&mut conn);
 
 	TestResult::from_bool(
