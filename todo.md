@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] So real code changes are needed (fix the request layer in `app.js` to spec-compliant POST bodies, handle optional tokens, verify response parsing), which rules out 'pointless'.
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting every entry returned by `model_take_n_personal_timeline` satisfies the spec's readable, live, and followed conditions as defined in `spec/Twitter.agda`
 - [ ] In `backend/ImplProofs.agda`, add a proof that the spec's take-n personal timeline returns exactly `min(n, count)` entries, matching the property test in `backend/tests/properties.rs`, and verify it typechecks with no postulates
 - [ ] Add a unit test in `backend/tests/properties.rs` that repeatedly generates fixtures and asserts unique user and post IDs, valid references and timestamps, and an in-range `n`.
@@ -82,3 +81,4 @@
 - [x] Fix frontend/app.js so timeline sends `show tk ∷ show len ∷ []` when a token is available and `show len ∷ []` otherwise, as a POST with CRLF-terminated line bodies.
 - [x] Verify no GET/query-param calls remain in frontend/app.js (check all HTTP calls use POST)
 - [x] Verify every action in spec/Twitter.agda is sent from frontend/app.js as a POST with the correct request body variant
+- [x] So real code changes are needed (fix the request layer in `app.js` to spec-compliant POST bodies, handle optional tokens, verify response parsing), which rules out 'pointless'.
