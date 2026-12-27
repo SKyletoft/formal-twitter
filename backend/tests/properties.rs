@@ -2010,7 +2010,7 @@ impl Arbitrary for PersonalTimelineCase {
 /// Seeds a timeline world: the accounts with their default visibilities
 /// (`World.account-at`), one active session (`World.session-at`), the posts
 /// (`World.post-at`, ids as given) and the `true` entries of `World.follows`.
-/// Shared by `PersonalTimelineCase` and `TimelineWorldFixture`.
+/// Shared by `PersonalTimelineCase` and `TimelineSessionCase` fixture seeding.
 fn seed_timeline_world(
 	conn: &mut SqliteConnection,
 	accounts: &[(String, String, Visibility)],
@@ -2283,13 +2283,15 @@ fn personal_timeline_take_boundaries(case: FocusedSelfFollowTimelineCase) -> Tes
 // The timeline world fixture
 //
 // A whole `World` (`spec/Twitter.agda:63-107`) in one generated value:
-// accounts, follows, posts, a session, and a take length sampled against the
-// generated post count. It feeds the `take n` boundary stages of
-// `Step.get-personal-timeline` (`spec/Twitter.agda:555-564`) that the focused
-// one-account world cannot reach with an arbitrary `n`, and it is used by
-// `timeline_fixture_is_a_valid_world`, `timeline_fixture_take_boundaries`,
-// `personal_timeline_take_zero_returns_empty_timeline`, and the two concrete
-// unit tests below. Matching proofs:
+// accounts, follows, posts, and a take length sampled against the generated
+// post count. A separate `TimelineSessionCase` supplies the active session,
+// keeping the fixture itself a pure description of the non-session world data.
+// It feeds the `take n` boundary stages of `Step.get-personal-timeline`
+// (`spec/Twitter.agda:555-564`) that the focused one-account world cannot reach
+// with an arbitrary `n`, and it is used by `timeline_fixture_is_a_valid_world`,
+// `timeline_fixture_take_boundaries`,
+// `personal_timeline_take_zero_returns_empty_timeline`, and the concrete unit
+// tests below. Matching proofs:
 // `ImplProofs.timeline-fixture-is-a-valid-world`,
 // `ImplProofs.personal-timeline-take-zero-any-session`,
 // `ImplProofs.personal-timeline-take-beyond-any-session`.
@@ -2303,17 +2305,18 @@ fn personal_timeline_take_boundaries(case: FocusedSelfFollowTimelineCase) -> Tes
 // ---------------------------------------------------------------------------
 
 /// A timeline world fixture: a list of accounts with default visibilities, the
-/// `true` entries of `World.follows` over those names, posts with unique ids
-/// `(id, author, visibility, status)`, an active session bound to one of the
-/// accounts, and a take length `n` sampled from `0` to `post_count + 2` — so
-/// `n = 0`, `n = post_count` and `n > post_count` are all reachable from one
-/// generator.
+/// `true` entries of `World.follows` over those names, posts with unique ids,
+/// and a take length `n` sampled from `0` to `post_count + 2` — so `n = 0`,
+/// `n = post_count` and `n > post_count` are all reachable from one generator.
 ///
-/// The fixture is always a valid `World`:
+/// Each post's `i64` id is used as its timestamp: the database derives
+/// `World.newest-first` with `ORDER BY id DESC`, so a larger id denotes a newer
+/// post. The fixture's ids are unique and ascending, making the derived
+/// newest-first order duplicate-free.
+///
+/// The fixture is always a valid `World` fragment:
 /// - the account usernames are distinct, so `World.account-at` is defined on
-///   each of them and the session's username has an account
-///   (`World.only-valid-sessions`), while every sid but the fixture's is
-///   `unused` (`World.only-used-sids`);
+///   each of them;
 /// - the post ids are unique, so the derived `World.newest-first`
 ///   (`SELECT id FROM posts ORDER BY id DESC`) is duplicate-free
 ///   (`World.no-duplicate-posts`) and every entry of it is a stored post
@@ -2330,13 +2333,9 @@ struct TimelineWorldFixture {
 	/// names, self-follows included.
 	follows: Vec<(String, String)>,
 	/// `(id, author, visibility, status)` — the `World.post-at` entries with
-	/// unique ids, ascending.
+	/// unique ids, ascending. The `i64` id is also the post's timestamp: larger
+	/// ids are newer, matching the derived `ORDER BY id DESC` order.
 	posts: Vec<(i64, String, Visibility, PostStatus)>,
-	/// The generated active session id.
-	sid: i64,
-	/// The session's username — the `ValidSession` witness's user, and one of
-	/// `accounts`.
-	user: String,
 	/// The `take n` length: `0..=post_count + 2`, so the `n = 0`,
 	/// `n = post_count` and `n > post_count` stages of the spec pipeline are all
 	/// sampled.
@@ -2393,12 +2392,6 @@ impl Arbitrary for TimelineWorldFixture {
 				)
 			})
 			.collect();
-		// The session: an active session for one of the generated accounts, so
-		// the fixture offers a `ValidSession` witness by construction. The id
-		// is generated, not fixed, so neither a hardcoded session token nor a
-		// hardcoded user can pass.
-		let user = names[usize::arbitrary(g) % names.len()].clone();
-		let sid = i64::from(u32::arbitrary(g) % 8) + 1;
 		// The take length is sampled *after* the posts, over exactly
 		// `0..=post_count + 2`: the modulus `post_count + 3` is never zero and
 		// spans that range, so `n = 0`, `n = post_count` and both values beyond
@@ -2408,28 +2401,54 @@ impl Arbitrary for TimelineWorldFixture {
 			accounts,
 			follows,
 			posts,
-			sid,
-			user,
 			n,
 		}
 	}
 }
 
-/// Given a timeline fixture, creates a fresh in-memory SQLite database via
-/// `formal_twitter::db::establish` (through [`mem`]) and seeds it: the
-/// accounts with their default visibilities (`World.account-at`) via
-/// `seed_account_with_visibility`, one active session for the chosen account
+/// A generated timeline fixture plus an independently sampled active session.
+/// The session's username is always one of the fixture's accounts, so every
+/// generated world has a `ValidSession` witness.
+#[derive(Clone, Debug)]
+struct TimelineSessionCase {
+	/// The non-session world data.
+	fixture: TimelineWorldFixture,
+	/// The generated active session id.
+	sid: i64,
+	/// The session's username — the `ValidSession` witness's user, and one of
+	/// `fixture.accounts`.
+	user: String,
+}
+
+impl Arbitrary for TimelineSessionCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let fixture = TimelineWorldFixture::arbitrary(g);
+		// The session: an active session for one of the generated accounts, so
+		// the fixture offers a `ValidSession` witness by construction. The id
+		// is generated, not fixed, so neither a hardcoded session token nor a
+		// hardcoded user can pass.
+		let names: Vec<String> = fixture.accounts.iter().map(|(u, ..)| u.clone()).collect();
+		let user = names[usize::arbitrary(g) % names.len()].clone();
+		let sid = i64::from(u32::arbitrary(g) % 8) + 1;
+		Self { fixture, sid, user }
+	}
+}
+
+/// Given a timeline fixture and an independently supplied active session, creates
+/// a fresh in-memory SQLite database via `formal_twitter::db::establish` (through
+/// [`mem`]) and seeds it: the accounts with their default visibilities
+/// (`World.account-at`) via `seed_account_with_visibility`, one active session
 /// (`World.session-at`) via `seed_active_session`, every post row
-/// (`World.post-at`) and every `true` entry of `World.follows` — the same
-/// world [`seed_timeline_world`] builds. Returns the seeded connection, ready
-/// for reads and writes.
-fn seed_timeline_fixture(fixture: &TimelineWorldFixture) -> SqliteConnection {
+/// (`World.post-at`) and every `true` entry of `World.follows` — the same world
+/// [`seed_timeline_world`] builds. Returns the seeded connection, ready for reads
+/// and writes.
+fn seed_timeline_fixture(fixture: &TimelineWorldFixture, sid: i64, user: &str) -> SqliteConnection {
 	let mut conn = mem();
 	seed_timeline_world(
 		&mut conn,
 		&fixture.accounts,
-		fixture.sid,
-		&fixture.user,
+		sid,
+		user,
 		&fixture.posts,
 		&fixture.follows,
 	);
@@ -2437,17 +2456,22 @@ fn seed_timeline_fixture(fixture: &TimelineWorldFixture) -> SqliteConnection {
 }
 
 /// Mirrors `ImplProofs.timeline-fixture-is-a-valid-world`: the fixture always
-/// describes a valid `World`. Its account usernames are distinct and its post
-/// ids unique, its session's account exists
-/// (`World.only-valid-sessions`), every id of the derived `World.newest-first`
-/// has a stored post (`World.only-valid-posts`) and that list is
-/// duplicate-free (`World.no-duplicate-posts`) — and, since the fixture seeds
-/// no likes and no replies, the reply and like clauses of `World` hold with
-/// empty lists. Each clause is checked over the seeded schema with the same
+/// describes a valid `World` fragment. Its account usernames are distinct and
+/// its post ids unique; the separately supplied session is active for one of
+/// the accounts (`World.only-valid-sessions`), every id of the derived
+/// `World.newest-first` has a stored post (`World.only-valid-posts`) and that
+/// list is duplicate-free (`World.no-duplicate-posts`) — and, since the fixture
+/// seeds no likes and no replies, the reply and like clauses of `World` hold
+/// with empty lists. Each clause is checked over the seeded schema with the same
 /// local loaders the purity properties use, since the clauses of
 /// `spec/Twitter.agda:74-107` are properties of the stored rows themselves.
 #[quickcheck]
-fn timeline_fixture_is_a_valid_world(case: TimelineWorldFixture) -> TestResult {
+fn timeline_fixture_is_a_valid_world(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase {
+		fixture: case,
+		sid,
+		user,
+	} = case;
 	let names: Vec<String> = case.accounts.iter().map(|(u, ..)| u.clone()).collect();
 	let ids: Vec<i64> = case.posts.iter().map(|(id, ..)| *id).collect();
 	// The derived `World.newest-first`: the fixture's unique ids, descending.
@@ -2475,14 +2499,14 @@ fn timeline_fixture_is_a_valid_world(case: TimelineWorldFixture) -> TestResult {
 			.posts
 			.iter()
 			.all(|(_, author, ..)| names.contains(author))
-		&& names.contains(&case.user)
-		&& case.sid >= 1
+		&& names.contains(&user)
+		&& sid >= 1
 		&& case.n <= case.posts.len() + 2;
 	if !generator_invariants {
 		return TestResult::failed();
 	}
 
-	let mut conn = seed_timeline_fixture(&case);
+	let mut conn = seed_timeline_fixture(&case, sid, &user);
 
 	// `World.account-at`: exactly the generated accounts are stored, so the
 	// session's username — one of them by construction — has an account
@@ -2499,8 +2523,8 @@ fn timeline_fixture_is_a_valid_world(case: TimelineWorldFixture) -> TestResult {
 	// row, so `session-at` is `unused` there.
 	let stored_sessions = all_session_rows(&mut conn);
 	let sessions_match = stored_sessions.len() == 1
-		&& stored_sessions[0].id == case.sid
-		&& stored_sessions[0].username == case.user
+		&& stored_sessions[0].id == sid
+		&& stored_sessions[0].username == user
 		&& stored_sessions[0].status == SessionStatus::Active;
 	// `World.post-at`, `World.only-used-pids` and `World.only-valid-posts`:
 	// every stored post is one of the generated ones and vice versa, and
@@ -2547,8 +2571,8 @@ fn timeline_fixture_is_a_valid_world(case: TimelineWorldFixture) -> TestResult {
 }
 
 /// Concrete instance of `ImplProofs.timeline-fixture-is-a-valid-world`: a
-/// hand-built fixture (one account, its session, a self-follow, three posts)
-/// seeds to a world that satisfies the `World` validity clauses of
+/// hand-built fixture (one account, a self-follow, three posts) plus its active
+/// session seeds to a world that satisfies the `World` validity clauses of
 /// `spec/Twitter.agda:74-107`.
 #[test]
 fn timeline_fixture_seeds_the_world_it_describes() {
@@ -2570,19 +2594,19 @@ fn timeline_fixture_seeds_the_world_it_describes() {
 			),
 			(3, "ana".to_string(), Visibility::Everyone, PostStatus::Live),
 		],
-		sid: 7,
-		user: "ana".to_string(),
 		n: 3,
 	};
+	let sid = 7;
+	let user = "ana";
 
-	let mut conn = seed_timeline_fixture(&fixture);
+	let mut conn = seed_timeline_fixture(&fixture, sid, user);
 
 	let mut expected_newest_first: Vec<i64> = fixture.posts.iter().map(|(id, ..)| *id).collect();
 	expected_newest_first.sort_unstable_by(|a, b| b.cmp(a));
 
 	// The `World` clauses of `spec/Twitter.agda:74-107`, over the seeded
 	// schema: `World.account-at` stores exactly the one account,
-	// `World.session-at` is the fixture's active session for its account
+	// `World.session-at` is the supplied active session for the account
 	// (`World.only-valid-sessions`, `World.only-used-sids`), `World.post-at`
 	// stores exactly the three posts, the derived `World.newest-first` is the
 	// unique ids descending (`World.no-duplicate-posts`,
@@ -2592,8 +2616,8 @@ fn timeline_fixture_seeds_the_world_it_describes() {
 	assert_eq!(all_accounts(&mut conn).len(), 1);
 	let sessions = all_session_rows(&mut conn);
 	assert_eq!(sessions.len(), 1);
-	assert_eq!(sessions[0].id, fixture.sid);
-	assert_eq!(sessions[0].username, fixture.user);
+	assert_eq!(sessions[0].id, sid);
+	assert_eq!(sessions[0].username, user);
 	assert_eq!(sessions[0].status, SessionStatus::Active);
 	let stored_posts: Vec<Post> = posts::table
 		.order(posts::id.asc())
@@ -2626,23 +2650,27 @@ fn timeline_fixture_seeds_the_world_it_describes() {
 ///   filtered newest-first list
 ///   (`ImplProofs.personal-timeline-take-beyond-any-session`).
 #[quickcheck]
-fn timeline_fixture_take_boundaries(case: TimelineWorldFixture) -> TestResult {
-	let mut conn = seed_timeline_fixture(&case);
+fn timeline_fixture_take_boundaries(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase {
+		fixture: case,
+		sid,
+		user,
+	} = case;
+	let mut conn = seed_timeline_fixture(&case, sid, &user);
 
 	// The fixture's own sampled `n`.
-	let TimelineOutcome::Returned { pids } =
-		read_personal_timeline(&mut conn, case.sid, case.n as i64)
-			.expect("reading the timeline with the sampled n must not error")
+	let TimelineOutcome::Returned { pids } = read_personal_timeline(&mut conn, sid, case.n as i64)
+		.expect("reading the timeline with the sampled n must not error")
 	else {
 		return TestResult::failed();
 	};
-	if pids != spec_personal_timeline(&case.posts, &case.follows, &case.user, case.n) {
+	if pids != spec_personal_timeline(&case.posts, &case.follows, &user, case.n) {
 		return TestResult::failed();
 	}
 
 	// `n = 0`: the empty timeline.
 	let TimelineOutcome::Returned { pids } =
-		read_personal_timeline(&mut conn, case.sid, 0).expect("reading with n = 0 must not error")
+		read_personal_timeline(&mut conn, sid, 0).expect("reading with n = 0 must not error")
 	else {
 		return TestResult::failed();
 	};
@@ -2653,13 +2681,12 @@ fn timeline_fixture_take_boundaries(case: TimelineWorldFixture) -> TestResult {
 	// `n = post_count + 2`: beyond the post count, hence beyond the length of
 	// the filtered list the pipeline accepts, so nothing is truncated.
 	let beyond = case.posts.len() + 2;
-	let TimelineOutcome::Returned { pids } =
-		read_personal_timeline(&mut conn, case.sid, beyond as i64)
-			.expect("reading beyond the post count must not error")
+	let TimelineOutcome::Returned { pids } = read_personal_timeline(&mut conn, sid, beyond as i64)
+		.expect("reading beyond the post count must not error")
 	else {
 		return TestResult::failed();
 	};
-	let full = spec_personal_timeline(&case.posts, &case.follows, &case.user, usize::MAX);
+	let full = spec_personal_timeline(&case.posts, &case.follows, &user, usize::MAX);
 
 	TestResult::from_bool(pids == full && full.len() <= beyond)
 }
@@ -2671,12 +2698,17 @@ fn timeline_fixture_take_boundaries(case: TimelineWorldFixture) -> TestResult {
 /// readable, followed, live posts the world holds. Mirrors
 /// `ImplProofs.personal-timeline-take-zero-any-session`.
 #[quickcheck]
-fn personal_timeline_take_zero_returns_empty_timeline(case: TimelineWorldFixture) -> TestResult {
-	let mut conn = seed_timeline_fixture(&case);
+fn personal_timeline_take_zero_returns_empty_timeline(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase {
+		fixture: case,
+		sid,
+		user,
+	} = case;
+	let mut conn = seed_timeline_fixture(&case, sid, &user);
 	// The world's untruncated pipeline output, for the failure message only:
 	// it shows how many readable, followed, live posts the seeded world held.
-	let full = spec_personal_timeline(&case.posts, &case.follows, &case.user, usize::MAX);
-	match read_personal_timeline(&mut conn, case.sid, 0) {
+	let full = spec_personal_timeline(&case.posts, &case.follows, &user, usize::MAX);
+	match read_personal_timeline(&mut conn, sid, 0) {
 		Ok(TimelineOutcome::Returned { pids }) if pids.is_empty() => TestResult::passed(),
 		Ok(TimelineOutcome::Returned { pids }) => TestResult::error(format!(
 			"take 0 returned a non-empty timeline {pids:?} in a world holding {} \
@@ -2715,16 +2747,16 @@ fn timeline_fixture_take_boundaries_are_empty_then_full() {
 			(5, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
 			(6, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
 		],
-		sid: 2,
-		user: "bo".to_string(),
 		n: 2,
 	};
-	let mut conn = seed_timeline_fixture(&fixture);
+	let sid = 2;
+	let user = "bo";
+	let mut conn = seed_timeline_fixture(&fixture, sid, user);
 	let post_count = fixture.posts.len();
 
 	// `take 0`: the empty timeline.
-	let TimelineOutcome::Returned { pids } = read_personal_timeline(&mut conn, fixture.sid, 0)
-		.expect("reading with n = 0 must not error")
+	let TimelineOutcome::Returned { pids } =
+		read_personal_timeline(&mut conn, sid, 0).expect("reading with n = 0 must not error")
 	else {
 		panic!("a valid session concludes returned-timeline");
 	};
@@ -2736,9 +2768,8 @@ fn timeline_fixture_take_boundaries_are_empty_then_full() {
 	// `take post_count` and `take (post_count + 2)`: the whole newest-first
 	// list, descending.
 	for n in [post_count, post_count + 2] {
-		let TimelineOutcome::Returned { pids } =
-			read_personal_timeline(&mut conn, fixture.sid, n as i64)
-				.expect("reading at the post count must not error")
+		let TimelineOutcome::Returned { pids } = read_personal_timeline(&mut conn, sid, n as i64)
+			.expect("reading at the post count must not error")
 		else {
 			panic!("a valid session concludes returned-timeline");
 		};
@@ -3080,13 +3111,17 @@ fn model_can_read_post_covers_every_spec_branch() {
 /// holds — the post is live and (`everyone`-visible, or `followers-only` with
 /// the session user following its author) — and is `Denied` otherwise.
 #[quickcheck]
-fn read_post_matches_spec_can_read_post(case: TimelineWorldFixture) -> TestResult {
-	let mut conn = seed_timeline_fixture(&case);
+fn read_post_matches_spec_can_read_post(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase {
+		fixture: case,
+		sid,
+		user,
+	} = case;
+	let mut conn = seed_timeline_fixture(&case, sid, &user);
 	let mut all_ok = true;
 	for (pid, ..) in &case.posts {
-		let outcome =
-			read_post(&mut conn, Some(case.sid), *pid).expect("reading a post must not error");
-		let readable = model_can_read_post(&case.posts, &case.follows, &case.user, *pid);
+		let outcome = read_post(&mut conn, Some(sid), *pid).expect("reading a post must not error");
+		let readable = model_can_read_post(&case.posts, &case.follows, &user, *pid);
 		let ok = match outcome {
 			PostReadOutcome::Returned { .. } => readable,
 			PostReadOutcome::Denied => !readable,
@@ -3106,23 +3141,24 @@ fn read_post_matches_spec_can_read_post(case: TimelineWorldFixture) -> TestResul
 /// visibility rules out `post-is-public`
 /// (`ImplProofs.not-can-read-post-unfollowed-followers-only`).
 #[quickcheck]
-fn read_post_denied_for_unfollowed_followers_only(case: TimelineWorldFixture) -> TestResult {
-	let mut conn = seed_timeline_fixture(&case);
+fn read_post_denied_for_unfollowed_followers_only(case: TimelineSessionCase) -> TestResult {
+	let TimelineSessionCase {
+		fixture: case,
+		sid,
+		user,
+	} = case;
+	let mut conn = seed_timeline_fixture(&case, sid, &user);
 	let unfollowed_private = case.posts.iter().find(|(_, author, visibility, status)| {
 		*status == PostStatus::Live
 			&& *visibility == Visibility::FollowersOnly
-			&& !case
-				.follows
-				.iter()
-				.any(|(f, e)| *f == case.user && e == author)
+			&& !case.follows.iter().any(|(f, e)| *f == user && e == author)
 	});
 	let Some((pid, ..)) = unfollowed_private else {
 		// No unfollowed followers-only post in this world: nothing to deny, so
 		// the property holds vacuously for this fixture.
 		return TestResult::passed();
 	};
-	let outcome =
-		read_post(&mut conn, Some(case.sid), *pid).expect("reading a post must not error");
+	let outcome = read_post(&mut conn, Some(sid), *pid).expect("reading a post must not error");
 	TestResult::from_bool(outcome == PostReadOutcome::Denied)
 }
 
@@ -3146,16 +3182,15 @@ fn read_post_denied_for_unfollowed_followers_only_instance() {
 			Visibility::FollowersOnly,
 			PostStatus::Live,
 		)],
-		sid: 7,
-		user: "bo".to_string(),
 		n: 1,
 	};
-	let mut conn = seed_timeline_fixture(&fixture);
+	let sid = 7;
+	let user = "bo";
+	let mut conn = seed_timeline_fixture(&fixture, sid, user);
 	// Session `bo` (sid 7) reads `ana`'s followers-only post: `bo` does not
 	// follow `ana` (`World.follows bo ana ≡ false`), so the read is denied
 	// (`Step.cant-read-post-private`).
-	let outcome =
-		read_post(&mut conn, Some(fixture.sid), 1).expect("reading a post must not error");
+	let outcome = read_post(&mut conn, Some(sid), 1).expect("reading a post must not error");
 	assert_eq!(outcome, PostReadOutcome::Denied);
 }
 
