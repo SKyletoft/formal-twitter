@@ -3,7 +3,23 @@
 const TOKEN_KEY = 'formal-twitter-token';
 const USER_KEY = 'formal-twitter-user';
 const TIMELINE_LEN = 20;
-const ENDPOINTS = ['login', 'signup', 'post-tweet', 'get-tweet', 'timeline'];
+// Every spec action (spec/Interface.agda:34-47) is sendable: login,
+// signup, post-tweet, get-tweet, timeline, and logout are driven by the
+// UI; post-reply, delete-tweet, like, unlike, follow, unfollow, and
+// private-timeline are wired at the request layer (the backend has no
+// route for them yet, and the basic UI has no control for them).
+const ENDPOINTS = ['login', 'signup', 'post-tweet', 'post-reply', 'delete-tweet', 'like', 'unlike', 'follow', 'unfollow', 'get-tweet', 'timeline', 'private-timeline', 'logout'];
+// Action kind → endpoint path where the two differ (`to-request`,
+// spec/Interface.agda:84-161): like → /api/like-tweet, follow →
+// /api/follow-user, timeline → /api/global-timeline. Every other kind
+// targets /api/<kind> verbatim.
+const PATHS = {
+  timeline: 'global-timeline',
+  like: 'like-tweet',
+  unlike: 'unlike-tweet',
+  follow: 'follow-user',
+  unfollow: 'unfollow-user',
+};
 
 const el = (id) => document.getElementById(id);
 
@@ -102,11 +118,14 @@ function byRegex(s) {
 }
 
 // Every action is a POST whose body is the spec's line list framed with
-// CRLF terminators (`unlines-crlf`, Interface.agda): login/signup send
-// [username, password]; post-tweet sends [token, text]; get-tweet sends
-// [token, id], or just [id] when logged out; the timeline always targets
-// global-timeline, sending [token, len] when logged in and [len] when
-// logged out (Interface.agda:143-161).
+// CRLF terminators (`unlines-crlf`, Interface.agda:52-200): login/signup
+// send [username, password]; post-tweet sends [token, text]; post-reply
+// sends [token, text, id]; delete-tweet/like/unlike send [token, id];
+// follow/unfollow send [token, username]; get-tweet sends [token, id], or
+// just [id] when logged out; the timeline targets global-timeline, sending
+// [token, len] when logged in and [len] when logged out
+// (Interface.agda:143-161); private-timeline sends [token, len]; logout
+// sends [token].
 function frameBody(lines) {
   return lines.map((line) => line + '\r\n').join('');
 }
@@ -118,10 +137,23 @@ function buildBody(kind, args, token) {
       return [args.username, args.password];
     case 'post-tweet':
       return [token || '', args.text];
+    case 'post-reply':
+      return [token, args.text, String(args.id)];
+    case 'delete-tweet':
+    case 'like':
+    case 'unlike':
+      return [token, String(args.id)];
+    case 'follow':
+    case 'unfollow':
+      return [token, args.username];
     case 'get-tweet':
       return token ? [token, String(args.id)] : [String(args.id)];
     case 'timeline':
       return token ? [token, String(args.len)] : [String(args.len)];
+    case 'private-timeline':
+      return [token, String(args.len)];
+    case 'logout':
+      return [token];
     default:
       return [];
   }
@@ -135,10 +167,12 @@ async function performAction(kind, args, opts) {
   const token = authAction ? null : currentToken();
   // The timeline is the spec's single global-timeline action
   // (Interface.agda:143-161): the body variant (token+len, or just len)
-  // carries the session, not the path. Known backend gap: /api/get-tweet
-  // and /api/global-timeline have no route yet, so those calls answer 404
-  // until the backend catches up.
-  const pathName = kind === 'timeline' ? 'global-timeline' : kind;
+  // carries the session, not the path. `PATHS` maps the kinds whose
+  // endpoint name differs from the kind (`to-request`, Interface.agda:84-
+  // 123); every other kind targets `/api/<kind>`. Known backend gap:
+  // /api/get-tweet and /api/global-timeline have no route yet, so those
+  // calls answer 404 until the backend catches up.
+  const pathName = PATHS[kind] || kind;
   const url = '/api/' + pathName;
   let response;
   try {
@@ -380,7 +414,11 @@ el('compose-form').addEventListener('submit', async (ev) => {
   return via(result);
 });
 
-el('logout-btn').addEventListener('click', () => {
+el('logout-btn').addEventListener('click', async () => {
+  // Spec logout (Interface.agda:172-180): revoke the token server-side,
+  // best-effort — awaited so the request carries the current token, then
+  // the local session is cleared regardless of the server's answer.
+  await performAction('logout', {}, {});
   clearSession();
   pending = null;
   showAuth('');

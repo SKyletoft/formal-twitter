@@ -17,6 +17,9 @@
 					rust-analyzer
 					sqlite
 					custom-agda
+					# Non-Rust package: runs the frontend wire-format harness
+					# frontend/test/wire.test.mjs (node --test).
+					nodejs
 				];
 				custom-agda = pkgs.agda.withPackages (p: with p; [
 					standard-library
