@@ -2,7 +2,7 @@
 //!
 //! Spec anchors (`spec/Twitter.agda`):
 //!
-//! - `Step.successful-post` (line 385): a `publish` with a [`ValidSession`]
+//! - `Step.successful-post` (line 385): a `publish` with a `ValidSession`
 //!   witness and no parent stores `new-post username txt user` —
 //!   `post username txt (Account.default-visibility user) live [] [] nothing`
 //!   (`new-post`, line 207) — at a fresh pid, prepends the pid to
@@ -333,12 +333,12 @@ pub enum PostReadOutcome {
 ///   witness ⇒ [`PostReadOutcome::Expired`] (`extract-sid (read-post …) ≡
 ///   just sid`, line 194), reading nothing but the session.
 /// - `Step.cant-read-post-public` (line 516): the post is absent
-///   (`World.post-at before pid ≡ nothing`) ⇒ [`Denied`].
+///   (`World.post-at before pid ≡ nothing`) ⇒ [`PostReadOutcome::Denied`].
 /// - `Step.cant-read-post-private-deleted` (line 531): `Post.status post ≡
-///   deleted` ⇒ [`Denied`], whatever the visibility (`ImplProofs.followers-only≢everyone`
+///   deleted` ⇒ [`PostReadOutcome::Denied`], whatever the visibility (`ImplProofs.followers-only≢everyone`
 ///   rules out the public branch of the readability decision).
 /// - `Step.cant-read-post-private` (line 522): the post is `followers-only`
-///   and the session user does not follow its author ⇒ [`Denied`]
+///   and the session user does not follow its author ⇒ [`PostReadOutcome::Denied`]
 ///   (`ImplProofs.not-can-read-post-unfollowed-followers-only`).
 /// - `Step.read-post-logged-in` (line 538): the post is readable —
 ///   `CanReadPost`, decided by `can-read-post` (lines 283-338): it exists, is
@@ -349,10 +349,10 @@ pub enum PostReadOutcome {
 ///   (`Post.replies`). The decision's soundness and completeness are
 ///   `ImplProofs.can-read-post-sound` / `ImplProofs.can-read-post-complete`.
 /// - `Step.read-post-anonymously` (line 548): `nothing` sid with a post that
-///   exists, is `everyone`-visible and `live` ⇒ [`Returned`] (`return-post`
+///   exists, is `everyone`-visible and `live` ⇒ [`PostReadOutcome::Returned`] (`return-post`
 ///   collapses to `returned-post`, lines 360-362). No other anonymous rule
 ///   concludes, so every other anonymous read has no `Step` transition and is
-///   mapped to [`Denied`].
+///   mapped to [`PostReadOutcome::Denied`].
 pub fn read_post(
 	conn: &mut SqliteConnection,
 	msid: Option<i64>,
