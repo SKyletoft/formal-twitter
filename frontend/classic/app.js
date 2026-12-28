@@ -1,11 +1,13 @@
 'use strict';
 
 /*
- * frontend4/app.js — broadsheet (two-column newspaper) client.
+ * frontend/classic/app.js — broadsheet (two-column newspaper) client.
  *
- * Fixed wire protocol, one shape only:
- *   POST /api/<name>, Content-Type: text/plain,
- *   body = CRLF-joined lines, the token FIRST, NO trailing newline.
+ * Wire protocol, per spec/Interface.agda (`to-request`, `to-response`): every
+ * action is a POST to /api/<name> with the spec's request headers (Accept:
+ * application/json, Content-Type: text/plain; charset=utf-8) and a body of
+ * CRLF-joined lines — the token FIRST, with a trailing CRLF (the spec's
+ * `unlines-crlf` framing).  The layouts this client uses:
  *     login / signup      [username, password]
  *     logout              [token]
  *     post-tweet          [token, text]
@@ -14,10 +16,12 @@
  *     get-tweet           anon = [id]             authed = [token, id]
  *     like-tweet/unlike-tweet      [token, id]
  *     follow-user/unfollow-user    [token, username]
- *   Responses: 200 with an EMPTY body (Content-Length: 0) is the ok verdict;
- *   200 otherwise carries {"tweet_id":"N"} / {"session_token":"N"} /
- *   {"timeline":[...]}; 403 access_denied, 401 session_expired/login_failed,
- *   400 signup_failed.
+ * Responses, per `to-response`: a 200 with an EMPTY body (Content-Length: 0)
+ * is the ok verdict; otherwise a 200 carries {"tweet_id": "N"} /
+ * {"session_token": "N"} / {"timeline": [...]} / {"username": "...",
+ * "text": "...", "likes": N, "replies": [...]}; the error shapes are 403
+ * {"error": "access_denied"}, 401 {"error": "session_expired"} or
+ * {"error": "login_failed"}, and 400 {"error": "signup_failed"}.
  *
  * NOTE: the wire has NO read-endpoint for follow state (follow-user and
  * unfollow-user only write, nothing queries "who do I follow"), so the
@@ -78,52 +82,26 @@ const followed = new Map();
 const liked = new Set();
 let sessionGone = false;
 
-/* The server answers with JSON, but tolerate the single-quoted Agda Debug
-   shape too, so a stray /raw-style body still renders. */
+/* The server answers per `to-response` (`Interface.agda:224-309`): the ok
+   verdict is a 200 with an EMPTY body (Content-Length: 0); every other
+   response is JSON — {"tweet_id": "N"}, {"session_token": "N"},
+   {"timeline": [...]}, {"username": "...", "text": "...", "likes": N,
+   "replies": [...]}, or an error body {"error": "..."}. */
 function parseResponse(text) {
   const s = String(text == null ? '' : text);
-  if (s === '') {
+  if (s.trim() === '') {
     return {};
   }
   try {
-    return JSON.parse(s);
+    const parsed = JSON.parse(s);
+    return parsed !== null && typeof parsed === 'object' ? parsed : {};
   } catch (e) {
-    return byRegex(s);
+    return {};
   }
 }
 
-function byRegex(s) {
-  const grab = (re) => {
-    const m = s.match(re);
-    return m ? m[1] : undefined;
-  };
-  const idList = (re) => {
-    const raw = grab(re);
-    if (!raw) {
-      return [];
-    }
-    return raw
-      .split(',')
-      .map((x) => parseInt(String(x).trim(), 10))
-      .filter((n) => Number.isInteger(n) && n >= 0);
-  };
-  const obj = {};
-  const put = (key, value) => {
-    if (value !== undefined) {
-      obj[key] = value;
-    }
-  };
-  put('username', grab(/['"]username['"]\s*:\s*['"]([^'"]*)['"]/));
-  put('text', grab(/['"]text['"]\s*:\s*['"]([\s\S]*?)['"]\s*,/));
-  put('likes', grab(/['"]likes['"]\s*:\s*(-?\d+)/));
-  put('session_token', grab(/['"]session_token['"]\s*:\s*['"]([^']*)['"]/));
-  put('tweet_id', grab(/['"]tweet_id['"]\s*:\s*['"]([^']*)['"]/));
-  obj.timeline = idList(/['"]timeline['"]\s*:\s*\[([^\[\]]*)\]/);
-  obj.replies = idList(/['"]replies['"]\s*:\s*\[([^\[\]]*)\]/);
-  return obj;
-}
-
-/* Body builders: token first, one value per line, no trailing separator. */
+/* Body builders: token first, one value per line — the lines of the spec's
+   `unlines-crlf` body (`to-request`); `wireBody` joins them below. */
 function wireLines(kind, args, token) {
   const tk = String(token == null ? '' : token);
   if (kind === 'login' || kind === 'signup') {
@@ -159,8 +137,10 @@ function clean(s) {
   return String(s == null ? '' : s).replace(/[\r\n]/g, '');
 }
 
+/* The spec's body is `unlines-crlf` of the lines above: CRLF-joined, with a
+   trailing CRLF (e.g. `Interface.agda:58-62`). */
 function wireBody(kind, args, token) {
-  return wireLines(kind, args, token).join(LINE_SEP);
+  return wireLines(kind, args, token).join(LINE_SEP) + LINE_SEP;
 }
 
 async function performAction(kind, args, opts) {
@@ -173,7 +153,10 @@ async function performAction(kind, args, opts) {
   try {
     response = await fetch('/api/' + kind, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'text/plain; charset=utf-8'
+      },
       body: wireBody(kind, args, token)
     });
   } catch (e) {
