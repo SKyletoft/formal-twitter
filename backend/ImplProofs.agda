@@ -248,6 +248,39 @@ sp-only-valid-replies : StoredPosts → Set
 sp-only-valid-replies sp =
   ∀ {child parent} → sp-reply-of sp child parent → child ≢ parent
 
+-- World.only-valid-posts (spec/Twitter.agda:86-89): every id listed in
+-- `newest-first` resolves to a stored post. At the World level this is the
+-- record field itself; on raw stored data the same statement together with
+-- its contrapositive (an id with no stored post is absent from
+-- `newest-first`, the storage-level counterpart of
+-- fresh-pid-not-in-newest-first) follows from the hypothesis.
+--
+-- Property test: only_valid_posts_holds_for_generated_worlds.
+newest-first-ids-are-stored :
+  ∀ {w : World} {pid : PostId} →
+  pid ∈ World.newest-first w →
+  ∃[ post ] World.post-at w pid ≡ just post
+newest-first-ids-are-stored {w} {pid} pid∈nf =
+  World.only-valid-posts w pid∈nf
+
+stored-newest-first-resolves :
+  ∀ {sp : StoredPosts} →
+  sp-only-valid-posts sp →
+  (∀ {pid} →
+     pid ∈ StoredPosts.sp-newest-first sp →
+     ∃[ post ] StoredPosts.sp-post-at sp pid ≡ just post)
+  ∧ (∀ {pid} →
+       StoredPosts.sp-post-at sp pid ≡ nothing →
+       pid ∉ StoredPosts.sp-newest-first sp)
+stored-newest-first-resolves {sp} ov = ov , resolves
+  where
+    resolves :
+      ∀ {pid} →
+      StoredPosts.sp-post-at sp pid ≡ nothing →
+      pid ∉ StoredPosts.sp-newest-first sp
+    resolves {pid} absent pid∈ =
+      ⊥-elim (nothing≢just (trans (sym absent) (proj₂ (ov {pid} pid∈))))
+
 -- The migration's DDL stores no data (on an existing `posts` table,
 -- `CREATE TABLE IF NOT EXISTS` is a no-op), so it cannot change `sp-post-at`
 -- or `sp-newest-first`. Any stored-data transformation that leaves those two

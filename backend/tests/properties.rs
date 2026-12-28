@@ -1610,6 +1610,77 @@ fn successive_publishes_allocate_fresh_pids(case: SuccessivePublishCase) -> Test
 	)
 }
 
+/// A generated stored world for `World.only-valid-posts`
+/// (spec/Twitter.agda:86-89): a random set of post ids already stored in
+/// `posts`, and a random subset of them listed in `newest-first`.
+#[derive(Clone, Debug)]
+struct OnlyValidPostsCase {
+	post_ids: BTreeSet<i64>,
+	newest_first: Vec<i64>,
+}
+
+impl Arbitrary for OnlyValidPostsCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let mut post_ids = BTreeSet::new();
+		while post_ids.len() < usize::arbitrary(g) % 12 {
+			post_ids.insert((i64::arbitrary(g).unsigned_abs() % 1000) as i64 + 1);
+		}
+		// Fisher-Yates shuffle of the stored ids; the listed ids are a
+		// shuffled prefix, sorted newest first.
+		let mut ids: Vec<i64> = post_ids.iter().copied().collect();
+		let mut i = ids.len();
+		while i > 1 {
+			i -= 1;
+			ids.swap(i, usize::arbitrary(g) % (i + 1));
+		}
+		let mut listed: Vec<i64> = ids[..usize::arbitrary(g) % (ids.len() + 1)].to_vec();
+		listed.sort_unstable();
+		listed.reverse();
+		Self {
+			post_ids,
+			newest_first: listed,
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.newest-first-ids-are-stored` and
+/// `ImplProofs.stored-newest-first-resolves`: every id in `newest-first`
+/// resolves to a stored post (`World.only-valid-posts`), and — the
+/// contrapositive, as in `ImplProofs.fresh-pid-not-in-newest-first` — an id
+/// with no stored post never appears in the derived `newest-first`.
+#[quickcheck]
+fn only_valid_posts_holds_for_generated_worlds(case: OnlyValidPostsCase) -> TestResult {
+	let mut conn = mem();
+	for id in &case.post_ids {
+		seed_post_row(&mut conn, *id);
+	}
+
+	// Forward direction on the generated list: every listed id resolves.
+	let listed_resolve = case
+		.newest_first
+		.iter()
+		.all(|pid| published_post(&mut conn, *pid).is_some());
+
+	// The derived newest-first is the stored ids descending, duplicate-free,
+	// and every derived id resolves.
+	let mut expected: Vec<i64> = case.post_ids.iter().copied().collect();
+	expected.sort_unstable();
+	expected.reverse();
+	let derived = newest_first(&mut conn);
+	let derived_ok = unique_i64(&derived)
+		&& derived == expected
+		&& derived
+			.iter()
+			.all(|pid| published_post(&mut conn, *pid).is_some());
+
+	// Contrapositive over the whole id universe: an id with no stored post
+	// is absent from the derived newest-first.
+	let contrapositive = (1i64..=1000)
+		.all(|pid| published_post(&mut conn, pid).is_some() || !derived.contains(&pid));
+
+	TestResult::from_bool(listed_resolve && derived_ok && contrapositive)
+}
+
 // ---------------------------------------------------------------------------
 // Rocket bootstrap: managed persistent state, reentrant startup
 // ---------------------------------------------------------------------------
