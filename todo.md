@@ -107,3 +107,4 @@
 - [x] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for the World invariant `only-valid-sessions` (`spec/Twitter.agda:82-85`): generate arbitrary worlds with active sessions and assert that every session with status `active username` implies an account exists (`∃ acc, account-at username ≡ just acc`), plus a matching postulate-free proof in `backend/ImplProofs.agda`.
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for the World invariant `only-valid-posts` (`spec/Twitter.agda:86-89`): generate arbitrary worlds with random `newest-first` id lists and assert every id in `newest-first` resolves to a stored post (`∃ post, post-at pid ≡ just post`), plus a matching postulate-free proof in `backend/ImplProofs.agda`.
+- [x] Run the Agda typecheck (postulate-free), all tests, and clippy in the Nix devShell to verify
