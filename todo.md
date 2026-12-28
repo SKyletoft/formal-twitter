@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
 - [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering the four World invariants above
 - [ ] Run the Agda typecheck (postulate-free), all tests, and clippy in the Nix devShell to verify
 - [ ] Prove the reply-list invariants (`World.only-valid-replies`: a reply's parent exists and its id differs from its own; `World.no-duplicate-replies`: `uniq (Post.replies post)`, `spec/Twitter.agda:91-101`) as World-level lemmas in `backend/ImplProofs.agda`, and prove `Step.successful-reply`'s world-preservation guarantees (new reply added, all other posts/likes/follows/accounts/sessions unchanged, `spec/Twitter.agda:400-415`); add matching property tests and verify postulate-free typecheck in the Nix devShell.
@@ -51,6 +50,7 @@
 - [ ] Add matching Agda proofs in `backend/ImplProofs.agda` that the `failed-reply` rejection leaves the world unchanged and stores no reply, mirroring `Step.failed-reply` in `spec/Twitter.agda` and the property tests added for it.
 - [ ] Prove `used-post-ids pid ↔ post-at pid ≢ nothing` (both directions) in `backend/ImplProofs.agda
 - [ ] Prove the backward direction `session-at sid ≢ unused → used-session-ids sid` for an arbitrary `World` in `backend/ImplProofs.agda`. Note: from `World.only-used-sids` this only yields `¬¬ used-session-ids sid` constructively (double-negation elimination on an arbitrary `Set`-valued predicate is not derivable in plain Agda without postulates), so if it cannot be proved constructively, start the reply with `SPEC_FIX` and propose the needed spec change (e.g. making `used-session-ids` decidable or restating the equivalence); otherwise complete the proof with a matching property test
+- [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
