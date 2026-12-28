@@ -2,7 +2,7 @@
 //!
 //! [`Server`] launches the backend binary (`formal-twitter`) as a subprocess
 //! against a temporary SQLite database, waits for readiness by polling the
-//! `GET /` health check, and exposes a minimal zero-dependency HTTP/1.1
+//! `GET /` frontend route, and exposes a minimal zero-dependency HTTP/1.1
 //! client ([`Server::get`] / [`Server::post`]) for integration tests. Every
 //! future network test file reuses it via `mod harness;` (a directory under
 //! `tests/` is shared code, not a test binary of its own).

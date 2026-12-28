@@ -7,7 +7,8 @@
 //! opened *before* `rocket::build()` and failed fast, so the server only
 //! launches once the persistent database is ready.
 //!
-//! Routes: the [`index`] health check and the spec's
+//! Routes: the [`index`] frontend route — `GET /` serves the modern frontend's
+//! `frontend/modern/index.html` — and the spec's
 //! [`formal_twitter::api::post_tweet`] /
 //! [`formal_twitter::api::private_timeline`] actions
 //! (`POST /api/post-tweet`, `POST /api/private-timeline`,
@@ -15,21 +16,22 @@
 
 use std::path::Path;
 
-use diesel::prelude::*;
 use formal_twitter::api::{post_tweet, private_timeline};
-use formal_twitter::schema::posts;
-use formal_twitter::web::{Db, ManagedDb, bootstrap};
+use formal_twitter::web::{ManagedDb, bootstrap};
 use rocket::get;
+use rocket::http::ContentType;
 
-/// Health check: proves the managed persistent database is reachable through
-/// the [`Db`] request guard, by counting the stored posts.
+/// `GET /`: serves the modern frontend's `index.html`, embedded at compile time
+/// from `frontend/modern/index.html` (the `include_str!` path is relative to
+/// this file, so the route is independent of the working directory). The page is
+/// static — it touches no database, so startup stays reentrant and the server
+/// still starts from an existing database unchanged.
 #[get("/")]
-fn index(mut db: Db<'_>) -> String {
-	let n: i64 = posts::table
-		.count()
-		.get_result(&mut *db)
-		.expect("count posts");
-	n.to_string()
+fn index() -> (ContentType, String) {
+	(
+		ContentType::HTML,
+		include_str!("../../frontend/modern/index.html").to_string(),
+	)
 }
 
 fn main() {

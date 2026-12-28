@@ -36,7 +36,7 @@
 //! line 33); the unit tests below pin its string-level contract.
 //!
 //! The route is mounted by `main.rs` (`rocket::routes![index, post_tweet,
-//! private_timeline]`), next to the health check.
+//! private_timeline]`), next to the `index` frontend route.
 //!
 //! This module also hosts the `POST /api/private-timeline` route (the HTTP
 //! wiring of the spec's `private-timeline` action; see the

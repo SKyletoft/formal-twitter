@@ -3,9 +3,13 @@
 //! go over real TCP. The harness is reusable — future integration test files
 //! reuse it the same way (`mod harness;`).
 //!
-//! The smoke tests ([`health_check_serves_fresh_db`], [`post_tweet_over_http`],
-//! [`expired_session_over_http`], [`data_survives_restart`]) validate the
-//! harness end-to-end against behavior already implemented, so they pass now.
+//! The smoke tests ([`index_serves_modern_frontend_html`],
+//! [`post_tweet_over_http`], [`expired_session_over_http`],
+//! [`data_survives_restart`]) validate the harness end-to-end against behavior
+//! already implemented, so they pass now. [`index_serves_modern_frontend_html`]
+//! pins `GET /` serving the modern frontend HTML (`frontend/modern/index.html`);
+//! serving a static file adds no spec functionality, so it has no matching
+//! property or `ImplProofs` theorem.
 //!
 //! The login tests ([`login_over_http_issues_session_token`],
 //! [`login_over_http_wrong_password_is_login_failed`]) are deliberately RED:
@@ -35,7 +39,7 @@ use std::path::Path;
 
 use diesel::prelude::*;
 use formal_twitter::db::establish;
-use formal_twitter::schema::follows;
+use formal_twitter::schema::{follows, posts};
 use harness::{Server, seed_session};
 
 /// The spec's request content type (`Interface.agda:57`:
@@ -43,20 +47,48 @@ use harness::{Server, seed_session};
 /// body, `private-timeline` included (`Interface.agda:166`).
 const POST_TWEET_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
-/// The health check (`GET /`) answers a freshly started server with the
-/// stored post count: a fresh database has none.
+/// Counts the posts in the database at `db_path` directly via `establish` — the
+/// persistence observable now that `GET /` serves the frontend HTML rather than
+/// the post count. A read `COUNT` is safe while the server holds its connection
+/// (SQLite WAL allows concurrent readers).
+fn post_count(db_path: &Path) -> i64 {
+	let mut conn = establish(db_path).expect("establish the database to count posts");
+	posts::table
+		.count()
+		.get_result(&mut conn)
+		.expect("count posts")
+}
+
+/// `GET /` serves the modern frontend's `index.html` — the file
+/// `frontend/modern/index.html` — as `text/html`, replacing the post-count
+/// health check.
+///
+/// Serving a static file is not spec functionality (`spec/Interface.agda`
+/// defines only POST actions with `text/plain` request bodies and JSON/empty
+/// responses — no `GET /`, no HTML `Response` constructor), so there is no
+/// matching QuickCheck property or `ImplProofs` theorem; like the harness smoke
+/// tests, it needs no proof.
 #[test]
-fn health_check_serves_fresh_db() {
+fn index_serves_modern_frontend_html() {
 	let server = Server::start();
 	let resp = server.get("/");
-	assert_eq!(resp.status_code(), 200, "the health check answers");
-	assert_eq!(resp.body_str(), "0", "a fresh database has no posts");
+	assert_eq!(resp.status_code(), 200, "the frontend route answers");
+	assert!(
+		resp.header("content-type")
+			.map(|ct| ct.starts_with("text/html"))
+			.unwrap_or(false),
+		"the response is HTML"
+	);
+	assert!(
+		resp.body_str().contains("<title>Formal Twitter</title>"),
+		"the body is the modern frontend's index.html"
+	);
 }
 
 /// `POST /api/post-tweet` over the network with a seeded active session:
 /// 200 `{"tweet_id": "1"}` (`ImplProofs.post-tweet-created-maps-to-tweet-id`),
-/// and the post is persisted before serving — the health check that follows
-/// counts it (`Interface.agda:337,249-257`; persist-before-serving).
+/// and the post is persisted before serving — the direct database count that
+/// follows confirms it (`Interface.agda:337,249-257`; persist-before-serving).
 #[test]
 fn post_tweet_over_http() {
 	let server = Server::start();
@@ -71,8 +103,11 @@ fn post_tweet_over_http() {
 		"the created post's id is reported (fresh db ⇒ pid 1)"
 	);
 
-	let resp = server.get("/");
-	assert_eq!(resp.body_str(), "1", "the post is persisted before serving");
+	assert_eq!(
+		post_count(server.db_path()),
+		1,
+		"the post is persisted before serving"
+	);
 }
 
 /// An expired (revoked) session over the network: 401
@@ -93,8 +128,11 @@ fn expired_session_over_http() {
 		"the expired-session response"
 	);
 
-	let resp = server.get("/");
-	assert_eq!(resp.body_str(), "0", "the expired path writes nothing");
+	assert_eq!(
+		post_count(server.db_path()),
+		0,
+		"the expired path writes nothing"
+	);
 }
 
 /// Restart persistence over the network: a post published on one server
@@ -117,10 +155,14 @@ fn data_survives_restart() {
 
 	// Reentrant startup on the same file: a new process, the same database.
 	let server = Server::start_with_path(&db_path);
-	let resp = server.get("/");
 	assert_eq!(
-		resp.body_str(),
-		"1",
+		server.get("/").status_code(),
+		200,
+		"the restarted server is up and serves the frontend"
+	);
+	assert_eq!(
+		post_count(&db_path),
+		1,
 		"the published post survived the restart"
 	);
 }
