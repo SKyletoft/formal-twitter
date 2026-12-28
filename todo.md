@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/src/main.rs`, add a Rocket `GET /app.js` route that embeds `frontend/modern/app.js` at compile time and serves it with a JavaScript content type, mount it alongside the existing routes, and add a network integration test in `backend/tests/` asserting the route returns 200, the expected JavaScript content type, and a body equal to the file contents.
 - [ ] In `backend/src/main.rs`, add a Rocket `GET /style.css` route that embeds `frontend/modern/style.css` at compile time and serves it with a CSS content type, mount it alongside the existing routes, and add a network integration test in `backend/tests/` asserting the route returns 200, the expected CSS content type, and a body equal to the file contents.
 - [ ] In `backend/tests/network.rs`, strengthen or add an HTTP integration test asserting that `GET /` returns 200 with a `text/html` content type, a body matching `frontend/modern/index.html`, and references to both `style.css` and `app.js`.
 - [ ] Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the full test suite in the Nix devShell, and fix any formatting, lint, or test failures introduced by the new frontend asset routes and integration tests.
@@ -120,3 +119,4 @@
 - [x] Run the Agda typecheck (postulate-free), all tests, and clippy in the Nix devShell to verify
 - [x] Add a matching QuickCheck property test in `backend/tests/properties.rs` for each of the two reply-list invariant lemmas above (generated worlds: every derived reply's parent resolves to a stored post with `parent ≡ just parent-pid` and distinct ids; every reply list is duplicate-free), mirroring the lemma statements.
 - [x] Serve `frontend/modern/index.html` from the Rocket backend at `GET /` in `backend/src/main.rs`, replacing the current health-check response (which returns the post count); update the existing `health_check_serves_fresh_db` test in `backend/tests/network.rs` and the harness/docs that describe `GET /` as a health check accordingly.
+- [x] In `backend/src/main.rs`, add a Rocket `GET /app.js` route that embeds `frontend/modern/app.js` at compile time and serves it with a JavaScript content type, mount it alongside the existing routes, and add a network integration test in `backend/tests/` asserting the route returns 200, the expected JavaScript content type, and a body equal to the file contents.
