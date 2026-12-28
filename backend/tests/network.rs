@@ -4,13 +4,17 @@
 //! reuse it the same way (`mod harness;`).
 //!
 //! The smoke tests ([`index_serves_modern_frontend_html`],
-//! [`app_js_serves_modern_frontend_script`], [`post_tweet_over_http`],
+//! [`app_js_serves_modern_frontend_script`],
+//! [`style_css_serves_modern_frontend_stylesheet`], [`post_tweet_over_http`],
 //! [`expired_session_over_http`], [`data_survives_restart`]) validate the
 //! harness end-to-end. [`index_serves_modern_frontend_html`] pins `GET /`
-//! serving the modern frontend HTML (`frontend/modern/index.html`), and
+//! serving the modern frontend HTML (`frontend/modern/index.html`),
 //! [`app_js_serves_modern_frontend_script`] pins `GET /app.js` serving
-//! `frontend/modern/app.js` as JavaScript; serving static files adds no spec
-//! functionality, so neither has a matching property or `ImplProofs` theorem.
+//! `frontend/modern/app.js` as JavaScript, and
+//! [`style_css_serves_modern_frontend_stylesheet`] pins `GET /style.css`
+//! serving `frontend/modern/style.css` as CSS; serving static files adds no spec
+//! functionality, so none of them has a matching property or `ImplProofs`
+//! theorem.
 //!
 //! The login tests ([`login_over_http_issues_session_token`],
 //! [`login_over_http_wrong_password_is_login_failed`]) are deliberately RED:
@@ -109,6 +113,33 @@ fn app_js_serves_modern_frontend_script() {
 		resp.body_str(),
 		include_str!("../../frontend/modern/app.js"),
 		"the body is the modern frontend's app.js"
+	);
+}
+
+/// `GET /style.css` serves the modern frontend's `style.css` — the file
+/// `frontend/modern/style.css` — with a CSS content type and a body equal to
+/// the file contents.
+///
+/// Serving a static file is not spec functionality (`spec/Interface.agda`
+/// defines only POST actions with `text/plain` request bodies and JSON/empty
+/// responses — no `GET /style.css`, no CSS `Response` constructor), so there is
+/// no matching QuickCheck property or `ImplProofs` theorem; like the
+/// harness smoke tests and the other static-asset route tests, it needs no
+/// proof.
+#[test]
+fn style_css_serves_modern_frontend_stylesheet() {
+	let server = Server::start();
+	let resp = server.get("/style.css");
+	assert_eq!(resp.status_code(), 200, "the style.css route answers");
+	assert_eq!(
+		resp.header("content-type"),
+		Some("text/css; charset=utf-8"),
+		"the response is CSS"
+	);
+	assert_eq!(
+		resp.body_str(),
+		include_str!("../../frontend/modern/style.css"),
+		"the body is the modern frontend's style.css"
 	);
 }
 

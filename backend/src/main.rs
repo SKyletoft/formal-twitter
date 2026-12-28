@@ -7,9 +7,10 @@
 //! opened *before* `rocket::build()` and failed fast, so the server only
 //! launches once the persistent database is ready.
 //!
-//! Routes: the [`index`] and [`app_js`] frontend routes — `GET /` serves the
-//! modern frontend's `frontend/modern/index.html`, and `GET /app.js` serves its
-//! `frontend/modern/app.js` — and the spec's
+//! Routes: the [`index`], [`app_js`], and [`style_css`] frontend routes —
+//! `GET /` serves the modern frontend's `frontend/modern/index.html`,
+//! `GET /app.js` serves its `frontend/modern/app.js`, and `GET /style.css`
+//! serves its `frontend/modern/style.css` — and the spec's
 //! [`formal_twitter::api::post_tweet`] /
 //! [`formal_twitter::api::private_timeline`] actions
 //! (`POST /api/post-tweet`, `POST /api/private-timeline`,
@@ -47,6 +48,18 @@ fn app_js() -> (ContentType, String) {
 	)
 }
 
+/// `GET /style.css`: serves the modern frontend's `style.css`, embedded at
+/// compile time from `frontend/modern/style.css` (the `include_str!` path is
+/// relative to this file, so the route is independent of the working
+/// directory). Static — touches no database, preserving reentrant startup.
+#[get("/style.css")]
+fn style_css() -> (ContentType, String) {
+	(
+		ContentType::CSS,
+		include_str!("../../frontend/modern/style.css").to_string(),
+	)
+}
+
 fn main() {
 	// The production database is persistent: a SQLite file (created on first
 	// run). `TWITTER_DB` overrides the location (e.g. for tests).
@@ -59,7 +72,7 @@ fn main() {
 	// Rocket's async runtime and returns the launch result.
 	let rocket = rocket::build().manage(db).mount(
 		"/",
-		rocket::routes![index, app_js, post_tweet, private_timeline],
+		rocket::routes![index, app_js, style_css, post_tweet, private_timeline],
 	);
 	if let Err(e) = rocket::execute(rocket.launch()) {
 		eprintln!("rocket failed to launch: {e}");
