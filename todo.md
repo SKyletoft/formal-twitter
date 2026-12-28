@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
 - [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
 - [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering the four World invariants above
 - [ ] Run the Agda typecheck (postulate-free), all tests, and clippy in the Nix devShell to verify
@@ -104,3 +103,4 @@
 - [x] Add a corresponding Agda proof in `backend/ImplProofs.agda` for each property test added in `backend/tests/properties.rs` for the personal-timeline take-n model (length bound, filter predicates, ordering), with no postulates.
 - [x] Add the matching Agda proof to `backend/ImplProofs.agda` for the property that a `World` with a valid session user and their posts steps via `Step.get-personal-timeline` to `returned-timeline (take n (filter ... World.newest-first))` — i.e. the first `n` newest-first ids — with no postulates, typechecked against `spec/Twitter.agda` and `spec/Interface.agda` only.
 - [x] Prove the forward direction `used-session-ids sid → session-at sid ≢ unused` for an arbitrary `World` in `backend/ImplProofs.agda` (this is the first conjunct of `World.only-used-sids`, spec/Twitter.agda:78-81; add a named lemma plus a matching QuickCheck property test in `backend/tests/properties.rs` and typecheck with Agda, clippy, and tests in the Nix devShell)
+- [x] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
