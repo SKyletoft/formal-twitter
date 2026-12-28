@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Serve the `frontend/modern/app.js` and `frontend/modern/style.css` assets from the Rocket backend alongside `/` (e.g. routes returning the file contents with correct `Content-Type`), keeping the server reentrant and able to start from an existing database.
 - [ ] Update `frontend/modern/` (`app.js`, `index.html`) to work against the backend API currently implemented per `spec/Interface.agda` (`POST /api/post-tweet`, `POST /api/private-timeline`), removing or disabling calls to endpoints the backend does not implement.
 - [ ] Add an HTTP integration test in `backend/tests/` verifying that `GET /` returns the modern frontend HTML (from `frontend/modern/index.html`) and that the `app.js` and `style.css` assets are served correctly.
 - [ ] Serve the classic frontend (`frontend/classic/`) from the Rust backend at `GET /classic`: `/classic` returns `frontend/classic/index.html` with its `app.js` and `style.css` assets reachable under `/classic/` (redirect `/classic` to `/classic/` so relative asset URLs resolve); add HTTP integration tests verifying `/classic` and its assets serve the classic frontend. Update it to the current API as specified in the spec.
@@ -59,6 +58,7 @@
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` for the World invariant `only-used-sids` (`spec/Twitter.agda:78-81`): generate arbitrary worlds with random sessions and assert every used session id maps to a non-`unused` status and every unused session id maps to `unused`, plus a matching postulate-free proof in `backend/ImplProofs.agda` (note: if the backward direction is not constructively provable, begin the reply with `SPEC_FIX` and describe the needed spec change rather than postulating).
 - [ ] Add World-level lemmas in `backend/ImplProofs.agda` for `World.only-valid-replies` (a reply's parent exists in `post-at` and `child-pid ≢ parent-pid`) and `World.no-duplicate-replies` (`uniq (Post.replies post)`), postulate-free, with doc comments referencing `spec/Twitter.agda:90-101` and the schema mechanisms that enforce them.
 - [ ] Add a lemma to `backend/ImplProofs.agda` projecting `Step.successful-reply`'s guarantees per `spec/Twitter.agda:400-415`: the parent's post gains `pid ∷ preplies` in `replies`, `pid` is prepended to `World.newest-first`, and for all other pids/usernames/sessions/follow pairs the before/after `World` components are equal (modeled on `publish-without-parent-preserves-rest-of-world`)
+- [ ] Serve the `frontend/modern/app.js` and `frontend/modern/style.css` assets from the Rocket backend alongside `/` (e.g. routes returning the file contents with correct `Content-Type`), keeping the server reentrant and able to start from an existing database.
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
