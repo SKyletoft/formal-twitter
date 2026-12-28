@@ -1,6 +1,7 @@
 # Tasks
 
-- [ ] Prove `used-session-ids sid ↔ session-at sid ≢ unused` (both directions) in `backend/ImplProofs.agda
+- [ ] Prove the forward direction `used-session-ids sid → session-at sid ≢ unused` for an arbitrary `World` in `backend/ImplProofs.agda` (this is the first conjunct of `World.only-used-sids`, spec/Twitter.agda:78-81; add a named lemma plus a matching QuickCheck property test in `backend/tests/properties.rs` and typecheck with Agda, clippy, and tests in the Nix devShell)
+- [ ] Prove the backward direction `session-at sid ≢ unused → used-session-ids sid` for an arbitrary `World` in `backend/ImplProofs.agda`. Note: from `World.only-used-sids` this only yields `¬¬ used-session-ids sid` constructively (double-negation elimination on an arbitrary `Set`-valued predicate is not derivable in plain Agda without postulates), so if it cannot be proved constructively, start the reply with `SPEC_FIX` and propose the needed spec change (e.g. making `used-session-ids` decidable or restating the equivalence); otherwise complete the proof with a matching property test
 - [ ] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
 - [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
 - [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering the four World invariants above
