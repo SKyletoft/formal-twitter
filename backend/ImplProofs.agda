@@ -333,13 +333,30 @@ poststatus-is-exhaustive deleted = inj₂ refl
 --  the outcome `spec/Interface.agda` reports as HTTP 401 `{"error":
 --  "session_expired"}` (`expired` → `outdated-login-token`).
 --
---  The four lemmas below are exactly the case analysis of
+--  The four case-analysis lemmas below are exactly the case analysis of
 --  `can-have-valid-session` (spec/Twitter.agda), so the resolver's single
 --  failure outcome is exactly the negation of
 --  `∃[ acc ] ∃[ user ] ValidSession w sid acc user`: validation failures are
 --  always `expired` (`Step.failed-access`), never `denied` — every `denied`
 --  rule in the spec presupposes `ValidSession` (authorization, a later task).
 --------------------------------------------------------------------------------
+
+-- The forward direction of `World.only-used-sids` (`spec/Twitter.agda:78-81`):
+-- a session id that is used has a `session-at` status that is not `unused`.
+-- The proof is the first projection of the record field — the invariant is
+-- packaged in every `World`, so nothing needs to be computed. In the Rust
+-- backend `used-session-ids sid` is row-existence in the `sessions` table and
+-- `unused` is row-absence (`src/sessions.rs`), so the lemma says every issued
+-- sid carries a stored `active`/`revoked` row; the `unused` branch below is
+-- its counterpart for unissued ids.
+--
+-- Property test: used_session_is_not_unused.
+used-session-is-not-unused :
+  ∀ {w : World} {sid : SessionId} →
+  World.used-session-ids w sid →
+  World.session-at w sid ≢ unused
+used-session-is-not-unused {w} {sid} used =
+  proj₁ (World.only-used-sids w {sid}) used
 
 -- `can-have-valid-session`'s `unused` branch: a sid that was never used —
 -- an absent row in the `sessions` table (`World.only-used-sids`:

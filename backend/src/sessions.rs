@@ -24,7 +24,9 @@
 //! resolver must not mutate any row (the middleware, a later task, runs it on
 //! every request).
 //!
-//! Proofs: `ImplProofs.unused-session-has-no-witness`,
+//! Proofs: `ImplProofs.used-session-is-not-unused` (the forward direction of
+//! `World.only-used-sids`: a used sid is never `unused`),
+//! `ImplProofs.unused-session-has-no-witness`,
 //! `ImplProofs.revoked-session-has-no-witness`,
 //! `ImplProofs.active-session-with-account-is-valid`,
 //! `ImplProofs.active-session-without-account-is-illegal`, and

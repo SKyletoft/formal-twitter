@@ -884,6 +884,32 @@ fn resolve_session_is_read_only_and_total(case: SessionCase) -> TestResult {
 	)
 }
 
+/// Mirrors `ImplProofs.used-session-is-not-unused`, the forward direction of
+/// `World.only-used-sids` (`spec/Twitter.agda:78-81`): a session id that is
+/// used — a row exists in the `sessions` table, the Rust encoding of
+/// `World.used-session-ids` — has a `session-at` status that is not `unused`.
+/// `unused` is row-absence in the encoding (`SessionStatus` has no `Unused`
+/// constructor), so row-existence is exactly `session-at sid ≢ unused`. The
+/// check runs over the whole generated sid universe (issued ids 1..=10 and
+/// the guaranteed-unused ids 11..=20), not just the queried sid, so every
+/// used sid of the generated world is exercised.
+#[quickcheck]
+fn used_session_is_not_unused(case: SessionCase) -> TestResult {
+	let mut conn = mem();
+	seed_session_case(&mut conn, &case);
+	let rows = all_session_rows(&mut conn);
+
+	// `World.used-session-ids` for the generated world: exactly the seeded sids.
+	let used: BTreeSet<i64> = case.sessions.iter().map(|(sid, ..)| *sid).collect();
+
+	let ok = (1i64..=20).all(|sid| {
+		let issued = used.contains(&sid);
+		let row = rows.iter().find(|r| r.id == sid);
+		!issued || row.is_some()
+	});
+	TestResult::from_bool(ok)
+}
+
 // ---------------------------------------------------------------------------
 // Publishing tweets: publish sid txt nothing (Step.successful-post / failed-access)
 // ---------------------------------------------------------------------------
