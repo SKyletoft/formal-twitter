@@ -17,8 +17,8 @@ use rocket::http::{ContentType, Status};
 use formal_twitter::api::{post_tweet_response, private_timeline_response};
 use formal_twitter::db::{MIGRATIONS, establish};
 use formal_twitter::posts::{
-	Post, PostReadOutcome, PostStatus, PublishOutcome, TimelineOutcome, publish,
-	read_global_timeline, read_personal_timeline, read_post,
+	Post, PostReadOutcome, PostStatus, PublishOutcome, ReplyOutcome, TimelineOutcome, publish,
+	read_global_timeline, read_personal_timeline, read_post, reply,
 };
 use formal_twitter::schema::{accounts, follows, likes, posts, sessions};
 use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
@@ -1554,6 +1554,169 @@ fn expired_publish_preserves_world(case: ExpiredPublishCase) -> TestResult {
 		outcome == PublishOutcome::Expired
 			&& load_posts(&mut conn) == posts_before
 			&& newest_first(&mut conn) == newest_before,
+	)
+}
+
+/// A generated world for the reply property: a `WorldFragment` of posts
+/// (with replies and likes), accounts with random default visibility, one
+/// active session for one of them, follows rows, a readable parent post, and
+/// a reply text. The chosen parent is forced `live` and `everyone`-visible so
+/// `CanReadPost` holds (`post-is-public`), and when the fragment has a second
+/// post it is pointed at the parent so the parent's derived reply list is
+/// non-empty before the reply (`Step.successful-reply`, `spec/Twitter.agda:399-420`).
+#[derive(Clone, Debug)]
+struct ReplyCase {
+	frag: WorldFragment,
+	accounts: Vec<(String, String, Visibility)>,
+	session_username: String,
+	follows: Vec<(String, String)>,
+	parent_pid: i64,
+	text: String,
+}
+
+impl Arbitrary for ReplyCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let mut frag = WorldFragment::arbitrary(g);
+		let parent_pid = frag.posts[0].id;
+		for p in &mut frag.posts {
+			if p.id == parent_pid {
+				p.visibility = "everyone".to_string();
+				p.status = "live".to_string();
+			}
+		}
+		if frag.posts.len() >= 2 {
+			// Ids ascend, so `parent_pid` is an earlier, distinct post: a legal
+			// parent link (`child ≢ parent`) giving the parent a non-empty
+			// derived reply list to prepend onto.
+			frag.posts[1].parent = Some(parent_pid);
+		}
+		let accounts: Vec<(String, String, Visibility)> =
+			unique_pairs(1 + usize::arbitrary(g) % 4, g)
+				.into_iter()
+				.map(|(u, p)| (u, p, random_visibility(g)))
+				.collect();
+		let session_username = accounts[usize::arbitrary(g) % accounts.len()].0.clone();
+		let mut follows = Vec::new();
+		let mut seen = BTreeSet::new();
+		for _ in 0..(usize::arbitrary(g) % 6) {
+			let pair = (small_name(g), small_name(g));
+			if seen.insert(pair.clone()) {
+				follows.push(pair);
+			}
+		}
+		Self {
+			frag,
+			accounts,
+			session_username,
+			follows,
+			parent_pid,
+			text: small_name(g),
+		}
+	}
+}
+
+const REPLY_SID: i64 = 1;
+
+fn seed_reply_case(conn: &mut SqliteConnection, case: &ReplyCase) {
+	for (u, p, v) in &case.accounts {
+		seed_account_with_visibility(conn, u, p, *v);
+	}
+	seed_active_session(conn, REPLY_SID, &case.session_username);
+	seed_fragment(conn, &case.frag);
+	for (follower, followee) in &case.follows {
+		diesel::insert_into(follows::table)
+			.values((
+				follows::follower.eq(follower),
+				follows::followee.eq(followee),
+			))
+			.execute(conn)
+			.expect("seed follows");
+	}
+}
+
+/// Mirrors `ImplProofs.reply-prepends-to-parent-replies`,
+/// `ImplProofs.reply-preserves-rest-of-world`,
+/// `ImplProofs.reply-prepends-newest-first`, and
+/// `ImplProofs.reply-has-fresh-pid`: over a generated world fragment, replying
+/// to a readable post returns a fresh `pid` that heads the parent's derived
+/// reply list (`pid ∷ old replies`), heads the derived `newest-first`, leaves
+/// the parent's other fields and likes unchanged, and leaves every other post
+/// (with its derived likes/replies), account, session, and follow entry
+/// byte-identical before and after.
+#[quickcheck]
+fn reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world(
+	case: ReplyCase,
+) -> TestResult {
+	let mut conn = mem();
+	seed_reply_case(&mut conn, &case);
+	let before = world_view(&mut conn);
+
+	let outcome = reply(&mut conn, REPLY_SID, &case.text, case.parent_pid)
+		.expect("replying with a valid session must not error");
+	let ReplyOutcome::Created { pid } = outcome else {
+		return TestResult::failed();
+	};
+	let after = world_view(&mut conn);
+
+	// `reply-has-fresh-pid`: the reply pid was absent before and is stored after.
+	let pid_was_absent = before.posts.iter().all(|viewed| viewed.row.0 != pid)
+		&& !before.newest_first.contains(&pid);
+	let pid_is_present = after.posts.iter().any(|viewed| viewed.row.0 == pid);
+
+	// `reply-prepends-newest-first`: `pid ∷ World.newest-first before`.
+	let mut expected_newest_first = vec![pid];
+	expected_newest_first.extend_from_slice(&before.newest_first);
+	let newest_first_prepended = after.newest_first == expected_newest_first;
+
+	// `reply-prepends-to-parent-replies`: the parent's derived replies gain the
+	// fresh pid at the head; its row (including `parent_id`) and likes are
+	// unchanged.
+	let before_parent = before
+		.posts
+		.iter()
+		.find(|viewed| viewed.row.0 == case.parent_pid);
+	let after_parent = after
+		.posts
+		.iter()
+		.find(|viewed| viewed.row.0 == case.parent_pid);
+	let parent_updated = match (before_parent, after_parent) {
+		(Some(b), Some(a)) => {
+			let mut expected_replies = vec![pid];
+			expected_replies.extend_from_slice(&b.replies);
+			a.row == b.row && a.likes == b.likes && a.replies == expected_replies
+		}
+		_ => false,
+	};
+
+	// `reply-preserves-rest-of-world`: every other post (with its derived
+	// likes/replies), account, session, and follow entry is unchanged.
+	let before_others: Vec<&ViewedPost> = before
+		.posts
+		.iter()
+		.filter(|viewed| viewed.row.0 != case.parent_pid)
+		.collect();
+	let after_others: Vec<&ViewedPost> = after
+		.posts
+		.iter()
+		.filter(|viewed| viewed.row.0 != pid && viewed.row.0 != case.parent_pid)
+		.collect();
+	let others_unchanged = before_others.len() == after_others.len()
+		&& before_others.iter().all(|b| {
+			after_others
+				.iter()
+				.any(|a| a.row == b.row && a.likes == b.likes && a.replies == b.replies)
+		});
+	let rest_unchanged = others_unchanged
+		&& after.accounts == before.accounts
+		&& after.sessions == before.sessions
+		&& after.follows == before.follows;
+
+	TestResult::from_bool(
+		pid_was_absent
+			&& pid_is_present
+			&& newest_first_prepended
+			&& parent_updated
+			&& rest_unchanged,
 	)
 }
 

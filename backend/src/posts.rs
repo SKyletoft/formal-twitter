@@ -90,6 +90,31 @@ pub enum PublishOutcome {
 	Expired,
 }
 
+/// The outcome of [`reply`], mirroring the three `publish` rules with a
+/// `just ppid` parent (`Step.successful-reply`, `Step.failed-reply`, and
+/// `Step.failed-access`, `spec/Twitter.agda:399-426,462-466`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyOutcome {
+	Created { pid: i64 },
+	Denied,
+	Expired,
+}
+
+/// Stub for `publish sid txt (just ppid)` (reply creation, a later task).
+///
+/// Spec content: `Step.successful-reply` (`spec/Twitter.agda:399-420`) and
+/// `Step.failed-reply` (`spec/Twitter.agda:422-426`). Matching proof:
+/// `ImplProofs.reply-prepends-to-parent-replies` and
+/// `ImplProofs.reply-preserves-rest-of-world`.
+pub fn reply(
+	_conn: &mut SqliteConnection,
+	_sid: i64,
+	_text: &str,
+	_parent_pid: i64,
+) -> QueryResult<ReplyOutcome> {
+	unimplemented!("reply is not implemented yet (Step.successful-reply / Step.failed-reply)")
+}
+
 /// The outcome of [`read_personal_timeline`], mirroring the only two
 /// `Step` rules that conclude with `read-personal-timeline`
 /// (`ImplProofs.private-timeline-never-denied`):
@@ -462,7 +487,7 @@ mod tests {
 	use diesel::prelude::*;
 	use diesel::sqlite::SqliteConnection;
 
-	use super::{Post, PostStatus, PublishOutcome, publish};
+	use super::{Post, PostStatus, PublishOutcome, ReplyOutcome, publish, reply};
 	use crate::db::establish;
 	use crate::schema::{accounts, likes, posts, sessions};
 	use crate::sessions::SessionStatus;
@@ -738,6 +763,57 @@ mod tests {
 			post_at(&mut conn, pid).expect("the post").author,
 			"alice",
 			"the author is the session's username, not the text or another account"
+		);
+	}
+
+	/// Mirrors `ImplProofs.reply-prepends-to-parent-replies`,
+	/// `ImplProofs.reply-preserves-rest-of-world`,
+	/// `ImplProofs.reply-prepends-newest-first`, and
+	/// `ImplProofs.reply-has-fresh-pid`: replying to a post prepends the fresh
+	/// pid to the parent's derived `Post.replies` list, prepends the pid to
+	/// `World.newest-first`, and leaves every other post row unchanged.
+	#[test]
+	fn reply_prepends_pid_to_parent_replies_and_preserves_other_posts() {
+		let mut conn = mem();
+		seed_account(&mut conn, "alice", "pw1", Visibility::Everyone);
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		seed_post(&mut conn, 1);
+		diesel::insert_into(posts::table)
+			.values((
+				posts::id.eq(2),
+				posts::author.eq("bob"),
+				posts::text.eq("old reply"),
+				posts::visibility.eq(Visibility::Everyone),
+				posts::status.eq(PostStatus::Live),
+				posts::parent_id.eq(Some(1)),
+			))
+			.execute(&mut conn)
+			.expect("seed existing reply");
+		seed_post(&mut conn, 3);
+		let posts_before = all_posts(&mut conn);
+		let newest_before = newest_first(&mut conn);
+		assert_eq!(replies_of(&mut conn, 1), vec![2]);
+
+		let outcome = reply(&mut conn, 1, "new reply", 1)
+			.expect("replying with a valid session must not error");
+		let ReplyOutcome::Created { pid } = outcome else {
+			panic!("a valid reply must create a post (Step.successful-reply)")
+		};
+		assert_eq!(
+			replies_of(&mut conn, 1),
+			vec![pid, 2],
+			"the fresh pid is prepended to the parent's derived replies"
+		);
+		let mut expected_newest_first = vec![pid];
+		expected_newest_first.extend_from_slice(&newest_before);
+		assert_eq!(newest_first(&mut conn), expected_newest_first);
+		let posts_after = all_posts(&mut conn);
+		assert!(
+			posts_after
+				.iter()
+				.filter(|p| p.id != pid)
+				.eq(posts_before.iter()),
+			"every other post row is unchanged"
 		);
 	}
 

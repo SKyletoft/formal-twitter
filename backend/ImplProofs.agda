@@ -1008,6 +1008,114 @@ publish-without-parent-adds-no-replies {sid = sid}
   cong replies-at (proj₁ (unchanged {u1 = username} {u2 = username} {s = sid} neq))
 
 --------------------------------------------------------------------------------
+--  Replies: `publish sid txt (just ppid)` (Step.successful-reply)
+--
+--  `Step.successful-reply` (spec/Twitter.agda:399-420) stores the fresh reply
+--  `new-reply username txt user ppid ppost` at `pid`, prepends `pid` to
+--  `World.newest-first`, replaces the parent post `ppost` by `ppost'` whose
+--  `Post.replies` is `pid ∷ preplies` (all other parent fields unchanged), and
+--  leaves every other `post-at`, every `account-at`, every `session-at`, and
+--  every `World.follows` entry unchanged. The schema derives `Post.replies`
+--  from `posts.parent_id` (`posts.rs::replies_of`), so `ORDER BY id DESC`
+--  lists the new reply at the head of the parent's derived reply list.
+--
+--  These lemmas are the spec content of the QuickCheck property
+--  `reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world`
+--  and the unit test
+--  `posts::tests::reply_prepends_pid_to_parent_replies_and_preserves_other_posts`
+--  in `tests/properties.rs` / `src/posts.rs`.
+--------------------------------------------------------------------------------
+
+-- Parent-field preservation of `Step.successful-reply`: the parent post before
+-- is `post pauthor ptxt pvisibility live plikes preplies pparent` and after is
+-- the same post with `pid` prepended to `replies`. Both equalities hold
+-- definitionally from the constructor's two post-shape hypotheses.
+reply-parent-update :
+  ∀ {ppost ppost' : Post} {pid : PostId}
+    {pauthor ptxt : String} {pvisibility : Visibility}
+    {plikes : List String} {preplies : List PostId} {pparent : Maybe PostId} →
+  ppost  ≡ post pauthor ptxt pvisibility live plikes preplies pparent →
+  ppost' ≡ post pauthor ptxt pvisibility live plikes (pid ∷ preplies) pparent →
+  ppost' ≡ record ppost { replies = pid ∷ Post.replies ppost }
+reply-parent-update refl refl = refl
+
+-- `Step.successful-reply`'s parent-update conclusion: the parent resolves to
+-- `ppost` before and `ppost'` after, and `ppost'` is exactly `ppost` with the
+-- fresh `pid` prepended to `Post.replies` (the derived reply list; all other
+-- parent fields unchanged).
+--
+-- Property test:
+-- reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world
+-- (the `parent_updated` conjunct); unit test:
+-- posts::tests::reply_prepends_pid_to_parent_replies_and_preserves_other_posts.
+reply-prepends-to-parent-replies :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  ∃[ ppost ] ∃[ ppost' ]
+    ( World.post-at before ppid ≡ just ppost
+    ∧ World.post-at after  ppid ≡ just ppost'
+    ∧ ppost' ≡ record ppost { replies = pid ∷ Post.replies ppost } )
+reply-prepends-to-parent-replies
+  (successful-reply _ _ _ _ e1 e2 pb pa _ _) =
+  _ , _ , ( pb , ( pa , reply-parent-update e1 e2 ) )
+
+-- `Step.successful-reply`'s "everything else unchanged" clause
+-- (spec/Twitter.agda:411-419), projected out: besides the new reply at `pid`
+-- and the updated parent at `ppid`, every other `post-at`, every `account-at`,
+-- every `session-at`, and every `World.follows` entry are equal before and
+-- after. Unlike `Step.successful-post`, the spec's clause requires both
+-- `pid ≢ other-pids` and `ppid ≢ other-pids`.
+--
+-- Property test:
+-- reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world
+-- (the `rest_unchanged` conjunct).
+reply-preserves-rest-of-world :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  (∀ {other-pids u1 u2 s} →
+    pid  ≢ other-pids →
+    ppid ≢ other-pids →
+    World.post-at before other-pids ≡ World.post-at after other-pids
+    ∧ World.account-at before u1    ≡ World.account-at after u1
+    ∧ World.session-at before s     ≡ World.session-at after s
+    ∧ World.follows before u1 u2    ≡ World.follows after u1 u2)
+reply-preserves-rest-of-world (successful-reply _ _ _ _ _ _ _ _ _ unchanged) =
+  unchanged
+
+-- `Step.successful-reply` also prepends the fresh `pid` to
+-- `World.newest-first` (spec/Twitter.agda:403), which the derived
+-- `ORDER BY id DESC` list reproduces.
+--
+-- Property test:
+-- reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world
+-- (the `newest_first_prepended` conjunct).
+reply-prepends-newest-first :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  pid ∷ World.newest-first before ≡ World.newest-first after
+reply-prepends-newest-first (successful-reply _ _ prepend _ _ _ _ _ _ _) =
+  prepend
+
+-- The reply's pid is fresh: absent from `World.post-at` before the step
+-- (`PostIsNew.was-absent`) and present after (`PostIsNew.is-present`).
+--
+-- Property test:
+-- reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world
+-- (the `pid_was_absent` / `pid_is_present` conjuncts).
+reply-has-fresh-pid :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  World.post-at before pid ≡ nothing
+  ∧ World.post-at after  pid ≢ nothing
+reply-has-fresh-pid {pid = pid} (successful-reply _ pin _ _ _ _ _ _ _ _) =
+  PostIsNew.was-absent pin ,
+  (λ eq → nothing≢just (trans (sym eq) (PostIsNew.is-present pin)))
+
+--------------------------------------------------------------------------------
 --  Wire layer of `POST /api/post-tweet` (spec/Interface.agda)
 --
 --  `spec/Interface.agda` postulates its wire-format helpers (`unlines-crlf`,
