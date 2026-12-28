@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a QuickCheck property test to `backend/tests/properties.rs` that generates a `WorldFragment`, seeds it into a fresh SQLite database, performs a reply from a fresh pid to an existing post, and asserts the parent's derived newest-first reply list has the new pid prepended while all other posts/likes/follows/accounts/sessions are byte-identical before and after
 - [ ] Add a matching proof in `backend/ImplProofs.agda` for the property that replying to a post prepends the fresh pid to that post's derived reply list and leaves all other world components unchanged
 - [ ] Verify in the Nix devShell: postulate-free Agda typecheck of `backend/ImplProofs.agda` (e.g. `agda --safe` / check no `postulate`), `cargo test` including the new property tests, `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`.
 - [ ] Prove `Step.failed-reply` in `backend/ImplProofs.agda`: replying to a nonexistent parent or a parent unreadable by the session user yields `denied` with the world unchanged and no reply stored (`spec/Twitter.agda:423-425`); add matching QuickCheck property tests in `backend/tests/properties.rs` and verify postulate-free typecheck in the Nix devShell.
@@ -58,6 +57,7 @@
 - [ ] Serve the `frontend/modern/app.js` and `frontend/modern/style.css` assets from the Rocket backend alongside `/` (e.g. routes returning the file contents with correct `Content-Type`), keeping the server reentrant and able to start from an existing database.
 - [ ] Update `frontend/modern/` (`app.js`, `index.html`) to work against the backend API currently implemented per `spec/Interface.agda` (`POST /api/post-tweet`, `POST /api/private-timeline`), removing or disabling calls to endpoints the backend does not implement.
 - [ ] Add HTTP integration tests in `backend/tests/` (following the existing test-harness style in `backend/tests/network.rs`) verifying that `GET /classic` redirects to `/classic/`, and that `GET /classic/`, `GET /classic/app.js`, and `GET /classic/style.css` serve the classic frontend's HTML/JS/CSS with the correct content types and bodies.
+- [ ] Add a QuickCheck property test to `backend/tests/properties.rs` that generates a `WorldFragment`, seeds it into a fresh SQLite database, performs a reply from a fresh pid to an existing post, and asserts the parent's derived newest-first reply list has the new pid prepended while all other posts/likes/follows/accounts/sessions are byte-identical before and after
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
