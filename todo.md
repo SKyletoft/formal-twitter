@@ -1,6 +1,11 @@
 # Tasks
 
-- [ ] Prove the `World` record invariants of `spec/Twitter.agda:75-105` in `backend/ImplProofs.agda`: `used-post-ids` ↔ `post-at` validity both directions, `used-session-ids` ↔ `session-at`, active session implies an existing account, and `pid ∈ newest-first` implies an existing post; add matching QuickCheck property tests in `backend/tests/properties.rs` and verify the Agda typecheck passes postulate-free in the Nix devShell.
+- [ ] Prove `used-post-ids pid ↔ post-at pid ≢ nothing` (both directions) in `backend/ImplProofs.agda
+- [ ] Prove `used-session-ids sid ↔ session-at sid ≢ unused` (both directions) in `backend/ImplProofs.agda
+- [ ] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
+- [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
+- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering the four World invariants above
+- [ ] Run the Agda typecheck (postulate-free), all tests, and clippy in the Nix devShell to verify
 - [ ] Prove the reply-list invariants (`World.only-valid-replies`: a reply's parent exists and its id differs from its own; `World.no-duplicate-replies`: `uniq (Post.replies post)`, `spec/Twitter.agda:91-101`) as World-level lemmas in `backend/ImplProofs.agda`, and prove `Step.successful-reply`'s world-preservation guarantees (new reply added, all other posts/likes/follows/accounts/sessions unchanged, `spec/Twitter.agda:400-415`); add matching property tests and verify postulate-free typecheck in the Nix devShell.
 - [ ] Prove `Step.failed-reply` in `backend/ImplProofs.agda`: replying to a nonexistent parent or a parent unreadable by the session user yields `denied` with the world unchanged and no reply stored (`spec/Twitter.agda:423-425`); add matching QuickCheck property tests in `backend/tests/properties.rs` and verify postulate-free typecheck in the Nix devShell.
 - [ ] Prove the delete-tweet steps in `backend/ImplProofs.agda`: `Step.successful-delete` marks the post deleted while leaving every other post, account, session, and the follows relation unchanged; `Step.failed-delete` (missing post) and deleting an already-deleted post are denied with the world unchanged (`spec/Twitter.agda:429-458`); add matching property tests and verify postulate-free typecheck in the Nix devShell.
