@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Prove `used-post-ids pid ↔ post-at pid ≢ nothing` (both directions) in `backend/ImplProofs.agda
 - [ ] Prove `used-session-ids sid ↔ session-at sid ≢ unused` (both directions) in `backend/ImplProofs.agda
 - [ ] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
 - [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
@@ -52,6 +51,7 @@
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` that replying to a nonexistent or deleted parent post via `Step.failed-reply` is rejected: the result is `denied`, the world is unchanged, and no reply is stored.
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` that replying with a missing, expired, or invalid session is rejected: the result is `denied`, the world is unchanged, and no reply is stored.
 - [ ] Add matching Agda proofs in `backend/ImplProofs.agda` that the `failed-reply` rejection leaves the world unchanged and stores no reply, mirroring `Step.failed-reply` in `spec/Twitter.agda` and the property tests added for it.
+- [ ] Prove `used-post-ids pid ↔ post-at pid ≢ nothing` (both directions) in `backend/ImplProofs.agda
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
