@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting reply visibility inheritance per the spec's `CantMakePublicReplyToPrivateParent` forall (a reply to a followers-only post is followers-only, and no reply can be made public to a private parent), with a matching proof in `backend/ImplProofs.agda`.
 - [ ] Add QuickCheck property tests in `backend/tests/properties.rs` for the `Step.failed-reply` rejection cases (e.g. reply to a nonexistent/deleted parent, missing or invalid session, reply to a dead post), asserting the world is unchanged and the reply is not stored, with matching proofs in `backend/ImplProofs.agda`.
 - [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
@@ -39,6 +38,7 @@
 - [ ] Implement reply listing/linking: derive a post's replies and reply count from `posts.parent_id` (newest-first ordering), verify replies are linked into the parent's replies and survive database re-establishment (reentrant startup), with unit tests and matching proofs in `backend/ImplProofs.agda`.
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting `World.only-valid-replies` (every reply's parent id exists in the world and differs from the reply's own id) over random publish/reply sequences, with a matching proof in `backend/ImplProofs.agda`.
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting `World.no-duplicate-replies` (reply lists and the post/reply lists derived from the stored world are duplicate-free) over random sequences, with a matching proof in `backend/ImplProofs.agda`.
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting reply visibility inheritance per the spec's `CantMakePublicReplyToPrivateParent` forall (a reply to a followers-only post is followers-only, and no reply can be made public to a private parent), with a matching proof in `backend/ImplProofs.agda`.
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
