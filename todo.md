@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Prove the backward direction `session-at sid ≢ unused → used-session-ids sid` for an arbitrary `World` in `backend/ImplProofs.agda`. Note: from `World.only-used-sids` this only yields `¬¬ used-session-ids sid` constructively (double-negation elimination on an arbitrary `Set`-valued predicate is not derivable in plain Agda without postulates), so if it cannot be proved constructively, start the reply with `SPEC_FIX` and propose the needed spec change (e.g. making `used-session-ids` decidable or restating the equivalence); otherwise complete the proof with a matching property test
 - [ ] Prove `session-at sid ≡ active username → ∃ acc, account-at username ≡ just acc` in `backend/ImplProofs.agda
 - [ ] Prove `pid ∈ newest-first → ∃ post, post-at pid ≡ just post` in `backend/ImplProofs.agda
 - [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering the four World invariants above
@@ -52,6 +51,7 @@
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` that replying with a missing, expired, or invalid session is rejected: the result is `denied`, the world is unchanged, and no reply is stored.
 - [ ] Add matching Agda proofs in `backend/ImplProofs.agda` that the `failed-reply` rejection leaves the world unchanged and stores no reply, mirroring `Step.failed-reply` in `spec/Twitter.agda` and the property tests added for it.
 - [ ] Prove `used-post-ids pid ↔ post-at pid ≢ nothing` (both directions) in `backend/ImplProofs.agda
+- [ ] Prove the backward direction `session-at sid ≢ unused → used-session-ids sid` for an arbitrary `World` in `backend/ImplProofs.agda`. Note: from `World.only-used-sids` this only yields `¬¬ used-session-ids sid` constructively (double-negation elimination on an arbitrary `Set`-valued predicate is not derivable in plain Agda without postulates), so if it cannot be proved constructively, start the reply with `SPEC_FIX` and propose the needed spec change (e.g. making `used-session-ids` decidable or restating the equivalence); otherwise complete the proof with a matching property test
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
