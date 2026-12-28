@@ -1,6 +1,9 @@
 # Tasks
 
-- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` covering every `forall` reply invariant in the spec (only-valid-replies, no-duplicate-replies, visibility inheritance / `CantMakePublicReplyToPrivateParent`, failed-reply rejection cases), with matching proofs in `backend/ImplProofs.agda`.
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting `World.only-valid-replies` (every reply's parent id exists in the world and differs from the reply's own id) over random publish/reply sequences, with a matching proof in `backend/ImplProofs.agda`.
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting `World.no-duplicate-replies` (reply lists and the post/reply lists derived from the stored world are duplicate-free) over random sequences, with a matching proof in `backend/ImplProofs.agda`.
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` asserting reply visibility inheritance per the spec's `CantMakePublicReplyToPrivateParent` forall (a reply to a followers-only post is followers-only, and no reply can be made public to a private parent), with a matching proof in `backend/ImplProofs.agda`.
+- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` for the `Step.failed-reply` rejection cases (e.g. reply to a nonexistent/deleted parent, missing or invalid session, reply to a dead post), asserting the world is unchanged and the reply is not stored, with matching proofs in `backend/ImplProofs.agda`.
 - [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
 - [ ] Unit tests and QuickCheck property tests for `publish`
