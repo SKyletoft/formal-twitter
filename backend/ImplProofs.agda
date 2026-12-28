@@ -401,6 +401,29 @@ active-session-with-account-is-valid :
   ValidSession w sid acc user
 active-session-with-account-is-valid p q = valid-session p q
 
+-- The `World.only-valid-sessions` invariant itself
+-- (`spec/Twitter.agda:82-85`): a session that is `active username` has an
+-- account for `username`. The invariant is packaged in every `World`, so the
+-- proof is the record-field projection — no computation, no postulates. The
+-- schema deliberately has no FK on `sessions.username` (see the note below),
+-- so the guarantee is behavioral: `resolve_session` (`src/sessions.rs`)
+-- relies on it for its `Active` outcome — the `account-at` witness it returns
+-- is exactly the `∃ acc` here — and maps the degenerate account-absent branch
+-- to `Expired` rather than failing. Contrapositive:
+-- `active-session-without-account-is-illegal` below; `can-have-valid-session`
+-- (`spec/Twitter.agda:279-281`) derives its `no` branch from exactly this
+-- field.
+--
+-- Property test: resolve_session_matches_can_have_valid_session — the
+-- `SessionCase` generator draws session usernames from the same alphabet as
+-- account usernames, so both the account-present and the degenerate
+-- account-absent branch are exercised.
+active-session-implies-account-exists :
+  ∀ {w : World} {sid : SessionId} {username : String} →
+  World.session-at w sid ≡ active username →
+  ∃[ acc ] World.account-at w username ≡ just acc
+active-session-implies-account-exists {w} p = World.only-valid-sessions w p
+
 -- `can-have-valid-session`'s fourth branch: an `active` session whose
 -- username has no account is illegal — `World.only-valid-sessions` demands
 -- an account for every active session, and `can-have-valid-session` derives
