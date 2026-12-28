@@ -8,9 +8,10 @@
 //! [`style_css_serves_modern_frontend_stylesheet`], [`post_tweet_over_http`],
 //! [`expired_session_over_http`], [`data_survives_restart`]) validate the
 //! harness end-to-end. [`index_serves_modern_frontend_html`] pins `GET /`
-//! serving the modern frontend HTML (`frontend/modern/index.html`),
-//! [`app_js_serves_modern_frontend_script`] pins `GET /app.js` serving
-//! `frontend/modern/app.js` as JavaScript, and
+//! serving the modern frontend HTML (`frontend/modern/index.html`) exactly:
+//! HTTP 200, `text/html`, a body equal to the file, and references to both
+//! `style.css` and `app.js`. [`app_js_serves_modern_frontend_script`] pins
+//! `GET /app.js` serving `frontend/modern/app.js` as JavaScript, and
 //! [`style_css_serves_modern_frontend_stylesheet`] pins `GET /style.css`
 //! serving `frontend/modern/style.css` as CSS; serving static files adds no spec
 //! functionality, so none of them has a matching property or `ImplProofs`
@@ -65,8 +66,9 @@ fn post_count(db_path: &Path) -> i64 {
 }
 
 /// `GET /` serves the modern frontend's `index.html` — the file
-/// `frontend/modern/index.html` — as `text/html`, replacing the post-count
-/// health check.
+/// `frontend/modern/index.html` — with HTTP 200 and a `text/html` content
+/// type: the body is exactly the file's contents, and it references both
+/// `style.css` and `app.js` (the page's stylesheet and script).
 ///
 /// Serving a static file is not spec functionality (`spec/Interface.agda`
 /// defines only POST actions with `text/plain` request bodies and JSON/empty
@@ -84,9 +86,18 @@ fn index_serves_modern_frontend_html() {
 			.unwrap_or(false),
 		"the response is HTML"
 	);
+	assert_eq!(
+		resp.body_str(),
+		include_str!("../../frontend/modern/index.html"),
+		"the body is exactly the modern frontend's index.html"
+	);
 	assert!(
-		resp.body_str().contains("<title>Formal Twitter</title>"),
-		"the body is the modern frontend's index.html"
+		resp.body_str().contains("href=\"style.css\""),
+		"the page references style.css"
+	);
+	assert!(
+		resp.body_str().contains("src=\"app.js\""),
+		"the page references app.js"
 	);
 }
 
