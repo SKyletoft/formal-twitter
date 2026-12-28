@@ -703,6 +703,80 @@ fn self_parent_post_is_illegal_and_rejected(pair: ReplyPair) -> TestResult {
 	)
 }
 
+/// Mirrors `ImplProofs.derived-reply-parents-are-valid`:
+/// `World.only-valid-replies` (spec/Twitter.agda:90-97). Over the generated
+/// world, every derived reply's parent resolves to a stored post
+/// (`post-at parent-pid ≡ just parent-post`), every child resolves to a
+/// stored post whose stored `Post.parent` is exactly `just parent-pid`, and
+/// `child-pid ≢ parent-pid`. The derived reply lists are exactly the stored
+/// `parent_id`s — the schema's foreign key on `posts.parent_id` and the row
+/// CHECK `parent_id <> id` guarantee this.
+#[quickcheck]
+fn only_valid_replies_holds_for_generated_worlds(frag: WorldFragment) -> TestResult {
+	let mut conn = mem();
+	seed_fragment(&mut conn, &frag);
+
+	let posts = load_posts(&mut conn);
+	let ids: BTreeSet<i64> = posts.iter().map(|p| p.0).collect();
+	// `Post.parent` as stored: `just parent-pid` or `nothing`.
+	let parent_of: BTreeMap<i64, Option<i64>> = posts.iter().map(|p| (p.0, p.5)).collect();
+
+	// The derived `Post.replies` of each stored post.
+	let replies = replies_by_parent(&mut conn);
+
+	// `World.only-valid-replies`: every derived reply's parent resolves,
+	// its child resolves with `Post.parent ≡ just parent-pid`, and the
+	// child's id differs from the parent's.
+	let replies_ok = replies.iter().all(|(parent, children)| {
+		ids.contains(parent)
+			&& children.iter().all(|child| {
+				ids.contains(child)
+					&& parent_of.get(child) == Some(&Some(*parent))
+					&& child != parent
+			})
+	});
+
+	// The derivation is exact: the reply lists are precisely the stored
+	// `parent_id`s, newest-first per parent.
+	let derived_matches_stored = {
+		let mut expected: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+		for (id, parent) in &parent_of {
+			if let Some(p) = parent {
+				expected.entry(*p).or_default().push(*id);
+			}
+		}
+		for list in expected.values_mut() {
+			list.sort_unstable();
+			list.reverse();
+		}
+		let mut got = replies;
+		got.sort();
+		let mut want: Vec<(i64, Vec<i64>)> = expected.into_iter().collect();
+		want.sort();
+		got == want
+	};
+
+	TestResult::from_bool(replies_ok && derived_matches_stored)
+}
+
+/// Mirrors `ImplProofs.derived-replies-are-duplicate-free`:
+/// `World.no-duplicate-replies` (spec/Twitter.agda:98-101). Over the
+/// generated world, every `post-at pid ≡ just post` has a duplicate-free
+/// derived `Post.replies` list — the stored reply lists filter the unique
+/// primary key `posts.id` by `parent_id`, so no child id occurs twice.
+#[quickcheck]
+fn no_duplicate_replies_holds_for_generated_worlds(frag: WorldFragment) -> TestResult {
+	let mut conn = mem();
+	seed_fragment(&mut conn, &frag);
+
+	let posts = load_posts(&mut conn);
+	let no_duplicates = posts
+		.iter()
+		.all(|(pid, ..)| unique_i64(&replies_of(&mut conn, *pid)));
+
+	TestResult::from_bool(no_duplicates)
+}
+
 /// Enum values drawn from an alphabet that includes both the spec's
 /// constructors and illegal strings, so both acceptance and rejection get
 /// exercised.

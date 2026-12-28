@@ -341,6 +341,38 @@ self-parent-post-is-illegal {w} {pid} eq with
   World.only-valid-replies w {pid} {post "" "" everyone live [] (pid ∷ []) (just pid)} {pid} here eq
 ... | _ , _ , _ , ne = ne refl
 
+-- World.only-valid-replies (spec/Twitter.agda:90-97): a child id derived as
+-- a reply of a stored parent (`child-pid ∈ Post.replies parent-post`, the
+-- stored lists being `posts.parent_id` filtered by parent) resolves to a
+-- stored child post whose stored `Post.parent` is exactly `just parent-pid`,
+-- and `child-pid ≢ parent-pid`. The schema enforces this: the foreign key
+-- on `posts.parent_id` makes the parent resolve, the row CHECK
+-- `parent_id <> id` keeps a post from being its own reply, and the unique
+-- primary key `posts.id` makes the derived reply lists injective.
+--
+-- Property test: only_valid_replies_holds_for_generated_worlds.
+derived-reply-parents-are-valid :
+  ∀ {w : World} {parent-pid child-pid : PostId} {parent-post : Post} →
+  child-pid ∈ Post.replies parent-post →
+  World.post-at w parent-pid ≡ just parent-post →
+  ∃[ child-post ]
+    World.post-at w child-pid        ≡ just child-post
+    ∧ Post.parent child-post ≡ just parent-pid
+    ∧ child-pid              ≢ parent-pid
+derived-reply-parents-are-valid {w} = World.only-valid-replies w
+
+-- World.no-duplicate-replies (spec/Twitter.agda:98-101): every stored
+-- post's derived reply list is duplicate-free. The stored reply lists
+-- filter the unique primary key `posts.id` by `parent_id`, so a child id
+-- occurs in each list at most once.
+--
+-- Property test: no_duplicate_replies_holds_for_generated_worlds.
+derived-replies-are-duplicate-free :
+  ∀ {w : World} {pid : PostId} {post : Post} →
+  World.post-at w pid ≡ just post →
+  uniq (Post.replies post)
+derived-replies-are-duplicate-free {w} = World.no-duplicate-replies w
+
 -- `Visibility` and `PostStatus` are finite in the spec — exactly these
 -- constructors — and the migration's CHECK constraints
 -- (`visibility IN ('everyone', 'followers-only')`,
