@@ -1,6 +1,8 @@
 # Tasks
 
-- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` for the `Step.failed-reply` rejection cases (e.g. reply to a nonexistent/deleted parent, missing or invalid session, reply to a dead post), asserting the world is unchanged and the reply is not stored, with matching proofs in `backend/ImplProofs.agda`.
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` that replying to a nonexistent or deleted parent post via `Step.failed-reply` is rejected: the result is `denied`, the world is unchanged, and no reply is stored.
+- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` that replying with a missing, expired, or invalid session is rejected: the result is `denied`, the world is unchanged, and no reply is stored.
+- [ ] Add matching Agda proofs in `backend/ImplProofs.agda` that the `failed-reply` rejection leaves the world unchanged and stores no reply, mirroring `Step.failed-reply` in `spec/Twitter.agda` and the property tests added for it.
 - [ ] Matching Agda proofs in `backend/ImplProofs.agda`
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
 - [ ] Unit tests and QuickCheck property tests for `publish`
