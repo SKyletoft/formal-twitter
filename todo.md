@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Serve `frontend/modern/index.html` from the Rocket backend at `GET /` in `backend/src/main.rs`, replacing the current health-check response (which returns the post count); update the existing `health_check_serves_fresh_db` test in `backend/tests/network.rs` and the harness/docs that describe `GET /` as a health check accordingly.
 - [ ] Serve the `frontend/modern/app.js` and `frontend/modern/style.css` assets from the Rocket backend alongside `/` (e.g. routes returning the file contents with correct `Content-Type`), keeping the server reentrant and able to start from an existing database.
 - [ ] Update `frontend/modern/` (`app.js`, `index.html`) to work against the backend API currently implemented per `spec/Interface.agda` (`POST /api/post-tweet`, `POST /api/private-timeline`), removing or disabling calls to endpoints the backend does not implement.
 - [ ] Add an HTTP integration test in `backend/tests/` verifying that `GET /` returns the modern frontend HTML (from `frontend/modern/index.html`) and that the `app.js` and `style.css` assets are served correctly.
@@ -117,3 +116,4 @@
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for the World invariant `only-valid-posts` (`spec/Twitter.agda:86-89`): generate arbitrary worlds with random `newest-first` id lists and assert every id in `newest-first` resolves to a stored post (`∃ post, post-at pid ≡ just post`), plus a matching postulate-free proof in `backend/ImplProofs.agda`.
 - [x] Run the Agda typecheck (postulate-free), all tests, and clippy in the Nix devShell to verify
 - [x] Add a matching QuickCheck property test in `backend/tests/properties.rs` for each of the two reply-list invariant lemmas above (generated worlds: every derived reply's parent resolves to a stored post with `parent ≡ just parent-pid` and distinct ids; every reply list is duplicate-free), mirroring the lemma statements.
+- [x] Serve `frontend/modern/index.html` from the Rocket backend at `GET /` in `backend/src/main.rs`, replacing the current health-check response (which returns the post count); update the existing `health_check_serves_fresh_db` test in `backend/tests/network.rs` and the harness/docs that describe `GET /` as a health check accordingly.
