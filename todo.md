@@ -1,7 +1,7 @@
 # Tasks
 
-- [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
 - [ ] Prove the follow/unfollow steps in `backend/ImplProofs.agda`: `Step.successful-follow` updates `World.follows` via `add-follower` and leaves accounts, sessions, posts, and likes unchanged; `Step.successful-unfollow` uses `remove-follower` analogously; denied cases for invalid sessions and self-follows per `spec/Twitter.agda:654-667`; add matching property tests and verify postulate-free typecheck in the Nix devShell.
+- [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
 - [ ] Unit tests and QuickCheck property tests for `publish`
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
