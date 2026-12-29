@@ -21,7 +21,9 @@ use formal_twitter::posts::{
 	read_global_timeline, read_personal_timeline, read_post, reply,
 };
 use formal_twitter::schema::{accounts, follows, likes, posts, sessions};
-use formal_twitter::sessions::{Session, SessionOutcome, SessionStatus, resolve_session};
+use formal_twitter::sessions::{
+	Session, SessionOutcome, SessionStatus, resolve_session, revoke_session,
+};
 use formal_twitter::users::{Account, SignupOutcome, Visibility, find_account, register};
 use formal_twitter::web::bootstrap;
 
@@ -982,6 +984,278 @@ fn used_session_is_not_unused(case: SessionCase) -> TestResult {
 		!issued || row.is_some()
 	});
 	TestResult::from_bool(ok)
+}
+
+// ---------------------------------------------------------------------------
+// Logout: Step.logout (spec/Twitter.agda:675-687)
+// ---------------------------------------------------------------------------
+
+/// A generated logout world: accounts with random default visibility, session
+/// rows with unique sids whose usernames are drawn from the account alphabet
+/// (so the target's account exists — the DB side of `World.only-valid-sessions`
+/// and `ImplProofs.logout-session-belongs-to-account`), one designated target
+/// session forced `active` (the `Step.logout` hypothesis `World.session-at
+/// before sid ≡ active user`), a post fragment (`World.post-at` with derived
+/// likes/replies and the derived `World.newest-first`), and `World.follows`
+/// entries — every component the unchanged-clause of `Step.logout`
+/// (`spec/Twitter.agda:680-686`) quantifies over is populated, so "nothing
+/// else changed" is a real check.
+#[derive(Clone, Debug)]
+struct LogoutCase {
+	accounts: Vec<(String, String, Visibility)>,
+	sessions: Vec<(i64, String, bool)>,
+	target_sid: i64,
+	frag: WorldFragment,
+	follows: Vec<(String, String)>,
+}
+
+impl Arbitrary for LogoutCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let accounts: Vec<(String, String, Visibility)> =
+			unique_pairs(1 + usize::arbitrary(g) % 4, g)
+				.into_iter()
+				.map(|(u, p)| (u, p, random_visibility(g)))
+				.collect();
+		let mut sids = BTreeSet::new();
+		while sids.len() < usize::arbitrary(g) % 5 {
+			// `unsigned_abs` keeps the sid in 1..=6 (see `SessionCase`).
+			sids.insert(1 + ((i64::arbitrary(g).unsigned_abs() % 6) as i64));
+		}
+		let mut sessions: Vec<(i64, String, bool)> = sids
+			.iter()
+			.map(|&sid| {
+				(
+					sid,
+					accounts[usize::arbitrary(g) % accounts.len()].0.clone(),
+					u32::arbitrary(g) % 2 == 0,
+				)
+			})
+			.collect();
+		if sessions.is_empty() {
+			sessions.push((1, accounts[0].0.clone(), true));
+		}
+		// The target is the first session, forced `active`: the rule's first
+		// hypothesis is `World.session-at before sid ≡ active user`.
+		sessions[0].2 = true;
+		let target_sid = sessions[0].0;
+		// `World.follows` rows over the small-name alphabet (see
+		// `UnchangedPublishCase`).
+		let mut follows = Vec::new();
+		let mut seen = BTreeSet::new();
+		for _ in 0..(usize::arbitrary(g) % 6) {
+			let pair = (small_name(g), small_name(g));
+			if seen.insert(pair.clone()) {
+				follows.push(pair);
+			}
+		}
+		Self {
+			accounts,
+			sessions,
+			target_sid,
+			frag: WorldFragment::arbitrary(g),
+			follows,
+		}
+	}
+}
+
+fn seed_logout_case(conn: &mut SqliteConnection, case: &LogoutCase) {
+	for (u, p, v) in &case.accounts {
+		seed_account_with_visibility(conn, u, p, *v);
+	}
+	for (sid, u, active) in &case.sessions {
+		diesel::insert_into(sessions::table)
+			.values((
+				sessions::id.eq(*sid),
+				sessions::username.eq(u),
+				sessions::status.eq(if *active {
+					SessionStatus::Active
+				} else {
+					SessionStatus::Revoked
+				}),
+			))
+			.execute(conn)
+			.expect("seed session");
+	}
+	seed_fragment(conn, &case.frag);
+	for (follower, followee) in &case.follows {
+		diesel::insert_into(follows::table)
+			.values((
+				follows::follower.eq(follower),
+				follows::followee.eq(followee),
+			))
+			.execute(conn)
+			.expect("seed follows");
+	}
+}
+
+/// Mirrors `ImplProofs.logout-preserves-rest-of-world` (the projection of the
+/// unchanged-clause of `Step.logout`, `spec/Twitter.agda:680-686`) together
+/// with `logout-derives-success` / `logout-revokes-the-session` (the target
+/// flips to `revoked` — the observable outcome of the `success` rule). The
+/// world is observed through [`world_view`], the materialization of the spec's
+/// `World` record: revoking the target session leaves every other sid's
+/// `session-at`, every `account-at`, every `post-at` (with its derived
+/// `Post.likes` / `Post.replies`), every `World.follows` entry, and the
+/// derived `World.newest-first` identical before and after. Red until the
+/// logout implementation task (`revoke_session` is a stub).
+#[quickcheck]
+fn logout_revokes_only_the_given_session_preserves_rest_of_world(case: LogoutCase) -> TestResult {
+	let mut conn = mem();
+	seed_logout_case(&mut conn, &case);
+
+	let before = world_view(&mut conn);
+
+	revoke_session(&mut conn, case.target_sid).expect("revoking a valid session must not error");
+
+	let after = world_view(&mut conn);
+
+	// `session-at after sid ≡ revoked` (`logout-revokes-the-session`).
+	let target_revoked = after
+		.sessions
+		.iter()
+		.any(|r| r.id == case.target_sid && r.status == SessionStatus::Revoked);
+	// Every other sid is unchanged: the unchanged-clause instantiated at
+	// `other-sid ≢ sid` (`logout-preserves-rest-of-world`).
+	let other_sessions_unchanged = {
+		let b: Vec<Session> = before
+			.sessions
+			.iter()
+			.filter(|r| r.id != case.target_sid)
+			.cloned()
+			.collect();
+		let a: Vec<Session> = after
+			.sessions
+			.iter()
+			.filter(|r| r.id != case.target_sid)
+			.cloned()
+			.collect();
+		b == a
+	};
+	// accounts / posts (with derived likes and replies) / follows /
+	// newest-first: the function-equality components of the clause.
+	let rest_unchanged = after.accounts == before.accounts
+		&& after.posts == before.posts
+		&& after.follows == before.follows
+		&& after.newest_first == before.newest_first;
+
+	TestResult::from_bool(target_revoked && other_sessions_unchanged && rest_unchanged)
+}
+
+/// Mirrors `ImplProofs.logout-revokes-the-session`: after a successful
+/// logout the revoked sid has no valid-session witness
+/// (`¬ (∃[ acc ] ∃[ user ] ValidSession after sid acc user)`, via
+/// `revoked-session-has-no-witness`), so `resolve_session` maps it to
+/// `Expired` — the HTTP 401 `session_expired` of `spec/Interface.agda`. The
+/// pre-state is a `ValidSession` witness (`Active`: the generator draws
+/// session usernames from the account alphabet, the DB side of
+/// `World.only-valid-sessions` / `ImplProofs.logout-session-belongs-to-account`).
+/// Red until the logout implementation task (`revoke_session` is a stub).
+#[quickcheck]
+fn logout_revoked_session_resolves_expired(case: LogoutCase) -> TestResult {
+	let mut conn = mem();
+	seed_logout_case(&mut conn, &case);
+
+	// `World.session-at before sid ≡ active user` ∧ `World.account-at before
+	// user ≡ just acc`: the target resolves to the `ValidSession` witness.
+	let active_before = matches!(
+		resolve_session(&mut conn, case.target_sid).expect("resolve the target session"),
+		SessionOutcome::Active { .. }
+	);
+
+	revoke_session(&mut conn, case.target_sid).expect("revoking a valid session must not error");
+
+	// `World.session-at after sid ≡ revoked` ⇒ no witness ⇒ `Expired`.
+	let expired_after = resolve_session(&mut conn, case.target_sid).expect("resolve after revoke")
+		== SessionOutcome::Expired;
+
+	TestResult::from_bool(active_before && expired_after)
+}
+
+/// Mirrors `ImplProofs.logout-preserves-other-sessions`: a session
+/// `other-sid ≢ sid` that is valid before the logout is still valid after —
+/// the unchanged-clause instantiated at `other-sid` preserves `session-at`
+/// and `account-at`, so the `ValidSession` witness transports. Every other
+/// session row that resolves `Active` before still resolves `Active` after.
+/// Red until the logout implementation task (`revoke_session` is a stub).
+#[quickcheck]
+fn logout_preserves_other_valid_sessions(case: LogoutCase) -> TestResult {
+	let mut conn = mem();
+	seed_logout_case(&mut conn, &case);
+
+	// Other sessions that are valid (`Active`) before the logout.
+	let others_before: Vec<i64> = case
+		.sessions
+		.iter()
+		.filter(|(sid, ..)| *sid != case.target_sid)
+		.filter(|(sid, ..)| {
+			matches!(
+				resolve_session(&mut conn, *sid).expect("resolve a session"),
+				SessionOutcome::Active { .. }
+			)
+		})
+		.map(|(sid, ..)| *sid)
+		.collect();
+
+	revoke_session(&mut conn, case.target_sid).expect("revoking a valid session must not error");
+
+	// `ValidSession after other-sid acc user` for the same witness.
+	let others_still_active = others_before.iter().all(|sid| {
+		matches!(
+			resolve_session(&mut conn, *sid).expect("resolve a session"),
+			SessionOutcome::Active { .. }
+		)
+	});
+
+	TestResult::from_bool(others_still_active)
+}
+
+/// Mirrors `ImplProofs.logout-result-is-success-or-expired` (the `expired`
+/// disjunct) and the existing `ImplProofs.failed-access-preserves-world`: a
+/// `revoke-token sid` whose session is not valid — revoked, active without an
+/// account, or unused (`World.only-used-sids`: an id outside the generated
+/// range was never issued) — steps `before → before` with result `expired`:
+/// the stored world is byte-identical and the sid still resolves `Expired`.
+/// Red until the logout implementation task (`revoke_session` is a stub).
+#[quickcheck]
+fn logout_invalid_sid_is_expired_and_preserves_world(case: ExpiredPublishCase) -> TestResult {
+	let mut conn = mem();
+	for (u, p) in &case.accounts {
+		seed_account(&mut conn, u, p);
+	}
+	for (sid, u, active) in &case.sessions {
+		diesel::insert_into(sessions::table)
+			.values((
+				sessions::id.eq(*sid),
+				sessions::username.eq(u),
+				sessions::status.eq(if *active {
+					SessionStatus::Active
+				} else {
+					SessionStatus::Revoked
+				}),
+			))
+			.execute(&mut conn)
+			.expect("seed session");
+	}
+	for pid in &case.existing_post_ids {
+		seed_post_row(&mut conn, *pid);
+	}
+
+	let before = world_view(&mut conn);
+
+	revoke_session(&mut conn, case.query)
+		.expect("revoking must not error (the invalid path writes nothing)");
+
+	let after = world_view(&mut conn);
+
+	TestResult::from_bool(
+		after.sessions == before.sessions
+			&& after.accounts == before.accounts
+			&& after.posts == before.posts
+			&& after.follows == before.follows
+			&& after.newest_first == before.newest_first
+			&& resolve_session(&mut conn, case.query).expect("resolve the invalid sid")
+				== SessionOutcome::Expired,
+	)
 }
 
 // ---------------------------------------------------------------------------

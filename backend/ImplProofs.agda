@@ -2250,3 +2250,225 @@ unfollow-invalid-session-outcome ¬active
   (unfollow-user {follower = follower} vs _ _ _ _ _) =
   ⊥-elim (¬active (ValidSession.session-unchanged vs))
 unfollow-invalid-session-outcome ¬active (failed-access _) = refl , refl
+
+--------------------------------------------------------------------------------
+--  Logout: Step.logout (spec/Twitter.agda:675-687)
+--
+--  `Step.logout` is the only `Step` rule that turns `revoke-token sid` into
+--  `success`: `World.session-at before sid ≡ active user` becomes
+--  `World.session-at after sid ≡ revoked`, and the unchanged-clause (lines
+--  680-686) leaves every other sid's `session-at`, every `account-at`, every
+--  `post-at`, the whole `follows` relation, and `World.newest-first`
+--  untouched. A `revoke-token sid` whose session is not valid steps via
+--  `failed-access` (lines 462-466): `expired` with the world unchanged —
+--  session-validation failures are always `expired`, never `denied` (every
+--  `denied` rule in the spec presupposes `ValidSession`).
+--
+--  In the Rust backend revocation is a `sessions.status` flip
+--  (`active → revoked`): the `sessions` table's CHECK constraint
+--  `status IN ('active', 'revoked')` is the storage mechanism for the two
+--  stored `SessionStatus` constructors, and revoked ids are never reused
+--  (`AUTOINCREMENT`, `src/schema.rs`). The production function does not
+--  exist yet — `src/sessions.rs` implements only `resolve_session` — so the
+--  stub `sessions::revoke_session` and its tests are red until the logout
+--  implementation task; the spec-level existence proof is
+--  `revoke-token-exists` (spec/Proofs.agda:1166-1204), which builds the
+--  `after` world with `add-session-at session-at sid revoked` and applies
+--  exactly this rule.
+--
+--  The lemmas below are postulate-free inversions/projections of the
+--  `logout` constructor plus the existing session lemmas; none of them
+--  needs a new axiom, and none of them mentions anything outside the spec.
+--------------------------------------------------------------------------------
+
+-- Constructor disjointness of `SessionStatus` (spec/Twitter.agda:58-61):
+-- `revoked ≢ active user`. The same lemma lives in spec/Proofs.agda:157
+-- (`revoked≢active`), but that module is not imported here; the proof is
+-- the empty pattern match on the two distinct constructors.
+revoked≢active : ∀ {user : String} → revoked ≢ active user
+revoked≢active ()
+
+-- Flip an inequality: needed to instantiate the logout unchanged-clause
+-- (which requires `sid ≢ other-sid`) with a hypothesis of the form
+-- `other-sid ≢ sid`. Helper for `logout-preserves-other-sessions` below;
+-- mentions nothing from the spec on its own.
+≢-sym : ∀ {A : Set} {a b : A} → a ≢ b → b ≢ a
+≢-sym f e = f (sym e)
+
+-- The forward direction — the rule itself, applied to its hypotheses: the
+-- three premises of `Step.logout` (spec/Twitter.agda:675-687) — `session-at
+-- before sid ≡ active user`, `session-at after sid ≡ revoked`, and the
+-- unchanged-clause for every other sid — directly construct
+-- `Step before (revoke-token sid) after success`. The constructor's
+-- implicit `user` is determined by the first hypothesis. This is exactly
+-- what `spec/Proofs.agda`'s `revoke-token-exists` (lines 1166-1204)
+-- discharges for a concretely built `after` world; here the premises are
+-- arbitrary.
+--
+-- Property test: logout_revokes_only_the_given_session_preserves_rest_of_world
+-- (the target session flips to `revoked`; the step succeeds — the flip is
+-- the observable outcome of the `success` rule).
+logout-derives-success :
+  ∀ {before after : World} {sid : SessionId} {user : String} →
+  World.session-at before sid ≡ active user →
+  World.session-at after sid  ≡ revoked →
+  (∀ {other-sid} →
+    sid ≢ other-sid →
+    World.session-at before other-sid ≡ World.session-at after other-sid
+    ∧ World.account-at before         ≡ World.account-at after
+    ∧ World.post-at before            ≡ World.post-at after
+    ∧ World.follows before            ≡ World.follows after
+    ∧ World.newest-first before       ≡ World.newest-first after) →
+  Step before (revoke-token sid) after success
+logout-derives-success p q unchanged = logout p q unchanged
+
+-- Inversion of `Step` for `revoke-token`: the only rule concluding `success`
+-- for this command is `logout` (`failed-access` concludes `expired`; every
+-- other rule carries a different command), so any successful derivation
+-- exhibits the rule's three premises — in particular the session's user,
+-- which is the derivation's own implicit argument.
+--
+-- Property test: logout_revokes_only_the_given_session_preserves_rest_of_world
+-- (the premises are exactly what the DB-backed check observes: the target
+-- was `active`, becomes `revoked`, and nothing else changed).
+logout-success-comes-from-logout :
+  ∀ {before after : World} {sid : SessionId} →
+  Step before (revoke-token sid) after success →
+  ∃[ user ]
+    ( World.session-at before sid ≡ active user
+    ∧ World.session-at after sid  ≡ revoked
+    ∧ (∀ {other-sid} →
+        sid ≢ other-sid →
+        World.session-at before other-sid ≡ World.session-at after other-sid
+        ∧ World.account-at before         ≡ World.account-at after
+        ∧ World.post-at before            ≡ World.post-at after
+        ∧ World.follows before            ≡ World.follows after
+        ∧ World.newest-first before       ≡ World.newest-first after) )
+logout-success-comes-from-logout (logout {user = user} p q unchanged) =
+  user , (p , (q , unchanged))
+
+-- The unchanged-clause of `Step.logout` (spec/Twitter.agda:680-686),
+-- projected out — the logout counterpart of
+-- `publish-without-parent-preserves-rest-of-world` and
+-- `reply-preserves-rest-of-world`: besides flipping `sid` to `revoked`, a
+-- successful logout touches nothing else — every other sid's `session-at`,
+-- every `account-at`, every `post-at`, every `follows` entry, and
+-- `newest-first` are equal before and after. Pure inversion of the
+-- constructor's last argument.
+--
+-- Property test: logout_revokes_only_the_given_session_preserves_rest_of_world
+-- (every component the clause quantifies over is compared before/after via
+-- `world_view`).
+logout-preserves-rest-of-world :
+  ∀ {before after : World} {sid : SessionId} →
+  Step before (revoke-token sid) after success →
+  (∀ {other-sid} →
+    sid ≢ other-sid →
+    World.session-at before other-sid ≡ World.session-at after other-sid
+    ∧ World.account-at before         ≡ World.account-at after
+    ∧ World.post-at before            ≡ World.post-at after
+    ∧ World.follows before            ≡ World.follows after
+    ∧ World.newest-first before       ≡ World.newest-first after)
+logout-preserves-rest-of-world (logout _ _ unchanged) = unchanged
+
+-- The two outcomes of `revoke-token sid`: `success` (the `logout` rule —
+-- the world changed at `sid`), or `expired` with the world unchanged
+-- (`failed-access`, lines 462-466 — an invalid session writes nothing).
+-- There is no `denied` rule for this command: every `denied` rule in the
+-- spec presupposes `ValidSession`. This is the backend contract for the
+-- logout route: a valid session is revoked (`success`), an invalid one
+-- resolves to `SessionOutcome::Expired` and leaves the stored world
+-- untouched.
+--
+-- Property test: logout_invalid_sid_is_expired_and_preserves_world (the
+-- `expired` disjunct over generated invalid sids — revoked, active without
+-- an account, or unused — the world is byte-identical before/after and the
+-- sid still resolves `Expired`).
+logout-result-is-success-or-expired :
+  ∀ {before after : World} {sid : SessionId} {result : Result} →
+  Step before (revoke-token sid) after result →
+  result ≡ success ⊎ (after ≡ before ∧ result ≡ expired)
+logout-result-is-success-or-expired (logout _ _ _)    = inj₁ refl
+logout-result-is-success-or-expired (failed-access _) = inj₂ (refl , refl)
+
+-- Other sessions survive the logout: a session `other-sid ≢ sid` that is
+-- valid before is still valid after. The unchanged-clause instantiated at
+-- `other-sid` (via `≢-sym`) preserves `session-at` (`ValidSession.
+-- session-unchanged` transports through it) and `account-at` (congruence on
+-- the function equality transports `ValidSession.account-unchanged`); the
+-- witness is re-packaged with `valid-session`. Contrast `sid`, which the
+-- rule turns into `revoked` and which loses its witness
+-- (`logout-revokes-the-session` below).
+--
+-- Property test: logout_preserves_other_valid_sessions (every other session
+-- row that resolves `Active` before still resolves `Active` after).
+logout-preserves-other-sessions :
+  ∀ {before after : World} {sid other-sid : SessionId}
+    {acc : Account} {user : String} →
+  Step before (revoke-token sid) after success →
+  other-sid ≢ sid →
+  ValidSession before other-sid acc user →
+  ValidSession after other-sid acc user
+logout-preserves-other-sessions {user = user}
+  (logout _ _ unchanged) ne vs =
+  valid-session
+    (trans (sym (proj₁ (unchanged (≢-sym ne))))
+           (ValidSession.session-unchanged vs))
+    (trans (sym (cong (λ w → w user) (proj₁ (proj₂ (unchanged (≢-sym ne))))))
+           (ValidSession.account-unchanged vs))
+
+-- The revoked session's user had an account before the step: the first
+-- hypothesis of `Step.logout` is `session-at before sid ≡ active user`, and
+-- `World.only-valid-sessions` (spec/Twitter.agda:82-85) demands an account
+-- for every active session. The schema deliberately has no FK on
+-- `sessions.username` (the guarantee is behavioral), so this is the
+-- invariant the stored world must satisfy for the logout route to be well
+-- defined.
+--
+-- Property test: logout_revoked_session_resolves_expired (the pre-state of
+-- the test: the target session resolves `Active` — its username has an
+-- account — exactly because the generator draws session usernames from the
+-- account alphabet, the DB-side of `World.only-valid-sessions`).
+logout-session-belongs-to-account :
+  ∀ {before after : World} {sid : SessionId} →
+  Step before (revoke-token sid) after success →
+  ∃[ user ] ∃[ acc ] World.account-at before user ≡ just acc
+logout-session-belongs-to-account {before = before}
+  (logout {user = user} p _ _) =
+  user , World.only-valid-sessions before p
+
+-- After a successful logout the revoked sid has no valid-session witness:
+-- the rule's second hypothesis is `World.session-at after sid ≡ revoked`,
+-- and `revoked-session-has-no-witness` (line 448, the `revoked` branch of
+-- `can-have-valid-session`) turns that into
+-- `¬ (∃[ acc ] ∃[ user ] ValidSession after sid acc user)`. This is the
+-- spec content of "the token no longer resolves": the resolver maps it to
+-- `Expired` (`src/sessions.rs` branch 2), which `spec/Interface.agda`
+-- reports as HTTP 401 `session_expired`.
+--
+-- Property test: logout_revoked_session_resolves_expired (after the
+-- revoke, `resolve_session` on the target sid returns `Expired`).
+logout-revokes-the-session :
+  ∀ {before after : World} {sid : SessionId} →
+  Step before (revoke-token sid) after success →
+  ¬ (∃[ acc ] ∃[ user ] ValidSession after sid acc user)
+logout-revokes-the-session step =
+  revoked-session-has-no-witness
+    (proj₁ (proj₂ (proj₂ (logout-success-comes-from-logout step))))
+
+-- The step is not a no-op: `before ≢ after`. If `after ≡ before`, then
+-- congruence on `World.session-at … sid` would identify the rule's two
+-- session hypotheses — `active user ≡ revoked` — refuting constructor
+-- disjointness (`revoked≢active`). The storage counterpart: the `sessions`
+-- row's status actually flips from `active` to `revoked`; a successful
+-- logout that left every row untouched would contradict the rule.
+--
+-- Unit test: revoke_session_changes_the_session_status (the target row's
+-- status changes from `Active` to `Revoked` — the observable `before ≢ after`).
+logout-step-is-not-a-no-op :
+  ∀ {before after : World} {sid : SessionId} →
+  Step before (revoke-token sid) after success →
+  before ≢ after
+logout-step-is-not-a-no-op {sid = sid} (logout p q _) eq =
+  revoked≢active
+    (sym (trans (trans (sym p) (cong (λ w → World.session-at w sid) eq)) q))

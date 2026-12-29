@@ -33,7 +33,7 @@
 //! `ImplProofs.failed-access-preserves-world`.
 
 use diesel::prelude::*;
-use diesel::sql_types::Text;
+use diesel::sql_types::{BigInt, Text};
 
 use crate::schema::sessions;
 use crate::users::Account;
@@ -127,6 +127,40 @@ pub fn resolve_session(conn: &mut SqliteConnection, sid: i64) -> QueryResult<Ses
 	}
 }
 
+/// Revokes a session — the production side of `Step.logout`
+/// (`spec/Twitter.agda:675-687`): `World.session-at before sid ≡ active
+/// user` becomes `World.session-at after sid ≡ revoked` (a `sessions.status`
+/// flip `active → revoked`; the table's CHECK constraint
+/// `status IN ('active', 'revoked')` is the storage mechanism), and the
+/// rule's unchanged-clause (lines 680-686) leaves every other sid's
+/// `session-at`, every `account-at`, every `post-at`, the whole `follows`
+/// relation, and the derived `newest-first` untouched — the single-row
+/// `UPDATE` below writes exactly that row. The revoked sid then has no
+/// valid-session witness (`ImplProofs.revoked-session-has-no-witness` /
+/// `logout-revokes-the-session`), so `resolve_session` maps it to `Expired`.
+///
+/// The flip is ONE atomic statement, guarded by `status = 'active'` and the
+/// existence of an account for the session's username (the schema has no FK
+/// on `sessions.username`; `World.only-valid-sessions` is behavioral): an
+/// invalid sid — unused, already `revoked`, or `active` without an account —
+/// matches zero rows and writes nothing, the `failed-access` side of the
+/// route (`ImplProofs.logout-result-is-success-or-expired`,
+/// `failed-access-preserves-world`), with no TOCTOU between check and write.
+/// The return value distinguishes the two disjuncts of that lemma: `true`
+/// when the session was revoked (`success`), `false` when the sid was
+/// invalid (`expired`, world untouched).
+pub fn revoke_session(conn: &mut SqliteConnection, sid: i64) -> QueryResult<bool> {
+	let revoked = diesel::sql_query(
+		"UPDATE sessions SET status = 'revoked' \
+		 WHERE id = ? \
+		   AND status = 'active' \
+		   AND EXISTS (SELECT 1 FROM accounts WHERE accounts.username = sessions.username)",
+	)
+	.bind::<BigInt, _>(sid)
+	.execute(conn)?;
+	Ok(revoked > 0)
+}
+
 #[cfg(test)]
 mod tests {
 	use std::path::Path;
@@ -134,7 +168,7 @@ mod tests {
 	use diesel::prelude::*;
 	use diesel::sqlite::SqliteConnection;
 
-	use super::{Session, SessionOutcome, SessionStatus, resolve_session};
+	use super::{Session, SessionOutcome, SessionStatus, resolve_session, revoke_session};
 	use crate::db::establish;
 	use crate::schema::{accounts, sessions};
 	use crate::users::{Account, Visibility, find_account, register};
@@ -355,6 +389,70 @@ mod tests {
 			find_account(&mut conn, &username).expect("find account"),
 			Some(account),
 			"the resolved account must be the stored account-at of the session's username"
+		);
+	}
+
+	/// Mirrors `ImplProofs.logout-step-is-not-a-no-op` (cited by the logout
+	/// section of `ImplProofs.agda`): a successful logout steps `before →
+	/// after` with `before ≢ after` — the target session row's status
+	/// actually flips from `active` to `revoked`, while every other row is
+	/// untouched (the unchanged-clause of `Step.logout`,
+	/// `ImplProofs.logout-preserves-rest-of-world`).
+	#[test]
+	fn revoke_session_changes_the_session_status() {
+		let mut conn = mem();
+		register(&mut conn, "alice", "secret").expect("register alice");
+		register(&mut conn, "bob", "secret").expect("register bob");
+		seed_session(&mut conn, 1, "alice", SessionStatus::Active);
+		seed_session(&mut conn, 2, "bob", SessionStatus::Revoked);
+		assert!(
+			revoke_session(&mut conn, 1).expect("revoke an active session"),
+			"the valid session is revoked (the success disjunct)"
+		);
+		let rows = all_sessions(&mut conn);
+		assert_eq!(
+			rows[0].status,
+			SessionStatus::Revoked,
+			"the target flips to revoked"
+		);
+		assert_eq!(
+			rows[1].status,
+			SessionStatus::Revoked,
+			"the other row is untouched"
+		);
+	}
+
+	/// Mirrors the `expired` disjunct of
+	/// `ImplProofs.logout-result-is-success-or-expired` and
+	/// `ImplProofs.failed-access-preserves-world`: an invalid sid — already
+	/// `revoked`, unused, or `active` without an account — writes nothing
+	/// (the world is byte-identical) and still resolves `Expired`.
+	#[test]
+	fn revoke_session_invalid_sid_writes_nothing() {
+		let mut conn = mem();
+		register(&mut conn, "alice", "secret").expect("register alice");
+		// sid 1: already revoked; sid 2: active but no account for "carol"
+		// (the degenerate state the schema's missing FK allows); sid 3:
+		// unused (no row).
+		seed_session(&mut conn, 1, "alice", SessionStatus::Revoked);
+		seed_session(&mut conn, 2, "carol", SessionStatus::Active);
+		let before = all_sessions(&mut conn);
+		assert!(
+			!revoke_session(&mut conn, 1).expect("revoke a revoked session"),
+			"an already-revoked sid is not a success"
+		);
+		assert!(
+			!revoke_session(&mut conn, 3).expect("revoke an unused sid"),
+			"an unused sid is not a success"
+		);
+		assert!(
+			!revoke_session(&mut conn, 2).expect("revoke an account-less session"),
+			"an active session without an account is not a success"
+		);
+		assert_eq!(all_sessions(&mut conn), before, "the world is untouched");
+		assert_eq!(
+			resolve_session(&mut conn, 1).expect("resolve the revoked session"),
+			SessionOutcome::Expired
 		);
 	}
 }
