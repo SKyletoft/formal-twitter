@@ -153,52 +153,6 @@ fn like_insertion_preserves_unique_likes(case: LikeCase) -> TestResult {
 	TestResult::from_bool(unique_str(&after))
 }
 
-/// Fresh-id allocation, mirroring the schema's `AUTOINCREMENT` columns: each
-/// allocation returns an id outside the used set and extends it — the spec's
-/// `CreateNew` (`spec/Helpers.agda`), needed by `login` (which requires
-/// `session-at sid ≡ unused`) and by `PostIsNew`
-/// (`World.post-at before pid ≡ nothing`).
-fn allocate(used: &BTreeSet<i64>) -> (BTreeSet<i64>, i64) {
-	let sid = used.iter().next_back().map_or(0, |m| m + 1);
-	let mut used = used.clone();
-	used.insert(sid);
-	(used, sid)
-}
-
-#[derive(Clone, Debug)]
-struct AllocCase {
-	used: BTreeSet<i64>,
-}
-
-impl Arbitrary for AllocCase {
-	fn arbitrary(g: &mut Gen) -> Self {
-		let n = usize::arbitrary(g) % 10;
-		let mut used = BTreeSet::new();
-		while used.len() < n {
-			used.insert(i64::arbitrary(g) % 1000);
-		}
-		Self { used }
-	}
-}
-
-/// Mirrors `ImplProofs.allocations-distinct`: two successive fresh-id
-/// allocations never repeat an id, and each allocated id is fresh with
-/// respect to the used set at the time of allocation.
-#[quickcheck]
-fn successive_allocations_are_distinct(case: AllocCase) -> TestResult {
-	let AllocCase { used } = case;
-	let (used1, sid1) = allocate(&used);
-	let (_used2, sid2) = allocate(&used1);
-	TestResult::from_bool(
-		// first allocation is fresh w.r.t. the input used set
-		!used.contains(&sid1)
-			// allocations-distinct
-			&& sid1 != sid2
-			// second allocation is fresh w.r.t. the extended used set
-			&& !used1.contains(&sid2),
-	)
-}
-
 // ---------------------------------------------------------------------------
 // Users: Step.register (World.account-at)
 // ---------------------------------------------------------------------------
@@ -2140,6 +2094,106 @@ fn reply_prepends_fresh_pid_to_parent_replies_and_preserves_rest_of_world(
 			&& parent_updated
 			&& rest_unchanged,
 	)
+}
+
+/// A world whose parent post is unreadable by the session user, so
+/// `publish sid txt (just ppid)` must conclude `denied` with the world
+/// unchanged (`Step.failed-reply`, `spec/Twitter.agda:422-426`). The parent is
+/// made unreadable in one of the three spec ways: absent
+/// (`World.post-at before ppid ≡ nothing`), `deleted`
+/// (`Post.status post ≡ deleted`), or `followers-only` whose author the session
+/// user does not follow (`World.follows user author ≡ false`).
+#[derive(Clone, Debug)]
+struct FailedReplyCase {
+	session_username: String,
+	password: String,
+	/// 0 = absent parent, 1 = deleted parent, 2 = unfollowed followers-only.
+	kind: u8,
+	other_author: String,
+	parent_pid: i64,
+	text: String,
+}
+
+impl Arbitrary for FailedReplyCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let session_username = small_name(g);
+		let mut other_author = small_name(g);
+		if other_author == session_username {
+			// The unfollowed-followers-only case needs a *different* author.
+			other_author.push_str("-x");
+		}
+		Self {
+			session_username,
+			password: small_password(g),
+			kind: u8::arbitrary(g) % 3,
+			other_author,
+			// Far above any seeded id, so the parent is absent unless seeded.
+			parent_pid: 1000 + i64::arbitrary(g) % 100,
+			text: small_name(g),
+		}
+	}
+}
+
+const FAILED_REPLY_SID: i64 = 1;
+
+fn seed_failed_reply_case(conn: &mut SqliteConnection, case: &FailedReplyCase) {
+	seed_account_with_visibility(
+		conn,
+		&case.session_username,
+		&case.password,
+		Visibility::Everyone,
+	);
+	seed_active_session(conn, FAILED_REPLY_SID, &case.session_username);
+	// Absent parent: seed nothing for `parent_pid`.
+	if case.kind == 0 {
+		return;
+	}
+	let (visibility, status) = match case.kind {
+		// Deleted parent: `Post.status post ≡ deleted` is unreadable.
+		1 => (Visibility::Everyone, PostStatus::Deleted),
+		// Unfollowed followers-only parent: no follow row is seeded, so
+		// `World.follows user author ≡ false`.
+		_ => (Visibility::FollowersOnly, PostStatus::Live),
+	};
+	diesel::insert_into(posts::table)
+		.values((
+			posts::id.eq(case.parent_pid),
+			posts::author.eq(&case.other_author),
+			posts::text.eq("seed"),
+			posts::visibility.eq(visibility),
+			posts::status.eq(status),
+		))
+		.execute(conn)
+		.expect("seed unreadable parent");
+}
+
+/// Mirrors `ImplProofs.failed-reply-preserves-world` and
+/// `ImplProofs.failed-reply-denies-unreadable-parent`: replying to a parent the
+/// session user cannot read concludes `ReplyOutcome::Denied`
+/// (`Step.failed-reply`), leaves every world component byte-identical (the rule
+/// steps `before → before`, so no reply is stored and the parent's derived
+/// replies and `newest-first` are unchanged).
+#[quickcheck]
+fn failed_reply_denies_preserves_world_and_stores_no_reply(case: FailedReplyCase) -> TestResult {
+	let mut conn = mem();
+	seed_failed_reply_case(&mut conn, &case);
+	let before = world_view(&mut conn);
+
+	let outcome = reply(&mut conn, FAILED_REPLY_SID, &case.text, case.parent_pid)
+		.expect("replying with a valid session must not error");
+	let after = world_view(&mut conn);
+
+	// `Step.failed-reply` concludes `denied`.
+	let denied = outcome == ReplyOutcome::Denied;
+	// `Step.failed-reply` steps `before → before`: every component unchanged,
+	// which also means no reply row was stored (`after.posts == before.posts`).
+	let unchanged = after.posts == before.posts
+		&& after.newest_first == before.newest_first
+		&& after.accounts == before.accounts
+		&& after.sessions == before.sessions
+		&& after.follows == before.follows;
+
+	TestResult::from_bool(denied && unchanged)
 }
 
 /// A generated sequence of publishes by one valid session: random texts,

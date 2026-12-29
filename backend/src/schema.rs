@@ -27,7 +27,7 @@
 //! - enum-like `Visibility` / `PostStatus` / `SessionStatus`: TEXT + CHECK;
 //!   `unused` is row-absence in `sessions`, not a stored value.
 //! - fresh-id requirements (`PostIsNew`, `CreateNew`, login's `unused`):
-//!   `AUTOINCREMENT` never reuses ids (`allocations-distinct`).
+//!   `AUTOINCREMENT` never reuses ids (see `ImplProofs.post-is-new-≢-absent`).
 //!
 //! Deliberate omissions: no FK from `follows.followee` (the spec's
 //! `follow`/`unfollow` rules require no existence check on the followee), and

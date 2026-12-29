@@ -96,46 +96,6 @@ like-preserves-no-duplicate-likes u p uq
 ... | yes _ = uq
 ... | no ¬p = uniq-cons u (Post.likes p) ¬p uq
 
--- CreateNew (spec/Helpers.agda) is the spec's account of fresh id allocation:
--- each allocation returns an id outside the used set and extends that set.
--- The schema's AUTOINCREMENT columns (posts.id, sessions.id) implement such
--- an allocator; the spec needs freshness for login (which requires
--- World.session-at sid ≡ unused) and for Step.successful-post /
--- Step.successful-reply (PostIsNew: World.post-at before pid ≡ nothing).
---
--- Property test: successive_allocations_are_distinct.
-alloc-used : ∀ {type : Set} → CreateNew type → (type → Set) → type → Set
-alloc-used new used = proj₁ (proj₁ (new used))
-
-alloc-sid : ∀ {type : Set} → CreateNew type → (type → Set) → type
-alloc-sid new used = proj₂ (proj₁ (new used))
-
--- The id returned by an allocation is fresh with respect to the input used set.
-alloc-fresh :
-  ∀ {type : Set} {new : CreateNew type} {used : type → Set} →
-  ¬ (used (alloc-sid new used))
-alloc-fresh {type} {new} {used} with new used
-... | (used′ , sid) , fresh , _ , _ = fresh
-
--- The allocated id belongs to the extended used set.
-alloc-valid :
-  ∀ {type : Set} {new : CreateNew type} {used : type → Set} →
-  alloc-used new used (alloc-sid new used)
-alloc-valid {type} {new} {used} with new used
-... | (used′ , sid) , _ , valid , _ = valid
-
--- Two successive fresh-id allocations yield distinct ids: the id returned by
--- the second allocation is fresh with respect to the used set extended by the
--- first allocation, which contains the first id. Holds for both new-sid and
--- new-pid (the lemma is generic in the allocation function).
---
--- Property test: successive_allocations_are_distinct.
-allocations-distinct :
-  ∀ {type : Set} (new : CreateNew type) (used : type → Set) →
-  alloc-sid new (alloc-used new used) ≢ alloc-sid new used
-allocations-distinct new used eq =
-  alloc-fresh {new = new} {used = alloc-used new used}
-    (subst (alloc-used new used) (sym eq) (alloc-valid {new = new} {used = used}))
 
 --------------------------------------------------------------------------------
 --  User registration: World.account-at and Step.register
@@ -671,8 +631,7 @@ published-tweet-has-fresh-pid {before} {after} {sid} {txt} {pid}
 -- Two successive parentless publishes allocate distinct pids: the second pid
 -- is fresh with respect to the world after the first publish
 -- (`PostIsNew.was-absent`), which already stores the first post
--- (`PostIsNew.is-present`). This is the publish-specific instance of
--- `allocations-distinct`; the property test checks it for every pair of a
+-- (`PostIsNew.is-present`). The property test checks this for every pair of a
 -- generated publish sequence (and its iterated generalizations).
 --
 -- Property tests: successive_publishes_allocate_fresh_pids,
@@ -794,8 +753,7 @@ data PublishChain : World → List PostId → List String → World → Set₁ w
 
 -- A pid a publish allocates (`PostIsNew.was-absent`: the pid has no post in the
 -- world the publish starts from) is never a pid that already has a post in that
--- same world. (Publish-specific instance of `allocations-distinct`, stated
--- against a stored post instead of a used set.)
+-- same world. (Stated against a stored post instead of a used set.)
 post-is-new-≢-absent :
   ∀ {before after : World} {pid pid' : PostId} {p p' : Post} →
   PostIsNew before after pid p →
@@ -844,8 +802,8 @@ chain-pids-fresh-after chain-done _ ()
 
 -- Sequence-level freshness: every pid of an arbitrary publish chain is
 -- distinct (`World.no-duplicate-posts` on the allocated ids). This is the
--- generalization of `successive-publishes-allocate-distinct-pids` (itself the
--- publish instance of `allocations-distinct`) from two publishes to n, by
+-- generalization of `successive-publishes-allocate-distinct-pids` from two
+-- publishes to n, by
 -- induction over `PublishChain`: the head step stores its post in the world the
 -- tail chain starts from, so `chain-pids-fresh-after` puts the head pid outside
 -- the tail pids.
@@ -1114,6 +1072,34 @@ reply-has-fresh-pid :
 reply-has-fresh-pid {pid = pid} (successful-reply _ pin _ _ _ _ _ _ _ _) =
   PostIsNew.was-absent pin ,
   (λ eq → nothing≢just (trans (sym eq) (PostIsNew.is-present pin)))
+
+-- `Step.failed-reply` (`spec/Twitter.agda:422-426`) is the only `Step`
+-- constructor concluding a `publish … (just ppid)` with `denied`, so this is an
+-- inversion of the rule: a denied reply steps `before → before`, leaving the
+-- world — and hence every stored reply — unchanged.
+--
+-- Property test: failed_reply_denies_preserves_world_and_stores_no_reply.
+failed-reply-preserves-world :
+  ∀ {before after : World} {sid : SessionId} {txt : String} {ppid : PostId} →
+  Step before (publish sid txt (just ppid)) after denied →
+  after ≡ before
+failed-reply-preserves-world (failed-reply _ _) = refl
+
+-- With a valid session and an unreadable parent (`¬ CanReadPost before sid
+-- ppid`) the reply command concludes `denied` with the world unchanged. This is
+-- the hypothesis pair the property test sets up: an absent, `deleted`, or
+-- unfollowed `followers-only` parent is exactly `¬ CanReadPost`, by
+-- `not-can-read-post-missing` / `not-can-read-post-deleted` /
+-- `not-can-read-post-unfollowed-followers-only`.
+--
+-- Property test: failed_reply_denies_preserves_world_and_stores_no_reply.
+failed-reply-denies-unreadable-parent :
+  ∀ {before : World} {sid : SessionId} {txt : String} {ppid : PostId}
+    {acc : Account} {user : String} →
+  ValidSession before sid acc user →
+  ¬ CanReadPost before sid ppid →
+  Step before (publish sid txt (just ppid)) before denied
+failed-reply-denies-unreadable-parent vs ncpr = failed-reply vs ncpr
 
 --------------------------------------------------------------------------------
 --  Wire layer of `POST /api/post-tweet` (spec/Interface.agda)
