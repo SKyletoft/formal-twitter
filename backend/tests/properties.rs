@@ -779,6 +779,68 @@ fn no_duplicate_replies_holds_for_generated_worlds(frag: WorldFragment) -> TestR
 	TestResult::from_bool(no_duplicates)
 }
 
+/// A generated post-id world for `World.only-used-pids`
+/// (`spec/Twitter.agda:74-77`): a set of unique post ids drawn from 1..=10 —
+/// the seeded rows, `World.used-post-ids` — with the probe universe 1..=20
+/// (the `used_session_is_not_unused` convention) supplying the
+/// guaranteed-unused ids 11..=20 (`¬ World.used-post-ids`).
+#[derive(Clone, Debug)]
+struct PostIdCase {
+	/// The seeded post ids: unique, in 1..=10.
+	ids: Vec<i64>,
+}
+
+impl Arbitrary for PostIdCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let mut ids = BTreeSet::new();
+		while ids.len() < usize::arbitrary(g) % 10 {
+			// `unsigned_abs` keeps the id in 1..=10: Rust's `%` on a negative
+			// `i64` yields a negative remainder (see `SessionCase`).
+			ids.insert(1 + ((i64::arbitrary(g).unsigned_abs() % 10) as i64));
+		}
+		Self {
+			ids: ids.into_iter().collect(),
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.used-post-ids-resolve` and
+/// `ImplProofs.unused-post-ids-absent`, both directions of
+/// `World.only-used-pids` (`spec/Twitter.agda:74-77`): over a fresh database
+/// seeded with a random set of post ids, every used id resolves to a stored
+/// post (`post-at pid ≢ nothing`) and every id without a stored row resolves
+/// to nothing (`post-at pid ≡ nothing`). The check runs over the whole probe
+/// universe (the seeded ids 1..=10 and the guaranteed-unused ids 11..=20), so
+/// both directions are exercised for every id of the generated world — the
+/// post-side counterpart of `used_session_is_not_unused`.
+#[quickcheck]
+fn only_used_pids_holds_for_seeded_worlds(case: PostIdCase) -> TestResult {
+	let mut conn = mem();
+	for pid in &case.ids {
+		seed_post_row(&mut conn, *pid);
+	}
+
+	// `World.used-post-ids` for the generated world: exactly the seeded ids.
+	let used: BTreeSet<i64> = case.ids.iter().copied().collect();
+
+	// Forward direction (`used-post-ids pid → post-at pid ≢ nothing`): every
+	// seeded id resolves to a stored post.
+	let used_resolve = case
+		.ids
+		.iter()
+		.all(|pid| published_post(&mut conn, *pid).is_some());
+
+	// Backward direction (`¬ used-post-ids pid → post-at pid ≡ nothing`):
+	// every id of the probe universe without a stored row resolves to nothing —
+	// the guaranteed-unused ids 11..=20 and any seeded-universe id that was
+	// not seeded.
+	let unused_absent = (1i64..=20)
+		.filter(|pid| !used.contains(pid))
+		.all(|pid| published_post(&mut conn, pid).is_none());
+
+	TestResult::from_bool(used_resolve && unused_absent)
+}
+
 /// Enum values drawn from an alphabet that includes both the spec's
 /// constructors and illegal strings, so both acceptance and rejection get
 /// exercised.

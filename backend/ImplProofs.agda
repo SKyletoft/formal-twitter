@@ -2634,3 +2634,96 @@ time-passes-result-is-success-or-expired :
   result ≡ success ⊎ (after ≡ before ∧ result ≡ expired)
 time-passes-result-is-success-or-expired (session-timeout _ _) = inj₁ refl
 time-passes-result-is-success-or-expired (failed-access _)     = inj₂ (refl , refl)
+--------------------------------------------------------------------------------
+--  World.only-used-pids: used post ids ↔ stored posts
+--  (spec/Twitter.agda:74-77)
+--
+--  The invariant has two directions: a used post id has a stored post
+--  (`used-post-ids pid → post-at pid ≢ nothing`), and a post id with no stored
+--  post is unused (`¬ used-post-ids pid → post-at pid ≡ nothing`). In the Rust
+--  backend `World.used-post-ids` is row-existence in the `posts` table and
+--  `World.post-at` is the row lookup (`tests/properties.rs::published_post`),
+--  so the invariant says the lookup resolves exactly the seeded ids.
+--
+--  Property test: only_used_pids_holds_for_seeded_worlds seeds a random set of
+--  post ids into a fresh SQLite database and checks both directions over the
+--  whole probe universe (the seeded ids 1..=10 and the guaranteed-unused ids
+--  11..=20), mirroring `used-session-is-not-unused` for sessions.
+--------------------------------------------------------------------------------
+
+-- The forward direction: a used post id resolves to a stored post. The proof
+-- is the first projection of the invariant packaged in every `World`, exactly
+-- as the test's seeded-id assertions check it.
+--
+-- Property test: only_used_pids_holds_for_seeded_worlds (the seeded-id side).
+used-post-ids-resolve :
+  ∀ {w : World} {pid : PostId} →
+  World.used-post-ids w pid →
+  World.post-at w pid ≢ nothing
+used-post-ids-resolve {w} {pid} used =
+  proj₁ (World.only-used-pids w {pid}) used
+
+-- The backward direction: a post id with no stored post is not used — an
+-- absent row in the `posts` table is exactly `¬ used-post-ids` in the
+-- encoding. The proof is the second projection, the test's unseeded-id side.
+--
+-- Property test: only_used_pids_holds_for_seeded_worlds (the unseeded-id side).
+unused-post-ids-absent :
+  ∀ {w : World} {pid : PostId} →
+  ¬ World.used-post-ids w pid →
+  World.post-at w pid ≡ nothing
+unused-post-ids-absent {w} {pid} ¬used =
+  proj₂ (World.only-used-pids w {pid}) ¬used
+
+-- The equivalence, both directions packaged as the invariant states it:
+-- `used-post-ids pid ↔ post-at pid ≢ nothing`.
+only-used-pids-equivalence :
+  ∀ {w : World} {pid : PostId} →
+  (World.used-post-ids w pid → World.post-at w pid ≢ nothing)
+  ∧ (World.post-at w pid ≡ nothing → ¬ World.used-post-ids w pid)
+only-used-pids-equivalence {w} {pid} =
+  used-post-ids-resolve {w} {pid} ,
+  λ eq used → used-post-ids-resolve {w} {pid} used eq
+
+-- The storage-level counterpart of the property test: over raw stored data the
+-- used-post-id set is exactly the ids of the `posts` table, which are exactly
+-- the derived `World.newest-first` (`SELECT id FROM posts ORDER BY id DESC`) —
+-- posts are never removed (`delete` only flips `status`,
+-- `spec/Twitter.agda:429-458`), so row-existence and list membership coincide.
+-- Both directions hold for the stored data: every used id resolves to a stored
+-- row, and every id without a row is unused.
+--
+-- Property test: only_used_pids_holds_for_seeded_worlds (the test's seeded
+-- world is exactly such a `StoredPosts`: `sp-post-at` is the row lookup and
+-- `sp-newest-first` the derived list).
+sp-only-used-pids : StoredPosts → Set
+sp-only-used-pids sp =
+  (∀ {pid} → pid ∈ StoredPosts.sp-newest-first sp →
+     StoredPosts.sp-post-at sp pid ≢ nothing)
+  ∧ (∀ {pid} → StoredPosts.sp-post-at sp pid ≡ nothing →
+       pid ∉ StoredPosts.sp-newest-first sp)
+
+-- The schema's guarantees discharge it: the primary key on `posts.id` and the
+-- derived list give `sp-only-valid-posts` (every listed id has a stored row),
+-- whose witness refutes the `nothing` side of the first direction, and whose
+-- contrapositive is the second.
+--
+-- Property test: only_used_pids_holds_for_seeded_worlds.
+sp-only-used-pids-holds :
+  ∀ {sp : StoredPosts} →
+  sp-only-valid-posts sp →
+  sp-only-used-pids sp
+sp-only-used-pids-holds {sp} ov = resolve , absent
+  where
+    resolve :
+      ∀ {pid} →
+      pid ∈ StoredPosts.sp-newest-first sp →
+      StoredPosts.sp-post-at sp pid ≢ nothing
+    resolve {pid} pid∈ eq =
+      ⊥-elim (nothing≢just (trans (sym eq) (proj₂ (ov {pid} pid∈))))
+    absent :
+      ∀ {pid} →
+      StoredPosts.sp-post-at sp pid ≡ nothing →
+      pid ∉ StoredPosts.sp-newest-first sp
+    absent {pid} eq pid∈ =
+      ⊥-elim (nothing≢just (trans (sym eq) (proj₂ (ov {pid} pid∈))))
