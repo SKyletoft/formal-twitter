@@ -69,16 +69,16 @@ record World : Set₁ where
     follows      : String → String     → Bool
     newest-first : List PostId
 
-    used-post-ids : PostId → Set
-    used-session-ids : SessionId → Set
+    used-post-ids : List PostId
+    used-session-ids : List SessionId
     only-used-pids :
       ∀ {pid} →
-      (used-post-ids pid → post-at pid ≢ nothing)
-      ∧ (¬ (used-post-ids pid) → post-at pid ≡ nothing)
+      (pid ∈ used-post-ids → post-at pid ≢ nothing)
+      ∧ (pid ∉ used-post-ids → post-at pid ≡ nothing)
     only-used-sids :
       ∀ {sid} →
-      (used-session-ids sid → session-at sid ≢ unused)
-      ∧ (¬ (used-session-ids sid) → session-at sid ≡ unused)
+      (sid ∈ used-session-ids → session-at sid ≢ unused)
+      ∧ (sid ∉ used-session-ids → session-at sid ≡ unused)
     only-valid-sessions :
       ∀ {sid username} →
       session-at sid ≡ active username →
