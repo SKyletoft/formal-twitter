@@ -1259,6 +1259,92 @@ fn logout_invalid_sid_is_expired_and_preserves_world(case: ExpiredPublishCase) -
 }
 
 // ---------------------------------------------------------------------------
+// Session timeout: time-passes (Step.session-timeout, spec/Twitter.agda:689-700)
+// ---------------------------------------------------------------------------
+
+/// Mirrors the `ImplProofs` session-timeout lemmas for `Step.session-timeout`
+/// (`spec/Twitter.agda:689-700` — the rule the task calls `Step.logout-all`;
+/// no such constructor exists in the spec): the sweep revokes every session
+/// that is `active user` before it
+/// (`session-timeout-revokes-every-active-session`,
+/// `session-timeout-leaves-no-active-behind`), so no `active` session row
+/// remains afterwards, and the unchanged clause leaves `account-at`,
+/// `post-at`, `follows`, and `newest-first` untouched
+/// (`session-timeout-preserves-rest-of-world`); every swept sid then has no
+/// valid-session witness, so `resolve_session` maps it to `Expired`
+/// (`session-timeout-revoked-session-resolves-expired`, via
+/// `revoked-session-has-no-witness`). The sweep runs through the production
+/// revocation primitive `revoke_session` — there is no production
+/// `time-passes` function yet (this task adds tests and proofs only).
+/// Reuses `LogoutCase`: its session rows (usernames drawn from the account
+/// alphabet, so every active row has an account and `revoke_session` flips
+/// all of them) plus the post fragment and follows populate every component
+/// the unchanged clause quantifies over; `target_sid` is unused — the sweep
+/// has no designated target.
+#[quickcheck]
+fn session_timeout_revokes_every_active_session_preserves_rest_of_world(
+	case: LogoutCase,
+) -> TestResult {
+	let mut conn = mem();
+	seed_logout_case(&mut conn, &case);
+
+	let before = world_view(&mut conn);
+
+	// The sweep: revoke every active session — the DB-side of the rule's
+	// first hypothesis (`World.session-at before sid ≡ active user` ⇒
+	// `World.session-at after sid ≡ revoked`).
+	let swept: Vec<i64> = before
+		.sessions
+		.iter()
+		.filter(|r| r.status == SessionStatus::Active)
+		.map(|r| r.id)
+		.collect();
+	for sid in &swept {
+		revoke_session(&mut conn, *sid)
+			.expect("revoking an active session with an account must not error");
+	}
+
+	let after = world_view(&mut conn);
+
+	// No `active` session row remains (`session-timeout-leaves-no-active-behind`).
+	let no_active_left = after
+		.sessions
+		.iter()
+		.all(|r| r.status == SessionStatus::Revoked);
+	// Every previously active sid is now `revoked` (the first hypothesis, per sid).
+	let swept_revoked = swept.iter().all(|sid| {
+		after
+			.sessions
+			.iter()
+			.any(|r| r.id == *sid && r.status == SessionStatus::Revoked)
+	});
+	// Sessions whose status the sweep does not change (the `revoked` rows) are
+	// untouched — the antecedent of the unchanged clause
+	// (`session-timeout-preserves-rest-of-world`).
+	let untouched_revoked = before
+		.sessions
+		.iter()
+		.filter(|r| r.status == SessionStatus::Revoked)
+		.all(|r| after.sessions.iter().any(|a| a == r));
+	// `account-at`, `post-at` (with derived likes/replies), `follows`, and
+	// `newest-first`: the components the unchanged clause leaves equal.
+	let rest_unchanged = after.accounts == before.accounts
+		&& after.posts == before.posts
+		&& after.follows == before.follows
+		&& after.newest_first == before.newest_first;
+	// Every swept sid now resolves `Expired` — no valid-session witness after
+	// the sweep (`revoked-session-has-no-witness`).
+	let swept_expired = swept.iter().all(|sid| {
+		resolve_session(&mut conn, *sid).expect("resolve a swept session")
+			== SessionOutcome::Expired
+	});
+
+	TestResult::from_bool(
+		no_active_left && swept_revoked && untouched_revoked && rest_unchanged && swept_expired,
+	)
+}
+
+// ---------------------------------------------------------------------------
 // Publishing tweets: publish sid txt nothing (Step.successful-post / failed-access)
 // ---------------------------------------------------------------------------
 

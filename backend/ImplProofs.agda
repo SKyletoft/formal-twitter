@@ -2472,3 +2472,165 @@ logout-step-is-not-a-no-op :
 logout-step-is-not-a-no-op {sid = sid} (logout p q _) eq =
   revoked≢active
     (sym (trans (trans (sym p) (cong (λ w → World.session-at w sid) eq)) q))
+
+--------------------------------------------------------------------------------
+--  Session timeout: time-passes (Step.session-timeout, spec/Twitter.agda:689-700)
+--
+--  The loop task calls this rule `Step.logout-all`, but no such constructor
+--  exists in the spec; the matching rule is `Step.session-timeout` (lines
+--  689-700), concluded by the `time-passes` command: its first hypothesis
+--  sweeps every session that is `active user` before the step to `revoked`
+--  after it, and its second clause leaves `account-at`, `post-at`,
+--  `follows`, and `newest-first` equal before and after for every sid whose
+--  session status the sweep does not change. There are no expiry timestamps
+--  in the spec (`src/sessions.rs` module doc): revocation is a sweep, so
+--  "expired" means revoked/unknown, not time-based.
+--
+--  Note the shape of the second clause: it is a curried chain
+--  `session-at unchanged → account-at unchanged → post-at unchanged →
+--  follows unchanged → newest-first unchanged` whose conclusion is the
+--  `newest-first` equality (spec/Proofs.agda:1319 discharges it with `refl`
+--  for the concretely built world), so the inversions below project the
+--  chain itself, and the forward lemma below takes the four equalities as
+--  hypotheses — together they bracket the rule the task describes:
+--  "all active sessions become `revoked`, accounts/posts/follows/
+--  newest-first unchanged ⇒ `Step before time-passes after success`".
+--
+--  The Rust backend has no production `time-passes` function yet (this task
+--  adds tests and proofs only): the property test performs the sweep with
+--  the production revocation primitive `sessions::revoke_session` and
+--  observes the rule's two hypotheses through `world_view`. The spec-level
+--  existence proof is `time-passes-exists` (spec/Proofs.agda:1309-1337),
+--  which builds the `after` world with `revoke-all` (active → revoked,
+--  unused/revoked unchanged, spec/Proofs.agda:691-702) and applies exactly
+--  this rule.
+--
+--  The lemmas below are postulate-free derivations/inversions of the
+--  `session-timeout` constructor plus the existing session lemmas; none of
+--  them needs a new axiom, and none of them mentions anything outside the
+--  spec.
+--------------------------------------------------------------------------------
+
+-- The rule itself, applied to its hypotheses: the sweep hypothesis (every
+-- `active user` session before the step is `revoked` after it) together with
+-- the unchanged components (`account-at`, `post-at`, `follows`,
+-- `newest-first`) directly construct `Step before time-passes after success`
+-- — the constructor's second premise is the curried chain above, discharged
+-- by returning the `newest-first` equality. This is exactly what
+-- `spec/Proofs.agda`'s `time-passes-exists` (lines 1309-1337) discharges for
+-- the concretely built `revoke-all` world; here the hypotheses are arbitrary.
+--
+-- Property test: session_timeout_revokes_every_active_session_preserves_rest_of_world
+-- (the sweep's per-sid effect and the untouched components are exactly what
+-- the DB-backed check observes).
+session-timeout-derives-success :
+  ∀ {before after : World} →
+  (∀ {sid user} →
+    World.session-at before sid ≡ active user →
+    World.session-at after sid  ≡ revoked) →
+  World.account-at before     ≡ World.account-at after →
+  World.post-at before        ≡ World.post-at after →
+  World.follows before        ≡ World.follows after →
+  World.newest-first before   ≡ World.newest-first after →
+  Step before time-passes after success
+session-timeout-derives-success p a po f nf = session-timeout p (λ { sid } _ _ _ _ → nf)
+
+-- Inversion of the sweep hypothesis: any derivation of
+-- `Step before time-passes after success` exhibits the rule's first premise —
+-- every sid that is `active user` before the step is `revoked` after it.
+-- This is the spec content of "no `active` session rows remain": every
+-- previously active row is flipped by the sweep, and the sweep touches
+-- nothing else.
+--
+-- Property test: session_timeout_revokes_every_active_session_preserves_rest_of_world
+-- (every session `Active` before the sweep is `Revoked` after it).
+session-timeout-revokes-every-active-session :
+  ∀ {before after : World} →
+  Step before time-passes after success →
+  ∀ {sid : SessionId} {user : String} →
+  World.session-at before sid ≡ active user →
+  World.session-at after sid  ≡ revoked
+session-timeout-revokes-every-active-session (session-timeout p _) = p
+
+-- The derived "no active session remains" for the sessions the sweep
+-- touches: a sid that is `active user` before the step is `revoked` after it
+-- (previous lemma), and `revoked ≢ active user` (constructor disjointness,
+-- `revoked≢active`), so it is no longer `active` after the step. The scope
+-- matters: the rule's premises constrain only previously active sessions;
+-- the constructed `after` world of `time-passes-exists` (`revoke-all`:
+-- active → revoked, unused/revoked unchanged) leaves no active session at
+-- all, but an arbitrary derivation of the rule need not.
+--
+-- Property test: session_timeout_revokes_every_active_session_preserves_rest_of_world
+-- (no session row with status `Active` remains after the sweep).
+session-timeout-leaves-no-active-behind :
+  ∀ {before after : World} {sid : SessionId} {user : String} →
+  Step before time-passes after success →
+  World.session-at before sid ≡ active user →
+  World.session-at after sid ≢ active user
+session-timeout-leaves-no-active-behind step p e =
+  revoked≢active
+    (trans (sym (session-timeout-revokes-every-active-session step p)) e)
+
+-- Inversion of the "everything else unchanged" clause (lines 693-699),
+-- projected out — the timeout counterpart of
+-- `logout-preserves-rest-of-world`: every derivation of the step carries the
+-- chain "for every sid, if the session status is unchanged then
+-- `account-at`, `post-at`, `follows`, and `newest-first` are unchanged".
+-- In the concrete `after` world of `time-passes-exists` all four equalities
+-- hold by `refl` (`revoke-all` touches only `session-at`), so for every sid
+-- the sweep does not flip the clause delivers the unchanged components —
+-- the revoked rows of the stored world are exactly those sids.
+--
+-- Property test: session_timeout_revokes_every_active_session_preserves_rest_of_world
+-- (accounts, posts with derived likes/replies, follows, and newest-first are
+-- identical before and after; every `Revoked` row is untouched).
+session-timeout-preserves-rest-of-world :
+  ∀ {before after : World} →
+  Step before time-passes after success →
+  (∀ {sid} →
+    World.session-at before sid ≡ World.session-at after sid →
+    World.account-at before     ≡ World.account-at after →
+    World.post-at before        ≡ World.post-at after →
+    World.follows before        ≡ World.follows after →
+    World.newest-first before   ≡ World.newest-first after)
+session-timeout-preserves-rest-of-world (session-timeout _ q) = q
+
+-- After the sweep a previously active sid has no valid-session witness: the
+-- sweep hypothesis turns `session-at before sid ≡ active user` into
+-- `session-at after sid ≡ revoked`, and `revoked-session-has-no-witness`
+-- (line 448, the `revoked` branch of `can-have-valid-session`) turns that
+-- into `¬ (∃[ acc ] ValidSession after sid acc user)`. This is the spec
+-- content of "the token no longer resolves": the resolver maps it to
+-- `Expired` (`src/sessions.rs` branch 2), which `spec/Interface.agda`
+-- reports as HTTP 401 `session_expired`.
+--
+-- Property test: session_timeout_revokes_every_active_session_preserves_rest_of_world
+-- (every swept sid resolves `Expired` after the sweep).
+session-timeout-revoked-session-resolves-expired :
+  ∀ {before after : World} {sid : SessionId} {user : String} →
+  Step before time-passes after success →
+  World.session-at before sid ≡ active user →
+  ¬ (∃[ acc ] ValidSession after sid acc user)
+session-timeout-revoked-session-resolves-expired {user = user} step p (acc , vs) =
+  revoked-session-has-no-witness
+    (session-timeout-revokes-every-active-session step p)
+    (acc , user , vs)
+
+-- The two outcomes of `time-passes`: `success` (the `session-timeout`
+-- rule — the sweep), or `expired` with the world unchanged (`failed-access`,
+-- lines 462-466 — vacuously applicable here because
+-- `extract-sid time-passes ≡ nothing`, spec/Twitter.agda:204, so its
+-- premise `nothing ≡ just sid → …` is refutable by `nothing≢just`). There
+-- is no `denied` rule for this command: every `denied` rule in the spec
+-- presupposes `ValidSession`.
+--
+-- Property test: session_timeout_revokes_every_active_session_preserves_rest_of_world
+-- (the sweep's outcome is the success side: no active rows remain and the
+-- world's non-session components are byte-identical).
+time-passes-result-is-success-or-expired :
+  ∀ {before after : World} {result : Result} →
+  Step before time-passes after result →
+  result ≡ success ⊎ (after ≡ before ∧ result ≡ expired)
+time-passes-result-is-success-or-expired (session-timeout _ _) = inj₁ refl
+time-passes-result-is-success-or-expired (failed-access _)     = inj₂ (refl , refl)
