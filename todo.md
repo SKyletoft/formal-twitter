@@ -51,6 +51,7 @@
 - [ ] Serve the `frontend/modern/app.js` and `frontend/modern/style.css` assets from the Rocket backend alongside `/` (e.g. routes returning the file contents with correct `Content-Type`), keeping the server reentrant and able to start from an existing database.
 - [ ] Update `frontend/modern/` (`app.js`, `index.html`) to work against the backend API currently implemented per `spec/Interface.agda` (`POST /api/post-tweet`, `POST /api/private-timeline`), removing or disabling calls to endpoints the backend does not implement.
 - [ ] Add HTTP integration tests in `backend/tests/` (following the existing test-harness style in `backend/tests/network.rs`) verifying that `GET /classic` redirects to `/classic/`, and that `GET /classic/`, `GET /classic/app.js`, and `GET /classic/style.css` serve the classic frontend's HTML/JS/CSS with the correct content types and bodies.
+
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
 - [x] Add posts/tweets table definition to schema.rs
