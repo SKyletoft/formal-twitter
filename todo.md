@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Look at the latest commit on master, newly rebased into this history, and adjust any affected "Need Spec Fix"es.
 - [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the full test suite, confirming the new delete proofs and property tests pass.
 - [ ] Prove the like/unlike steps in `backend/ImplProofs.agda`: `Step.successful-like` adds the session user to the post's likes only when absent (preserving `uniq (Post.likes post)` and leaving all other posts/accounts/sessions/follows unchanged), and `Step.successful-unlike` removes the user from likes when present, with denied cases for missing/unreadable posts (`spec/Twitter.agda:586-640`); add matching property tests and verify postulate-free typecheck in the Nix devShell.
 - [ ] Prove the follow/unfollow steps in `backend/ImplProofs.agda`: `Step.successful-follow` updates `World.follows` via `add-follower` and leaves accounts, sessions, posts, and likes unchanged; `Step.successful-unfollow` uses `remove-follower` analogously; denied cases for invalid sessions and self-follows per `spec/Twitter.agda:654-667`; add matching property tests and verify postulate-free typecheck in the Nix devShell.
@@ -128,6 +127,7 @@
 - [x] Verify in the Nix devShell: postulate-free Agda typecheck of `backend/ImplProofs.agda` (e.g. `agda --safe` / check no `postulate`), `cargo test` including the new property tests, `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`.
 - [x] Prove `Step.failed-reply` in `backend/ImplProofs.agda`: replying to a nonexistent parent or a parent unreadable by the session user yields `denied` with the world unchanged and no reply stored (`spec/Twitter.agda:423-425`); add matching QuickCheck property tests in `backend/tests/properties.rs` and verify postulate-free typecheck in the Nix devShell.
 - [x] Resolve the spec gap for deleting an already-deleted post: the `delete-post` rule at spec/Twitter.agda:428-447 has no `Post.status post ≡ live` precondition, so the current spec makes deleting an already-deleted post a successful no-op (`after ≡ before`, `success`) rather than a denial, contradicting the task's "denied" claim; propose the needed spec fix (add the liveness precondition to `delete-post`, or add a `failed-delete-already-deleted` rule) without editing any file under `spec/`.
+- [x] Look at the latest commit on master, newly rebased into this history, and adjust any affected "Need Spec Fix"es.
 
 ## Needs spec fix
 
