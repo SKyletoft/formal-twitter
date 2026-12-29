@@ -140,19 +140,17 @@ fn json_error(status: Status, message: &str) -> (Status, (ContentType, String)) 
 /// [`DbRef`] docs.
 #[rocket::post("/api/post-tweet", data = "<body>")]
 pub fn post_tweet(db: DbRef<'_>, body: String) -> (Status, (ContentType, String)) {
-	let (sid, text) = match parse_post_tweet_body(&body) {
-		Ok(parsed) => parsed,
-		// Not a well-formed `show tk ∷ txt ∷ []` body: an implementation-level
-		// condition (the spec's `to-request` always emits a well-formed one),
-		// so there is no spec outcome to report.
-		Err(_) => return json_error(Status::BadRequest, "bad_request"),
+	// Not a well-formed `show tk ∷ txt ∷ []` body: an implementation-level
+	// condition (the spec's `to-request` always emits a well-formed one),
+	// so there is no spec outcome to report.
+	let Ok((sid, text)) = parse_post_tweet_body(&body) else {
+		return json_error(Status::BadRequest, "bad_request");
 	};
 
 	// Lock the connection only now, right before the database work: the route
 	// future must stay `Send` across the body read (see [`DbRef`]).
-	let mut conn = match db.lock() {
-		Ok(conn) => conn,
-		Err(_) => return json_error(Status::InternalServerError, "internal_error"),
+	let Ok(mut conn) = db.lock() else {
+		return json_error(Status::InternalServerError, "internal_error");
 	};
 
 	// `from-input (post-tweet tk txt) = publish tk txt nothing`
@@ -267,19 +265,17 @@ pub fn private_timeline_response(outcome: &TimelineOutcome) -> (Status, ContentT
 /// right before the database work.
 #[rocket::post("/api/private-timeline", data = "<body>")]
 pub fn private_timeline(db: DbRef<'_>, body: String) -> (Status, (ContentType, String)) {
-	let (sid, len) = match parse_private_timeline_body(&body) {
-		Ok(parsed) => parsed,
-		// Not a well-formed `show tk ∷ show len ∷ []` body: an implementation-level
-		// condition (the spec's `to-request` always emits a well-formed one),
-		// so there is no spec outcome to report.
-		Err(_) => return json_error(Status::BadRequest, "bad_request"),
+	// Not a well-formed `show tk ∷ show len ∷ []` body: an implementation-level
+	// condition (the spec's `to-request` always emits a well-formed one),
+	// so there is no spec outcome to report.
+	let Ok((sid, len)) = parse_private_timeline_body(&body) else {
+		return json_error(Status::BadRequest, "bad_request");
 	};
 
 	// Lock the connection only now, right before the database work: the route
 	// future must stay `Send` across the body read (see [`DbRef`]).
-	let mut conn = match db.lock() {
-		Ok(conn) => conn,
-		Err(_) => return json_error(Status::InternalServerError, "internal_error"),
+	let Ok(mut conn) = db.lock() else {
+		return json_error(Status::InternalServerError, "internal_error");
 	};
 
 	// `from-input (private-timeline tk n) = read-personal-timeline tk n`

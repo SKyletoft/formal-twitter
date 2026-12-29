@@ -298,17 +298,15 @@ fn parse_response(raw: &[u8]) -> std::io::Result<Response> {
 	let (head, body_bytes) = raw.split_at(sep + 4);
 	let head = String::from_utf8_lossy(head);
 	let mut lines = head.split("\r\n");
-	let status_line = match lines.next() {
-		Some(line) => line,
-		None => return Err(invalid("no status line")),
+	let Some(status_line) = lines.next() else {
+		return Err(invalid("no status line"));
 	};
-	let status: u16 = match status_line
+	let Some(status) = status_line
 		.split_whitespace()
 		.nth(1)
-		.and_then(|code| code.parse().ok())
-	{
-		Some(status) => status,
-		None => return Err(invalid("unparseable status line")),
+		.and_then(|code| code.parse::<u16>().ok())
+	else {
+		return Err(invalid("unparseable status line"));
 	};
 	let mut headers = Vec::new();
 	for line in lines {

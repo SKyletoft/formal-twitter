@@ -124,3 +124,4 @@
 - [x] Prove `used-post-ids pid ↔ post-at pid ≢ nothing` (both directions) in `backend/ImplProofs.agda
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for the World invariant `only-used-pids` (`spec/Twitter.agda:74-77`): generate arbitrary stored worlds (random post ids in an in-memory SQLite DB seeded per the existing fixture patterns) and assert both directions — every used post id resolves to a stored post (`post-at pid ≢ nothing`) and every id not stored resolves to nothing — plus a matching postulate-free proof in `backend/ImplProofs.agda`.
 - [x] Run `cargo fmt` and verify the codebase is formatted
+- [x] In the Nix devShell, run `cargo clippy --all-targets -- -D warnings` and fix any lint warnings or errors
