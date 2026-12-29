@@ -2150,3 +2150,103 @@ read-post-denied-unfollowed-followers-only :
   Step before (read-post (just sid) pid) before denied
 read-post-denied-unfollowed-followers-only vs eqpo eqvis eqnf =
   cant-read-post-private vs eqpo eqvis refl eqnf
+
+--------------------------------------------------------------------------------
+--  Follow/unfollow with an invalid session: no success, denial only
+--
+--  `Step.follow-user` (spec/Twitter.agda:653-662) and `Step.unfollow-user`
+--  (spec/Twitter.agda:664-673) are the only `Step` rules that conclude with
+--  `success` for the `follow`/`unfollow` commands, and both take
+--  `ValidSession before sid acc follower` as their first hypothesis
+--  (spec/Twitter.agda:145-154). Inversion of `Step` therefore shows that an
+--  invalid session rules out a successful follow/unfollow outright: any such
+--  derivation would exhibit a `follower` with `World.session-at before sid ≡
+--  active follower`, contradicting the hypothesis. The request can only be
+--  denied — and the denial is `Step.failed-access` (spec/Twitter.agda:462-466):
+--  `extract-sid (follow sid followee) ≡ just sid` and
+--  `extract-sid (unfollow sid followee) ≡ just sid`
+--  (spec/Twitter.agda:200-201), so with no valid session for `sid` the rule
+--  applies and concludes `before → before` with result `expired`: the world is
+--  unchanged and nothing is written. There is no `denied` rule for these
+--  commands — as the session-validation section above notes,
+--  session-validation failures are always `expired`, never `denied` (every
+--  `denied` rule in the spec presupposes `ValidSession`). The spec-level
+--  counterparts are `FailedFollowDoesNothing` / `FailedUnfollowDoesNothing`
+--  (spec/Proofs.agda:119-129, proved at spec/Proofs.agda:935-943).
+--
+--  The hypothesis quantifies over every `follower` because the `follower` of a
+--  derivation is existential — it is the rule's own implicit argument, the
+--  session's user — so "the session is invalid for the requester" is exactly
+--  `∀ {follower} → World.session-at before sid ≢ active follower`. That holds
+--  for `unused` (unissued) and `revoked` (logged-out / timed-out) sessions by
+--  constructor disjointness, and is unsatisfiable for an `active` session; in
+--  a valid `World` (`World.only-valid-sessions`, spec/Twitter.agda:82-85) it
+--  is equivalent to having no `ValidSession` witness for `sid`, the `no` branch
+--  of `can-have-valid-session`.
+--
+--  In the Rust backend an invalid sid resolves to
+--  `SessionOutcome::Expired` (`src/sessions.rs`), and the follow/unfollow
+--  command — not implemented yet; `src/` implements neither (todo.md:8) — must
+--  map it to a denial that writes no `follows` row.
+--
+--  Tests: none yet — there is no Rust `follow`/`unfollow` implementation to
+--  exercise; the matching QuickCheck properties (invalid session ⇒ no
+--  `success` outcome, world unchanged) land with that implementation task.
+--------------------------------------------------------------------------------
+
+-- Inversion of `Step.follow-user` (spec/Twitter.agda:653-662): the rule's
+-- first hypothesis is a `ValidSession` witness whose
+-- `ValidSession.session-unchanged` field says `World.session-at before sid ≡
+-- active follower` for the derivation's own `follower` — refuting the
+-- hypothesis. `follow-user` is the only `Step` rule concluding with
+-- `success` for the `follow` command (`failed-access` concludes `expired`;
+-- every other rule carries a different command), so this single case is the
+-- whole inversion.
+follow-invalid-session-no-success :
+  ∀ {before after : World} {sid : SessionId} {followee : String} →
+  (∀ {follower : String} → World.session-at before sid ≢ active follower) →
+  ¬ Step before (follow sid followee) after success
+follow-invalid-session-no-success ¬active
+  (follow-user {follower = follower} vs _ _ _ _ _) =
+  ¬active (ValidSession.session-unchanged vs)
+
+-- The unfollow counterpart: `unfollow-user` (spec/Twitter.agda:664-673) is the
+-- only `Step` rule concluding with `success` for the `unfollow` command, and
+-- its first hypothesis is the same `ValidSession` witness.
+unfollow-invalid-session-no-success :
+  ∀ {before after : World} {sid : SessionId} {followee : String} →
+  (∀ {follower : String} → World.session-at before sid ≢ active follower) →
+  ¬ Step before (unfollow sid followee) after success
+unfollow-invalid-session-no-success ¬active
+  (unfollow-user {follower = follower} vs _ _ _ _ _) =
+  ¬active (ValidSession.session-unchanged vs)
+
+-- The precise content of "the request can only be denied": with an invalid
+-- session, every derivation of the follow step concludes `expired` with the
+-- world unchanged. The inversion has two cases — `follow-user`, refuted by
+-- `follow-invalid-session-no-success`, and `failed-access`
+-- (spec/Twitter.agda:462-466), which concludes `Step before cmd before
+-- expired` definitionally. This is the backend's contract for an
+-- invalid-session follow: resolve to `Expired`, write no `follows` row.
+follow-invalid-session-outcome :
+  ∀ {before after : World} {sid : SessionId} {followee : String} {result : Result} →
+  (∀ {follower : String} → World.session-at before sid ≢ active follower) →
+  Step before (follow sid followee) after result →
+  after ≡ before ∧ result ≡ expired
+follow-invalid-session-outcome ¬active
+  (follow-user {follower = follower} vs _ _ _ _ _) =
+  ⊥-elim (¬active (ValidSession.session-unchanged vs))
+follow-invalid-session-outcome ¬active (failed-access _) = refl , refl
+
+-- The unfollow counterpart of the outcome lemma: `unfollow-user` is refuted,
+-- `failed-access` is the only surviving case, and it leaves the world
+-- unchanged with result `expired`.
+unfollow-invalid-session-outcome :
+  ∀ {before after : World} {sid : SessionId} {followee : String} {result : Result} →
+  (∀ {follower : String} → World.session-at before sid ≢ active follower) →
+  Step before (unfollow sid followee) after result →
+  after ≡ before ∧ result ≡ expired
+unfollow-invalid-session-outcome ¬active
+  (unfollow-user {follower = follower} vs _ _ _ _ _) =
+  ⊥-elim (¬active (ValidSession.session-unchanged vs))
+unfollow-invalid-session-outcome ¬active (failed-access _) = refl , refl

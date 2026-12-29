@@ -24,8 +24,10 @@
 //!   `publish tk txt nothing`, and `created-post x` maps to `tweet-id x`
 //!   (the HTTP wiring is a later task).
 //!
-//! The reply rules (`Step.successful-reply` / `Step.failed-reply`, `Maybe`
-//! parent) are a separate task; this module implements the tweet path only.
+//! The reply rules (`publish sid txt (just ppid)`) are [`reply`]: the parent
+//! must be `CanReadPost` (`Step.failed-reply` otherwise denies with the world
+//! unchanged), and the child's visibility follows `new-reply`
+//! (`spec/Twitter.agda:211-215`).
 //!
 //! The personal timeline (`Step.get-personal-timeline`, line 555, and
 //! `Step.failed-access`) is [`read_personal_timeline`], the read-only query
@@ -100,19 +102,100 @@ pub enum ReplyOutcome {
 	Expired,
 }
 
-/// Stub for `publish sid txt (just ppid)` (reply creation, a later task).
+/// Implements `publish sid txt (just ppid)` (reply creation): resolves the
+/// session and, on the `ValidSession` witness, requires the parent post to be
+/// `CanReadPost` (`spec/Twitter.agda:166-185`, decided by `can-read-post`,
+/// lines 283-338): it must exist, be `live`, and be either `everyone`-visible
+/// or `followers-only` with the session user following its author. A parent
+/// failing any of these gives [`ReplyOutcome::Denied`] with nothing stored
+/// (`Step.failed-reply`, lines 422-426, steps `before → before`). With no
+/// valid session the outcome is [`ReplyOutcome::Expired`] (`Step.failed-access`,
+/// lines 462-466). On success (`Step.successful-reply`, lines 399-420, with
+/// `new-reply`, lines 211-215) one atomic INSERT stores the child — author =
+/// the session's username, the given text, status `live`, `parent_id` = the
+/// parent — with the visibility `new-reply` prescribes: an `everyone` parent
+/// yields the replying account's `Account.default-visibility`, a
+/// `followers-only` parent yields `followers-only` (a reply is never public to
+/// a private parent), and the derived `likes`/`replies` are empty (the fresh
+/// pid comes from the `AUTOINCREMENT` allocator, `PostIsNew`-style freshness).
 ///
-/// Spec content: `Step.successful-reply` (`spec/Twitter.agda:399-420`) and
-/// `Step.failed-reply` (`spec/Twitter.agda:422-426`). Matching proof:
-/// `ImplProofs.reply-prepends-to-parent-replies` and
-/// `ImplProofs.reply-preserves-rest-of-world`.
+/// Matching proofs: `ImplProofs.reply-prepends-to-parent-replies`,
+/// `ImplProofs.reply-preserves-rest-of-world`,
+/// `ImplProofs.reply-prepends-newest-first`, `ImplProofs.reply-has-fresh-pid`.
 pub fn reply(
-	_conn: &mut SqliteConnection,
-	_sid: i64,
-	_text: &str,
-	_parent_pid: i64,
+	conn: &mut SqliteConnection,
+	sid: i64,
+	text: &str,
+	parent_pid: i64,
 ) -> QueryResult<ReplyOutcome> {
-	unimplemented!("reply is not implemented yet (Step.successful-reply / Step.failed-reply)")
+	use crate::schema::follows;
+	use crate::sessions::{SessionOutcome, resolve_session};
+
+	// `Step.failed-access`: no valid session ⇒ result `expired`, world
+	// unchanged (`before → before`). Return before touching any table, so the
+	// Expired path writes nothing.
+	let SessionOutcome::Active { username, account } = resolve_session(conn, sid)? else {
+		return Ok(ReplyOutcome::Expired);
+	};
+
+	// `Step.failed-reply`: the parent must be `CanReadPost`. Absent
+	// (`World.post-at before ppid ≡ nothing`) or `deleted` ⇒ unreadable
+	// (`ImplProofs.not-can-read-post-missing` / `not-can-read-post-deleted`).
+	let parent: Option<Post> = posts::table
+		.filter(posts::id.eq(parent_pid))
+		.first::<Post>(conn)
+		.optional()?;
+	let Some(parent) = parent else {
+		return Ok(ReplyOutcome::Denied);
+	};
+	if parent.status != PostStatus::Live {
+		return Ok(ReplyOutcome::Denied);
+	}
+
+	// `post-is-private` (`spec/Twitter.agda:171-178`): a `followers-only`
+	// parent is readable only when the session user follows its author
+	// (`World.follows user author ≡ true`); `post-is-public` needs no follow
+	// check.
+	if parent.visibility == Visibility::FollowersOnly {
+		let followed: i64 = follows::table
+			.filter(follows::follower.eq(&username))
+			.filter(follows::followee.eq(&parent.author))
+			.count()
+			.get_result(conn)?;
+		if followed == 0 {
+			return Ok(ReplyOutcome::Denied);
+		}
+	}
+
+	// `Step.successful-reply` + `new-reply` (lines 211-215): one atomic INSERT
+	// of the child. `new-reply` takes the visibility from the parent: an
+	// `everyone` parent yields `Account.default-visibility` of the replying
+	// account, a `followers-only` parent yields `followers-only` — so a reply
+	// is never public to a private parent. `likes`/`replies` are derived
+	// tables that no row references yet, so they are empty automatically, and
+	// `parent_id = just parent_pid` puts the fresh pid at the head of the
+	// parent's derived reply list (read back with `ORDER BY id DESC`).
+	let visibility = match parent.visibility {
+		Visibility::Everyone => account.default_visibility,
+		Visibility::FollowersOnly => Visibility::FollowersOnly,
+	};
+	diesel::insert_into(posts::table)
+		.values((
+			posts::author.eq(username),
+			posts::text.eq(text),
+			posts::visibility.eq(visibility),
+			posts::status.eq(PostStatus::Live),
+			posts::parent_id.eq(Some(parent_pid)),
+		))
+		.execute(conn)?;
+
+	// The `AUTOINCREMENT` allocator supplies the fresh pid (`PostIsNew`: the
+	// pid was absent before and is present after).
+	let pid = conn
+		.last_insert_rowid()
+		.expect("a successful INSERT always records a rowid")
+		.get();
+	Ok(ReplyOutcome::Created { pid })
 }
 
 /// The outcome of [`read_personal_timeline`], mirroring the only two
