@@ -61,10 +61,35 @@ CantReplyToDeletedTweet =
   Post.status post            ≡ deleted →
   ¬ Step before (publish sid txt (just parent)) after (created-post pid)
 
+CantReplyToDeletedTweet2 =
+  ∀ {before sid txt parent post acc user} →
+  ValidSession before sid acc user →
+  World.post-at before parent ≡ just post →
+  Post.status post            ≡ deleted →
+  Step before (publish sid txt (just parent)) before denied
+
 CantReplyToTweetYouCantRead =
   ∀ {before after sid pid txt parent} →
   ¬ CanReadPost before sid parent →
   ¬ Step before (publish sid txt (just parent)) after (created-post pid)
+
+CantReplyToTweetYouCantRead2 =
+  ∀ {before sid txt parent acc user} →
+  ValidSession before sid acc user →
+  ¬ CanReadPost before sid parent →
+  Step before (publish sid txt (just parent)) before denied
+
+CantReplyToNonExistantTweet =
+  ∀ {before after sid pid txt parent acc user} →
+  ValidSession before sid acc user →
+  World.post-at before parent ≡ nothing →
+  ¬ Step before (publish sid txt (just parent)) after (created-post pid)
+
+CantReplyToNonExistantTweet2 =
+  ∀ {before sid txt parent acc user} →
+  ValidSession before sid acc user →
+  World.post-at before parent ≡ nothing →
+  Step before (publish sid txt (just parent)) before denied
 
 CantMakePublicReplyToPrivateParent =
   ∀ {before after pid sid txt parent post parent-post} →
@@ -868,9 +893,37 @@ cant-reply-to-deleted-tweet pa st
   ∘ cong Post.status
   $ pe
 
+cant-reply-to-deleted-tweet2 : CantReplyToDeletedTweet2
+cant-reply-to-deleted-tweet2 vs pa st =
+  failed-reply vs λ
+    { (post-is-private _ pb _ ps _) →
+        deleted≢live
+          (trans (sym st)
+            (trans (cong Post.status (just-injective (trans (sym pa) pb))) ps))
+    ; (post-is-public _ pb _ ps) →
+        deleted≢live
+          (trans (sym st)
+            (trans (cong Post.status (just-injective (trans (sym pa) pb))) ps))
+    }
+
 cant-reply-to-tweet-you-cant-read : CantReplyToTweetYouCantRead
 cant-reply-to-tweet-you-cant-read ¬cr
     (successful-reply _ _ _ cr _ _ _ _ _ _) = ¬cr cr
+
+cant-reply-to-tweet-you-cant-read2 : CantReplyToTweetYouCantRead2
+cant-reply-to-tweet-you-cant-read2 vs ¬cr = failed-reply vs ¬cr
+
+cant-reply-to-nonexistant-tweet : CantReplyToNonExistantTweet
+cant-reply-to-nonexistant-tweet _ h
+    (successful-reply _ _ _ _ _ _ pb _ _ _) =
+  nothing≢just (trans (sym h) pb)
+
+cant-reply-to-nonexistant-tweet2 : CantReplyToNonExistantTweet2
+cant-reply-to-nonexistant-tweet2 vs h =
+  failed-reply vs λ
+    { (post-is-private _ pb _ _ _) → nothing≢just (trans (sym h) pb)
+    ; (post-is-public _ pb _ _) → nothing≢just (trans (sym h) pb)
+    }
 
 cant-make-public-reply-to-private-parent : CantMakePublicReplyToPrivateParent
 cant-make-public-reply-to-private-parent h1 h2 h3 h4
