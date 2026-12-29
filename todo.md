@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
 - [ ] In `backend/ImplProofs.agda`, prove the unfollow success case per the spec rule `unfollow-user` (`spec/Twitter.agda:664-673`) analogously, using `remove-follower` instead of `add-follower`.
 - [ ] In `backend/ImplProofs.agda`, complete the denied cases for follow/unfollow: invalid-session denial proofs already exist at `backend/ImplProofs.agda:2191-2238` (`follow-invalid-session-no-success`, `follow-invalid-session-outcome`, and unfollow counterparts) — verify them and fill any gaps. Note: the spec contains no self-follow denial rule (`follow-user` at `spec/Twitter.agda:653-662` has no self-follow hypothesis, and self-follow rows are explicitly permitted per `backend/src/schema.rs:76-79`), so a "self-follow denied" proof cannot be written without a spec fix; if the task still requires it, start the reply with `SPEC_FIX` and explain.
 - [ ] Add QuickCheck property tests in `backend/tests/properties.rs` matching the follow/unfollow proofs at the model level (add-follower/remove-follower semantics, unchanged components, invalid session ⇒ no `success`), covering every `forall` for these commands; do not implement production code (per AGENTS.md, test/proof tasks only).
@@ -51,6 +50,7 @@
 - [ ] Serve the `frontend/modern/app.js` and `frontend/modern/style.css` assets from the Rocket backend alongside `/` (e.g. routes returning the file contents with correct `Content-Type`), keeping the server reentrant and able to start from an existing database.
 - [ ] Update `frontend/modern/` (`app.js`, `index.html`) to work against the backend API currently implemented per `spec/Interface.agda` (`POST /api/post-tweet`, `POST /api/private-timeline`), removing or disabling calls to endpoints the backend does not implement.
 - [ ] Add HTTP integration tests in `backend/tests/` (following the existing test-harness style in `backend/tests/network.rs`) verifying that `GET /classic` redirects to `/classic/`, and that `GET /classic/`, `GET /classic/app.js`, and `GET /classic/style.css` serve the classic frontend's HTML/JS/CSS with the correct content types and bodies.
+- [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
 
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
