@@ -1,5 +1,6 @@
 # Tasks
 
+- [ ] Look at the latest commit on master, newly rebased into this history, and adjust any affected "Need Spec Fix"es.
 - [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the full test suite, confirming the new delete proofs and property tests pass.
 - [ ] Prove the like/unlike steps in `backend/ImplProofs.agda`: `Step.successful-like` adds the session user to the post's likes only when absent (preserving `uniq (Post.likes post)` and leaving all other posts/accounts/sessions/follows unchanged), and `Step.successful-unlike` removes the user from likes when present, with denied cases for missing/unreadable posts (`spec/Twitter.agda:586-640`); add matching property tests and verify postulate-free typecheck in the Nix devShell.
 - [ ] Prove the follow/unfollow steps in `backend/ImplProofs.agda`: `Step.successful-follow` updates `World.follows` via `add-follower` and leaves accounts, sessions, posts, and likes unchanged; `Step.successful-unfollow` uses `remove-follower` analogously; denied cases for invalid sessions and self-follows per `spec/Twitter.agda:654-667`; add matching property tests and verify postulate-free typecheck in the Nix devShell.
