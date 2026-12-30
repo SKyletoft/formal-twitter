@@ -33,6 +33,38 @@
 					meta.mainProgram = "formal-twitter";
 				};
 
+				# The Agda library in `backend/backend.agda-lib` includes
+				# `../spec`, so the proof check needs both directories.
+				proofsSrc = pkgs.lib.fileset.toSource {
+					root = ./.;
+					fileset = pkgs.lib.fileset.unions [
+						./backend/backend.agda-lib
+						./backend/ImplProofs.agda
+						./spec
+					];
+				};
+
+				proofsCheck = pkgs.stdenv.mkDerivation {
+					pname = "formal-twitter-impl-proofs";
+					version = "0.1.0";
+					src = proofsSrc;
+					nativeBuildInputs = [ custom-agda ];
+					dontConfigure = true;
+					buildPhase = ''
+						runHook preBuild
+						export HOME="$TMPDIR"
+						cd backend
+						agda ImplProofs.agda
+						runHook postBuild
+					'';
+					installPhase = ''
+						runHook preInstall
+						mkdir -p "$out"
+						touch "$out/proofs-checked"
+						runHook postInstall
+					'';
+				};
+
 				devBuildInputs = with pkgs; [
 					cargo
 					rustc
@@ -48,6 +80,10 @@
 					packages = devBuildInputs;
 				};
 				packages.default = formal-twitter;
+				checks = {
+					default = formal-twitter;
+					proofs = proofsCheck;
+				};
 				apps.default = {
 					type = "app";
 					program = "${formal-twitter}/bin/formal-twitter";
