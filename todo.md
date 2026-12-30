@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Prove in `backend/ImplProofs.agda` that deleting a post with a valid session held by its author succeeds: result status is `deleted`, the post flips to `deleted`, and all other posts, accounts, sessions, and the follows relation are unchanged (matching the author-delete property test in the backend tests).
 - [ ] Prove in `backend/ImplProofs.agda` that deleting a missing post or deleting someone else's post is denied with the world completely unchanged (matching the corresponding denial property tests).
 - [ ] Prove in `backend/ImplProofs.agda` that deleting with an invalid or revoked session yields an expired-session result (matching the invalid/revoked-session delete property tests), with all Agda typechecking postulate-free.
 - [ ] Add an HTTP integration test in `backend/tests/network.rs` exercising `POST /api/delete-tweet`: with a valid session the post's `status` flips to `deleted` and the post is no longer readable, and with an unused/revoked session the response is 401 `{"error": "session_expired"}`.
@@ -149,3 +148,4 @@
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
 - [ ] Unit tests and QuickCheck property tests for `publish`
 - [ ] Implement the `delete` domain function in `backend/src/posts.rs` and the `POST /api/delete-tweet` route in `backend/src/api.rs` per `spec/Twitter.agda` (delete Step rules) and `spec/Interface.agda:74-83,350`: a valid-session author deleting an existing post flips its `status` to `deleted` making it unreadable; an unused/revoked session returns 401 `{"error": "session_expired"}`; a missing post or non-author is denied with the world unchanged. Add unit tests and QuickCheck property tests covering each rule.
+- [ ] Prove in `backend/ImplProofs.agda` that deleting a post with a valid session held by its author succeeds: result status is `deleted`, the post flips to `deleted`, and all other posts, accounts, sessions, and the follows relation are unchanged (matching the author-delete property test in the backend tests).
