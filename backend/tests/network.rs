@@ -284,6 +284,7 @@ fn parse_http_date(value: &str) -> Option<i64> {
 #[derive(Debug)]
 struct Reply {
 	status: u16,
+	reason: String,
 	headers: Vec<(String, String)>,
 	body: Vec<u8>,
 }
@@ -332,6 +333,7 @@ impl Reply {
 
 	fn assert_ok_empty(&self) {
 		assert_eq!(self.status, 200, "body: {}", self.text());
+		assert_eq!(self.reason, "OK");
 		assert!(self.body.is_empty(), "body: {:?}", self.text());
 		assert_eq!(self.header("content-length"), Some("0"));
 		assert_eq!(self.header("content-type"), None);
@@ -341,6 +343,14 @@ impl Reply {
 
 	fn assert_error(&self, status: u16, error: &str) {
 		assert_eq!(self.status, status, "body: {}", self.text());
+		let reason = match status {
+			400 => "Bad Request",
+			401 => "Unauthorized",
+			403 => "Forbidden",
+			500 => "Internal Server Error",
+			_ => panic!("unexpected error status {status}"),
+		};
+		assert_eq!(self.reason, reason);
 		assert_eq!(self.json()["error"], error);
 		assert_eq!(self.header("content-type"), Some("application/json"));
 		assert_eq!(self.header("cache-control"), None);
@@ -403,12 +413,15 @@ fn http_request(
 	let body_bytes = &raw[split + 4..];
 	let mut lines = head.split("\r\n");
 	let status_line = lines.next().expect("status line");
-	let status: u16 = status_line
-		.split_whitespace()
-		.nth(1)
+	let mut status_parts = status_line.splitn(3, ' ');
+	let protocol = status_parts.next().unwrap_or("");
+	assert_eq!(protocol, "HTTP/1.1", "bad status line: {status_line}");
+	let status: u16 = status_parts
+		.next()
 		.unwrap_or_else(|| panic!("bad status line: {status_line}"))
 		.parse()
 		.expect("numeric status");
+	let reason = status_parts.next().unwrap_or("").to_owned();
 	let headers: Vec<(String, String)> = lines
 		.filter_map(|line| {
 			line.split_once(':')
@@ -437,6 +450,7 @@ fn http_request(
 	};
 	Reply {
 		status,
+		reason,
 		headers,
 		body,
 	}
@@ -504,6 +518,7 @@ fn all_protected_endpoints_expired(port: u16, token: &str) {
 
 fn session_token(reply: &Reply) -> u64 {
 	assert_eq!(reply.status, 200, "login failed: {}", reply.text());
+	assert_eq!(reply.reason, "OK");
 	reply.assert_json_headers(true);
 	reply.json()["session_token"]
 		.as_str()
@@ -520,6 +535,7 @@ fn signup_login(port: u16, username: &str, password: &str) -> u64 {
 
 fn tweet_id(reply: &Reply) -> u64 {
 	assert_eq!(reply.status, 200, "post failed: {}", reply.text());
+	assert_eq!(reply.reason, "OK");
 	reply.assert_json_headers(false);
 	reply.json()["tweet_id"]
 		.as_str()
@@ -530,6 +546,7 @@ fn tweet_id(reply: &Reply) -> u64 {
 
 fn timeline(reply: &Reply) -> Vec<u64> {
 	assert_eq!(reply.status, 200, "timeline failed: {}", reply.text());
+	assert_eq!(reply.reason, "OK");
 	reply.assert_json_headers(true);
 	reply.json()["timeline"]
 		.as_array()
@@ -1265,7 +1282,14 @@ fn starting_with_an_existing_schema_and_seed_data() {
 		conn.batch_execute(
 			"INSERT INTO follows (follower, followee) VALUES ('legacy', 'legacy');\
 			 INSERT INTO posts (author, text, visibility, status, parent_id) \
-			 VALUES ('legacy', 'old tweet', 'followers-only', 'live', NULL);",
+			 VALUES ('legacy', 'old tweet', 'followers-only', 'live', NULL);\
+			 INSERT INTO posts (author, text, visibility, status, parent_id) \
+			 VALUES ('legacy', 'old reply', 'followers-only', 'live', 1);\
+			 INSERT INTO posts (author, text, visibility, status, parent_id) \
+			 VALUES ('legacy', 'deleted tweet', 'everyone', 'deleted', NULL);\
+			 INSERT INTO likes (post_id, username) VALUES (1, 'legacy');\
+			 INSERT INTO sessions (id, username, status) \
+			 VALUES (5, 'legacy', 'revoked');",
 		)
 		.unwrap();
 	}
@@ -1275,25 +1299,38 @@ fn starting_with_an_existing_schema_and_seed_data() {
 	let login = api(port, "login", &["legacy", "secret"]);
 	assert_eq!(login.status, 200);
 	login.assert_json_headers(true);
-	let token = login.json()["session_token"].as_str().unwrap().to_owned();
+	let token_id = session_token(&login);
+	assert_ne!(token_id, 5);
+	let token = token_id.to_string();
 	let existing_id = 1u64;
+	let reply_id = 2u64;
+	let deleted_id = 3u64;
 	let existing_id_s = existing_id.to_string();
+	let reply_id_s = reply_id.to_string();
+	let deleted_id_s = deleted_id.to_string();
 	let existing = api(port, "get-tweet", &[&token, &existing_id_s]);
 	assert_eq!(existing.status, 200);
 	existing.assert_json_headers(true);
 	assert_eq!(existing.json()["text"], "old tweet");
+	assert_eq!(tweet_likes(&existing), 1);
+	assert_eq!(tweet_replies(&existing), vec![reply_id]);
+	let reply = api(port, "get-tweet", &[&token, &reply_id_s]);
+	assert_eq!(reply.status, 200);
+	assert_eq!(reply.json()["text"], "old reply");
+	api(port, "get-tweet", &[&deleted_id_s]).assert_error(401, "session_expired");
+	api(port, "get-tweet", &[&token, &deleted_id_s]).assert_error(403, "access_denied");
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&token, "10"])),
-		vec![existing_id]
+		vec![reply_id, existing_id]
 	);
 
 	// New posts continue after existing ids and appear first.
 	let posted = api(port, "post-tweet", &[&token, "new tweet"]);
 	let new_id = tweet_id(&posted);
-	assert_ne!(new_id, existing_id);
+	assert!(![existing_id, reply_id, deleted_id].contains(&new_id));
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&token, "10"])),
-		vec![new_id, existing_id]
+		vec![new_id, reply_id, existing_id]
 	);
 
 	drop(server);

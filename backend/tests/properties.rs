@@ -678,6 +678,33 @@ fn prop_revoked_session_has_no_witness(username: String, sid: u64) -> bool {
 }
 
 #[quickcheck]
+fn prop_active_session_without_account_has_no_witness(username: String, sid: u64) -> bool {
+	// Mirrors ImplProofs.active-session-without-account-has-no-witness.
+	let mut world = World::default();
+	world.sessions.insert(sid, SessionStatus::Active(username));
+	world.valid_session(sid).is_none()
+}
+
+#[quickcheck]
+fn prop_can_read_post_requires_valid_session(
+	username: String,
+	sid: u64,
+	pid: u64,
+	author: String,
+	text: String,
+	revoked: bool,
+) -> bool {
+	// Mirrors ImplProofs.can-read-post-requires-valid-session.
+	let mut world = World::default();
+	world.accounts.insert(username, account(true));
+	if revoked {
+		world.sessions.insert(sid, SessionStatus::Revoked);
+	}
+	world.posts.insert(pid, arbitrary_post(true, author, text));
+	!world.can_read_post(sid, pid)
+}
+
+#[quickcheck]
 fn prop_can_read_post_public(
 	username: String,
 	author: String,
@@ -755,6 +782,34 @@ fn prop_post_private_unfollowed_unreadable(
 	!world.follows.contains(&(username, author))
 		&& world.follows.contains(&unrelated_edge)
 		&& !world.can_read_post(sid, pid)
+}
+
+#[quickcheck]
+fn prop_is_post_public_live_everyone(author: String, text: String, pid: u64) -> bool {
+	// Mirrors ImplProofs.public-post-live-everyone.
+	let mut world = World::default();
+	world.posts.insert(pid, arbitrary_post(true, author, text));
+	world.is_post_public(pid) && world.can_read_post_anonymous(pid)
+}
+
+#[quickcheck]
+fn prop_is_post_public_unreadable(author: String, text: String, pid: u64, mode: u8) -> bool {
+	// Mirrors ImplProofs.anonymous-missing-unreadable,
+	// anonymous-private-unreadable and anonymous-deleted-unreadable.
+	let mut world = World::default();
+	match mode % 3 {
+		0 => {}
+		1 => {
+			let mut post = arbitrary_post(true, author, text);
+			post.status = PostStatus::Deleted;
+			world.posts.insert(pid, post);
+		}
+		_ => {
+			let post = arbitrary_post(false, author, text);
+			world.posts.insert(pid, post);
+		}
+	}
+	!world.is_post_public(pid) && !world.can_read_post_anonymous(pid)
 }
 
 #[quickcheck]
@@ -937,10 +992,10 @@ fn prop_apply_authenticate_success(username: String, password: String, flag: boo
 	});
 	match result {
 		CommandResult::IssuedSession(sid) => {
+			let mut expected_sessions = before.sessions.clone();
+			expected_sessions.insert(sid, SessionStatus::Active(username));
 			before.session_at(sid) == SessionStatus::Unused
-				&& world.session_at(sid) == SessionStatus::Active(username)
-				&& world.sessions.get(&1) == Some(&SessionStatus::Revoked)
-				&& world.sessions.len() == before.sessions.len() + 1
+				&& world.sessions == expected_sessions
 				&& world.accounts == before.accounts
 				&& world.posts == before.posts
 				&& world.follows == before.follows
@@ -981,6 +1036,7 @@ fn prop_apply_revoke_active(username: String, flag: bool) -> bool {
 	// Mirrors ImplProofs.step-logout-success and step-logout-unchanged.
 	let mut world = World::default();
 	world.accounts.insert(username.clone(), account(flag));
+	world.accounts.insert(other_name(&username), account(!flag));
 	world
 		.sessions
 		.insert(1, SessionStatus::Active(username.clone()));
@@ -1011,10 +1067,9 @@ fn prop_apply_revoke_active(username: String, flag: bool) -> bool {
 fn prop_apply_revoke_expired(username: String, revoked: bool, flag: bool) -> bool {
 	// Mirrors ImplProofs.step-logout-expired.
 	let mut world = World::default();
+	world.accounts.insert(username, account(flag));
 	if revoked {
 		world.sessions.insert(1, SessionStatus::Revoked);
-	} else {
-		world.accounts.insert(username, account(flag));
 	}
 	let before = world.clone();
 	world.apply(Command::RevokeToken { sid: 1 }) == CommandResult::Expired && world == before
@@ -1025,10 +1080,9 @@ fn prop_apply_publish_expired(username: String, text: String, revoked: bool, fla
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-publish.
 	let mut world = World::default();
+	world.accounts.insert(username, account(flag));
 	if revoked {
 		world.sessions.insert(1, SessionStatus::Revoked);
-	} else {
-		world.accounts.insert(username, account(flag));
 	}
 	let before = world.clone();
 	world.apply(Command::Publish {
@@ -1044,10 +1098,9 @@ fn prop_apply_reply_expired(username: String, text: String, revoked: bool, flag:
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-publish.
 	let mut world = World::default();
+	world.accounts.insert(username, account(flag));
 	if revoked {
 		world.sessions.insert(1, SessionStatus::Revoked);
-	} else {
-		world.accounts.insert(username, account(flag));
 	}
 	let before = world.clone();
 	world.apply(Command::Publish {
@@ -1136,7 +1189,19 @@ fn prop_apply_publish_reply(
 		None,
 	);
 	world.posts.insert(1, parent.clone());
-	world.newest_first.push(1);
+	world.posts.insert(
+		7,
+		post_with(
+			parent_author.clone(),
+			"child".to_owned(),
+			visibility(parent_vis),
+			PostStatus::Live,
+			Vec::new(),
+			Vec::new(),
+			Some(1),
+		),
+	);
+	world.newest_first.extend([7, 1]);
 	world.follows.insert((username.clone(), parent_author));
 	let before = world.clone();
 	let result = world.apply(Command::Publish {
@@ -1157,14 +1222,16 @@ fn prop_apply_publish_reply(
 			let new_entry = posts_without_new.remove(&pid);
 			new_entry.as_ref() == Some(&expected_reply)
 				&& posts_without_new.get(&1) == Some(&expected_parent)
-				&& posts_without_new.len() == 1
+				&& posts_without_new.get(&7) == before.posts.get(&7)
+				&& posts_without_new.len() == 2
 				&& world.posts.len() == before.posts.len() + 1
 				&& world.posts.get(&1) == Some(&expected_parent)
-				&& world.newest_first == vec![pid, 1]
+				&& world.posts.get(&7) == before.posts.get(&7)
+				&& world.newest_first == vec![pid, 7, 1]
 				&& world.accounts == before.accounts
 				&& world.sessions == before.sessions
 				&& world.follows == before.follows
-				&& pid != 1
+				&& pid != 1 && pid != 7
 		}
 		_ => false,
 	}
@@ -1227,12 +1294,20 @@ fn prop_apply_delete_success(username: String, was_deleted: bool, flag: bool) ->
 		},
 		vec!["liker".to_owned()],
 		vec![2],
-		Some(2),
+		None,
 	);
 	world.posts.insert(1, post);
 	world.posts.insert(
 		2,
-		arbitrary_post(true, other_name(&username), "other".to_owned()),
+		post_with(
+			other_name(&username),
+			"other".to_owned(),
+			Visibility::Everyone,
+			PostStatus::Live,
+			Vec::new(),
+			Vec::new(),
+			Some(1),
+		),
 	);
 	world.newest_first.extend([2, 1]);
 	world
@@ -1286,10 +1361,14 @@ fn prop_apply_delete_denied(username: String, author: String, missing: bool) -> 
 }
 
 #[quickcheck]
-fn prop_apply_delete_expired(username: String, text: String, flag: bool) -> bool {
+fn prop_apply_delete_expired(username: String, text: String, flag: bool, revoked: bool) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-delete.
 	let mut world = World::default();
+	world.accounts.insert(username.clone(), account(flag));
+	if revoked {
+		world.sessions.insert(1, SessionStatus::Revoked);
+	}
 	world.posts.insert(
 		1,
 		post_with(
@@ -1330,7 +1409,21 @@ fn prop_apply_read_post_logged_in(
 		None,
 	);
 	world.posts.insert(1, post.clone());
-	world.newest_first.push(1);
+	for id in [2, 3] {
+		world.posts.insert(
+			id,
+			post_with(
+				author.clone(),
+				"reply".to_owned(),
+				visibility(vis_flag),
+				PostStatus::Live,
+				Vec::new(),
+				Vec::new(),
+				Some(1),
+			),
+		);
+	}
+	world.newest_first.extend([3, 2, 1]);
 	world.follows.insert((username, author));
 	let before = world.clone();
 	let expected = CommandResult::ReturnedPost {
@@ -1354,18 +1447,39 @@ fn prop_apply_read_post_anonymous(
 	replies: Vec<u64>,
 ) -> bool {
 	// Mirrors ImplProofs.step-read-post-anonymous.
+	let likes = dedup(likes);
+	let mut seen = BTreeSet::new();
+	let replies: Vec<u64> = replies
+		.into_iter()
+		.filter(|id| *id != 1 && seen.insert(*id))
+		.collect();
 	let post = post_with(
-		author,
-		text,
+		author.clone(),
+		text.clone(),
 		Visibility::Everyone,
 		PostStatus::Live,
 		likes,
-		replies,
+		replies.clone(),
 		None,
 	);
 	let mut world = World::default();
 	world.posts.insert(1, post.clone());
+	for id in &replies {
+		world.posts.insert(
+			*id,
+			post_with(
+				author.clone(),
+				"reply".to_owned(),
+				Visibility::Everyone,
+				PostStatus::Live,
+				Vec::new(),
+				Vec::new(),
+				Some(1),
+			),
+		);
+	}
 	world.newest_first.push(1);
+	world.newest_first.extend(replies.iter().copied());
 	let before = world.clone();
 	let expected = CommandResult::ReturnedPost {
 		author: post.author.clone(),
@@ -1407,10 +1521,14 @@ fn prop_apply_read_post_denied(username: String, mode: u8, text: String) -> bool
 }
 
 #[quickcheck]
-fn prop_apply_read_post_expired(text: String) -> bool {
+fn prop_apply_read_post_expired(text: String, revoked: bool) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-read-post.
 	let mut world = World::default();
+	world.accounts.insert("author".to_owned(), account(true));
+	if revoked {
+		world.sessions.insert(1, SessionStatus::Revoked);
+	}
 	world
 		.posts
 		.insert(1, arbitrary_post(true, "author".to_owned(), text));
@@ -1476,10 +1594,13 @@ fn prop_apply_personal_timeline(
 }
 
 #[quickcheck]
-fn prop_apply_personal_timeline_expired(len: u16) -> bool {
+fn prop_apply_personal_timeline_expired(len: u16, revoked: bool) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-read-personal-timeline.
 	let mut world = timeline_world("alice", 1, true, true, true);
+	if revoked {
+		world.sessions.insert(2, SessionStatus::Revoked);
+	}
 	let before = world.clone();
 	world.apply(Command::ReadPersonalTimeline {
 		sid: 2,
@@ -1532,10 +1653,13 @@ fn prop_apply_global_timeline_authenticated(
 }
 
 #[quickcheck]
-fn prop_apply_global_timeline_expired(len: u16) -> bool {
+fn prop_apply_global_timeline_expired(len: u16, revoked: bool) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-read-global-timeline.
 	let mut world = timeline_world("alice", 1, true, true, true);
+	if revoked {
+		world.sessions.insert(2, SessionStatus::Revoked);
+	}
 	let before = world.clone();
 	world.apply(Command::ReadGlobalTimeline {
 		sid: Some(2),
@@ -1580,11 +1704,19 @@ fn prop_apply_follow_success(
 }
 
 #[quickcheck]
-fn prop_apply_follow_expired(username: String, followee: String, flag: bool) -> bool {
+fn prop_apply_follow_expired(
+	username: String,
+	followee: String,
+	flag: bool,
+	revoked: bool,
+) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-follow.
 	let mut world = World::default();
 	world.accounts.insert(username, account(flag));
+	if revoked {
+		world.sessions.insert(1, SessionStatus::Revoked);
+	}
 	let before = world.clone();
 	world.apply(Command::Follow { sid: 1, followee }) == CommandResult::Expired && world == before
 }
@@ -1625,11 +1757,19 @@ fn prop_apply_unfollow_success(
 }
 
 #[quickcheck]
-fn prop_apply_unfollow_expired(username: String, followee: String, flag: bool) -> bool {
+fn prop_apply_unfollow_expired(
+	username: String,
+	followee: String,
+	flag: bool,
+	revoked: bool,
+) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-unfollow.
 	let mut world = World::default();
 	world.accounts.insert(username, account(flag));
+	if revoked {
+		world.sessions.insert(1, SessionStatus::Revoked);
+	}
 	let before = world.clone();
 	world.apply(Command::Unfollow { sid: 1, followee }) == CommandResult::Expired && world == before
 }
@@ -1664,7 +1804,23 @@ fn prop_apply_like_success(
 		Some(9),
 	);
 	world.posts.insert(1, post.clone());
-	world.newest_first.push(1);
+	world.posts.insert(
+		2,
+		post_with(
+			other_name(&username),
+			"child".to_owned(),
+			Visibility::Everyone,
+			PostStatus::Live,
+			Vec::new(),
+			Vec::new(),
+			Some(1),
+		),
+	);
+	world.posts.insert(
+		9,
+		arbitrary_post(true, other_name(&username), "parent".to_owned()),
+	);
+	world.newest_first.extend([1, 2, 9]);
 	world.follows.insert((username.clone(), author));
 	let before = world.clone();
 	let result = world.apply(Command::Like { sid: 1, pid: 1 });
@@ -1686,6 +1842,8 @@ fn prop_apply_like_success(
 		&& after_post.status == post.status
 		&& after_post.replies == post.replies
 		&& after_post.parent == post.parent
+		&& world.posts.get(&2) == before.posts.get(&2)
+		&& world.posts.get(&9) == before.posts.get(&9)
 		&& world.posts.len() == before.posts.len()
 		&& world.accounts == before.accounts
 		&& world.sessions == before.sessions
@@ -1722,10 +1880,14 @@ fn prop_apply_like_denied(username: String, mode: u8, text: String) -> bool {
 }
 
 #[quickcheck]
-fn prop_apply_like_expired(text: String) -> bool {
+fn prop_apply_like_expired(text: String, revoked: bool) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-like.
 	let mut world = World::default();
+	world.accounts.insert("author".to_owned(), account(true));
+	if revoked {
+		world.sessions.insert(1, SessionStatus::Revoked);
+	}
 	world
 		.posts
 		.insert(1, arbitrary_post(true, "author".to_owned(), text));
@@ -1764,7 +1926,23 @@ fn prop_apply_unlike_success(
 		Some(9),
 	);
 	world.posts.insert(1, post.clone());
-	world.newest_first.push(1);
+	world.posts.insert(
+		2,
+		post_with(
+			other_name(&username),
+			"child".to_owned(),
+			Visibility::Everyone,
+			PostStatus::Live,
+			Vec::new(),
+			Vec::new(),
+			Some(1),
+		),
+	);
+	world.posts.insert(
+		9,
+		arbitrary_post(true, other_name(&username), "parent".to_owned()),
+	);
+	world.newest_first.extend([1, 2, 9]);
 	world.follows.insert((username.clone(), author));
 	let before = world.clone();
 	let result = world.apply(Command::Unlike { sid: 1, pid: 1 });
@@ -1786,6 +1964,8 @@ fn prop_apply_unlike_success(
 		&& after_post.status == post.status
 		&& after_post.replies == post.replies
 		&& after_post.parent == post.parent
+		&& world.posts.get(&2) == before.posts.get(&2)
+		&& world.posts.get(&9) == before.posts.get(&9)
 		&& world.posts.len() == before.posts.len()
 		&& world.accounts == before.accounts
 		&& world.sessions == before.sessions
@@ -1822,10 +2002,14 @@ fn prop_apply_unlike_denied(username: String, mode: u8, text: String) -> bool {
 }
 
 #[quickcheck]
-fn prop_apply_unlike_expired(text: String) -> bool {
+fn prop_apply_unlike_expired(text: String, revoked: bool) -> bool {
 	// Mirrors ImplProofs.step-failed-access-no-valid-session and
 	// extract-sid-unlike.
 	let mut world = World::default();
+	world.accounts.insert("author".to_owned(), account(true));
+	if revoked {
+		world.sessions.insert(1, SessionStatus::Revoked);
+	}
 	world
 		.posts
 		.insert(1, arbitrary_post(true, "author".to_owned(), text));
@@ -1840,6 +2024,7 @@ fn prop_apply_time_passes(username: String, flag: bool) -> bool {
 	// time-passes-unused and time-passes-revoked.
 	let mut world = World::default();
 	world.accounts.insert(username.clone(), account(flag));
+	world.accounts.insert(other_name(&username), account(!flag));
 	world
 		.sessions
 		.insert(1, SessionStatus::Active(username.clone()));
@@ -1862,11 +2047,14 @@ fn prop_apply_time_passes(username: String, flag: bool) -> bool {
 	}
 	let first = world.clone();
 	let second = world.apply(Command::TimePasses);
+	let mut expected_sessions = before.sessions.clone();
+	expected_sessions.insert(1, SessionStatus::Revoked);
+	expected_sessions.insert(2, SessionStatus::Revoked);
 	world.session_at(1) == SessionStatus::Revoked
 		&& world.session_at(2) == SessionStatus::Revoked
 		&& world.session_at(3) == SessionStatus::Revoked
 		&& world.session_at(4) == SessionStatus::Unused
-		&& world.sessions.len() == before.sessions.len()
+		&& world.sessions == expected_sessions
 		&& world.accounts == before.accounts
 		&& world.posts == before.posts
 		&& world.follows == before.follows

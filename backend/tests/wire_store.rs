@@ -659,6 +659,9 @@ fn store_roundtrip_replies_likes_follows() {
 
 #[test]
 fn store_rejects_invalid_rows() {
+	// Mirrors ImplProofs.invalid-visibility-rejected,
+	// invalid-post-status-rejected and invalid-session-status-rejected;
+	// negative-id rejection is implementation-only validation.
 	let db = TempDb::new("invalid-visibility");
 	drop(expect_ok(Store::open(db.path_str()), "create schema"));
 	let mut conn = SqliteConnection::establish(db.path_str()).expect("open sqlite for invalid row");
@@ -712,10 +715,23 @@ fn store_rejects_invalid_rows() {
 		.err()
 		.expect("invalid row rejected");
 	assert!(error.contains("negative id"), "{error}");
+
+	let db = TempDb::new("negative-session-id");
+	drop(expect_ok(Store::open(db.path_str()), "create schema"));
+	let mut conn = SqliteConnection::establish(db.path_str()).expect("open sqlite for invalid row");
+	conn.batch_execute(
+		"INSERT INTO sessions (id, username, status) VALUES (-1, 'alice', 'active');",
+	)
+	.expect("insert negative session id row");
+	let error = Store::open(db.path_str())
+		.err()
+		.expect("invalid row rejected");
+	assert!(error.contains("negative id"), "{error}");
 }
 
 #[test]
 fn store_failed_save_rolls_back() {
+	// Mirrors ImplProofs.save-failure-keeps-state.
 	let db = TempDb::new("rollback");
 	let path = db.path_str();
 	let mut store = expect_ok(Store::open(path), "open store");

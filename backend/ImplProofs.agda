@@ -466,6 +466,24 @@ revoked-session-has-no-witness :
 revoked-session-has-no-witness w sid eq acc user vs =
   revoked≢active (trans (sym eq) (ValidSession.session-unchanged vs))
 
+active-session-without-account-has-no-witness :
+  ∀ w sid user →
+  World.session-at w sid ≡ active user →
+  World.account-at w user ≡ nothing →
+  ∀ acc → ValidSession w sid acc user → ⊥
+active-session-without-account-has-no-witness w sid user _ missing acc vs =
+  nothing≢just
+    (trans (sym missing) (valid-session-has-account w sid acc user vs))
+
+can-read-post-requires-valid-session :
+  ∀ {w sid pid} →
+  CanReadPost w sid pid →
+  ∃[ acc ] ∃[ user ] ValidSession w sid acc user
+can-read-post-requires-valid-session (post-is-private vs _ _ _ _) =
+  _ , _ , vs
+can-read-post-requires-valid-session (post-is-public vs _ _ _) =
+  _ , _ , vs
+
 can-read-post-public :
   ∀ {w sid pid acc user post} →
   ValidSession w sid acc user →
@@ -983,6 +1001,15 @@ PublicPost w pid =
      ∧ Post.visibility p ≡ everyone
      ∧ Post.status p ≡ live)
 
+public-post-live-everyone :
+  ∀ {w pid p} →
+  World.post-at w pid ≡ just p →
+  Post.visibility p ≡ everyone →
+  Post.status p ≡ live →
+  PublicPost w pid
+public-post-live-everyone post-eq vis-eq status-eq =
+  _ , post-eq , vis-eq , status-eq
+
 anonymous-missing-unreadable :
   ∀ {w pid} → World.post-at w pid ≡ nothing → ¬ PublicPost w pid
 anonymous-missing-unreadable missing (p , post-eq , vis-eq , status-eq) =
@@ -1421,6 +1448,36 @@ load-children (child ∷ rest) acc = load-children rest (child ∷ acc)
 store-replies-order :
   load-children (1 ∷ 2 ∷ 3 ∷ []) [] ≡ 3 ∷ 2 ∷ 1 ∷ []
 store-replies-order = refl
+
+valid-visibility? : String → Bool
+valid-visibility? s =
+  if_bool (str-eq s "everyone") true (str-eq s "followers-only")
+
+valid-post-status? : String → Bool
+valid-post-status? s =
+  if_bool (str-eq s "live") true (str-eq s "deleted")
+
+valid-session-status? : String → Bool
+valid-session-status? s =
+  if_bool (str-eq s "active") true (str-eq s "revoked")
+
+invalid-visibility-rejected : valid-visibility? "bogus" ≡ false
+invalid-visibility-rejected = refl
+
+invalid-post-status-rejected : valid-post-status? "bogus" ≡ false
+invalid-post-status-rejected = refl
+
+invalid-session-status-rejected : valid-session-status? "bogus" ≡ false
+invalid-session-status-rejected = refl
+
+commit-if-saved : ∀ {A : Set} → Bool → A → A → A
+commit-if-saved true _ new = new
+commit-if-saved false old _ = old
+
+save-failure-keeps-state :
+  ∀ {A : Set} (old new : A) →
+  commit-if-saved false old new ≡ old
+save-failure-keeps-state _ _ = refl
 
 --------------------------------------------------------------------------------
 -- Decimal parsing mirror (u64 bounds and malformed HTTP bodies are wire-level
