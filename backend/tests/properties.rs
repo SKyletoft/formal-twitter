@@ -77,6 +77,39 @@ fn edge_set(edges: Vec<(String, String)>) -> BTreeSet<(String, String)> {
 	edges.into_iter().collect()
 }
 
+fn spec_can_read_post(world: &World, sid: u64, pid: u64) -> bool {
+	let Some(SessionStatus::Active(user)) = world.sessions.get(&sid) else {
+		return false;
+	};
+	if !world.accounts.contains_key(user) {
+		return false;
+	}
+	let Some(post) = world.posts.get(&pid) else {
+		return false;
+	};
+	if post.status != PostStatus::Live {
+		return false;
+	}
+	match post.visibility {
+		Visibility::Everyone => true,
+		Visibility::FollowersOnly => world.follows.contains(&(user.clone(), post.author.clone())),
+	}
+}
+
+fn spec_is_post_public(world: &World, pid: u64) -> bool {
+	world.posts.get(&pid).is_some_and(|post| {
+		post.visibility == Visibility::Everyone && post.status == PostStatus::Live
+	})
+}
+
+fn spec_follows_post_author(world: &World, user: &str, pid: u64) -> bool {
+	world.posts.get(&pid).is_some_and(|post| {
+		world
+			.follows
+			.contains(&(user.to_owned(), post.author.clone()))
+	})
+}
+
 #[quickcheck]
 fn prop_add_follower_self(
 	edges: Vec<(String, String)>,
@@ -104,7 +137,8 @@ fn prop_add_follower_preserves_x(
 	if x != follower {
 		set.contains(&(x, y)) == before
 	} else {
-		true
+		let expected = before || y == followee;
+		set.contains(&(x, y)) == expected
 	}
 }
 
@@ -123,7 +157,8 @@ fn prop_add_follower_preserves_y(
 	if y != followee {
 		set.contains(&(x, y)) == before
 	} else {
-		true
+		let expected = before || x == follower;
+		set.contains(&(x, y)) == expected
 	}
 }
 
@@ -154,7 +189,8 @@ fn prop_remove_follower_preserves_x(
 	if x != follower {
 		set.contains(&(x, y)) == before
 	} else {
-		true
+		let expected = before && y != followee;
+		set.contains(&(x, y)) == expected
 	}
 }
 
@@ -173,7 +209,8 @@ fn prop_remove_follower_preserves_y(
 	if y != followee {
 		set.contains(&(x, y)) == before
 	} else {
-		true
+		let expected = before && x != follower;
+		set.contains(&(x, y)) == expected
 	}
 }
 
@@ -495,7 +532,7 @@ fn prop_like_list_preserves_other(user: String, other: String, likes: Vec<String
 	// Mirrors ImplProofs.like-list-preserves-other.
 	let before = contains(&likes, &other);
 	let after = contains(&like_list(&likes, &user), &other);
-	if user != other { after == before } else { true }
+	after == (before || user == other)
 }
 
 #[quickcheck]
@@ -509,7 +546,7 @@ fn prop_unlike_list_preserves_other(user: String, other: String, likes: Vec<Stri
 	// Mirrors ImplProofs.unlike-list-preserves-other.
 	let before = contains(&likes, &other);
 	let after = contains(&unlike_list(&likes, &user), &other);
-	if user != other { after == before } else { true }
+	after == (before && user != other)
 }
 
 #[quickcheck]
@@ -848,6 +885,7 @@ fn prop_apply_register_success(username: String, password: String, other_passwor
 	let new_account = accounts_without_new.remove(&username);
 	new_account.as_ref() == Some(&expected)
 		&& accounts_without_new == before.accounts
+		&& world.accounts.len() == before.accounts.len() + 1
 		&& world.sessions == before.sessions
 		&& world.posts == before.posts
 		&& world.follows == before.follows
@@ -958,9 +996,11 @@ fn prop_apply_revoke_active(username: String, flag: bool) -> bool {
 		.insert((username.clone(), other_name(&username)));
 	world.newest_first.push(1);
 	let before = world.clone();
+	let mut expected_sessions = before.sessions.clone();
+	expected_sessions.insert(1, SessionStatus::Revoked);
 	world.apply(Command::RevokeToken { sid: 1 }) == CommandResult::Success
 		&& world.session_at(1) == SessionStatus::Revoked
-		&& world.sessions.get(&2) == before.sessions.get(&2)
+		&& world.sessions == expected_sessions
 		&& world.accounts == before.accounts
 		&& world.posts == before.posts
 		&& world.follows == before.follows
@@ -1293,10 +1333,16 @@ fn prop_apply_read_post_logged_in(
 	world.newest_first.push(1);
 	world.follows.insert((username, author));
 	let before = world.clone();
+	let expected = CommandResult::ReturnedPost {
+		author: post.author.clone(),
+		text: post.text.clone(),
+		likes: post.likes.len() as u64,
+		replies: post.replies.clone(),
+	};
 	world.apply(Command::ReadPost {
 		sid: Some(1),
 		pid: 1,
-	}) == return_post(&post)
+	}) == expected
 		&& world == before
 }
 
@@ -1321,7 +1367,13 @@ fn prop_apply_read_post_anonymous(
 	world.posts.insert(1, post.clone());
 	world.newest_first.push(1);
 	let before = world.clone();
-	world.apply(Command::ReadPost { sid: None, pid: 1 }) == return_post(&post) && world == before
+	let expected = CommandResult::ReturnedPost {
+		author: post.author.clone(),
+		text: post.text.clone(),
+		likes: post.likes.len() as u64,
+		replies: post.replies.clone(),
+	};
+	world.apply(Command::ReadPost { sid: None, pid: 1 }) == expected && world == before
 }
 
 #[quickcheck]
@@ -1411,8 +1463,8 @@ fn prop_apply_personal_timeline(
 		.newest_first
 		.iter()
 		.copied()
-		.filter(|pid| world.can_read_post(sid, *pid))
-		.filter(|pid| follows_post_author(&world, &username, *pid))
+		.filter(|pid| spec_can_read_post(&world, sid, *pid))
+		.filter(|pid| spec_follows_post_author(&world, &username, *pid))
 		.take(usize::from(len))
 		.collect();
 	let before = world.clone();
@@ -1444,7 +1496,7 @@ fn prop_apply_global_timeline_anonymous(len: u16) -> bool {
 		.newest_first
 		.iter()
 		.copied()
-		.filter(|pid| world.is_post_public(*pid))
+		.filter(|pid| spec_is_post_public(&world, *pid))
 		.take(usize::from(len))
 		.collect();
 	let before = world.clone();
@@ -1468,7 +1520,7 @@ fn prop_apply_global_timeline_authenticated(
 		.newest_first
 		.iter()
 		.copied()
-		.filter(|pid| world.can_read_post(1, *pid))
+		.filter(|pid| spec_can_read_post(&world, 1, *pid))
 		.take(usize::from(len))
 		.collect();
 	let before = world.clone();

@@ -210,13 +210,25 @@ fn try_health(port: u16) -> bool {
 	text.starts_with("HTTP/1.1 200") && text.ends_with("ok")
 }
 
-fn is_valid_http_date(value: &str) -> bool {
-	const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+	let year = if month <= 2 { year - 1 } else { year };
+	let era = if year >= 0 { year } else { year - 399 } / 400;
+	let yoe = year - era * 400;
+	let month_index = (if month > 2 { month - 3 } else { month + 9 }) as i64;
+	let doy = (153 * month_index + 2) / 5 + i64::from(day) - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	era * 146_097 + doe - 719_468
+}
+
+/// Parses an RFC 1123 date header and returns its UTC epoch seconds.  It also
+/// checks that the weekday and day-of-month are internally consistent.
+fn parse_http_date(value: &str) -> Option<i64> {
+	const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 	const MONTHS: [&str; 12] = [
 		"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 	];
 	if value.len() != 29 || !value.is_ascii() {
-		return false;
+		return None;
 	}
 	let bytes = value.as_bytes();
 	let separators = [
@@ -233,26 +245,40 @@ fn is_valid_http_date(value: &str) -> bool {
 		.iter()
 		.any(|(index, expected)| bytes[*index] != *expected)
 	{
-		return false;
+		return None;
 	}
-	if !WEEKDAYS.contains(&&value[0..3])
-		|| !MONTHS.contains(&&value[8..11])
-		|| &value[26..29] != "GMT"
-	{
-		return false;
+	let weekday = WEEKDAYS.iter().position(|name| *name == &value[0..3])?;
+	let month = MONTHS.iter().position(|name| *name == &value[8..11])? as u32 + 1;
+	if &value[26..29] != "GMT" {
+		return None;
 	}
 	let all_digits = |slice: &str| !slice.is_empty() && slice.bytes().all(|b| b.is_ascii_digit());
 	for (start, end) in [(5, 7), (12, 16), (17, 19), (20, 22), (23, 25)] {
 		if !all_digits(&value[start..end]) {
-			return false;
+			return None;
 		}
 	}
-	let day: u32 = value[5..7].parse().unwrap_or(0);
-	let year: u32 = value[12..16].parse().unwrap_or(0);
-	let hour: u32 = value[17..19].parse().unwrap_or(99);
-	let minute: u32 = value[20..22].parse().unwrap_or(99);
-	let second: u32 = value[23..25].parse().unwrap_or(99);
-	(1..=31).contains(&day) && year >= 1970 && hour < 24 && minute < 60 && second < 60
+	let day: u32 = value[5..7].parse().ok()?;
+	let year: i64 = value[12..16].parse().ok()?;
+	let hour: u32 = value[17..19].parse().ok()?;
+	let minute: u32 = value[20..22].parse().ok()?;
+	let second: u32 = value[23..25].parse().ok()?;
+	let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+	let max_day = match month {
+		1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+		4 | 6 | 9 | 11 => 30,
+		2 if leap => 29,
+		2 => 28,
+		_ => return None,
+	};
+	if !(1..=max_day).contains(&day) || year < 1970 || hour >= 24 || minute >= 60 || second >= 60 {
+		return None;
+	}
+	let days = days_from_civil(year, month, day);
+	if (days + 4).rem_euclid(7) as usize != weekday {
+		return None;
+	}
+	Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
 }
 
 #[derive(Debug)]
@@ -281,9 +307,16 @@ impl Reply {
 
 	fn assert_date_header(&self) {
 		let date = self.header("date");
+		let parsed = date.and_then(parse_http_date);
+		assert!(parsed.is_some(), "missing or invalid Date header: {date:?}");
+		let now = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.expect("time after epoch")
+			.as_secs() as i64;
+		let header_time = parsed.expect("Date header parsed above");
 		assert!(
-			date.is_some_and(is_valid_http_date),
-			"missing or invalid Date header: {date:?}"
+			(now - header_time).abs() <= 300,
+			"Date header {date:?} is not close to current UTC time"
 		);
 	}
 

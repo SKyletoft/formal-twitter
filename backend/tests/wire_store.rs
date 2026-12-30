@@ -635,6 +635,7 @@ fn store_roundtrip_replies_likes_follows() {
 
 	let reopened = expect_ok(Store::open(path), "reopen store");
 	let world = reopened.world();
+	assert_eq!(world, &in_memory);
 	assert_eq!(world.newest_first, vec![reply2, reply1, parent]);
 	assert_eq!(
 		world.post_at(parent).map(|post| post.replies.clone()),

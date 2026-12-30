@@ -581,22 +581,21 @@ like-list-idempotent :
   ∀ x xs → like-list x (like-list x xs) ≡ like-list x xs
 like-list-idempotent x xs with contains x xs in eq
 ... | true  rewrite like-list-present x xs eq = refl
-... | false rewrite like-list-absent x xs eq =
-      like-list-present x (x ∷ xs) (contains-here x xs)
+... | false = like-list-present x (x ∷ xs) (contains-here x xs)
 
 like-list-no-duplicates :
   ∀ x xs → NoDup xs → NoDup (like-list x xs)
 like-list-no-duplicates x xs nd with contains x xs in eq
-... | true  rewrite like-list-present x xs eq = nd
-... | false rewrite like-list-absent x xs eq = no-dup-cons eq nd
+... | true  = nd
+... | false = no-dup-cons eq nd
 
 like-list-length :
   ∀ x xs →
   length (like-list x xs)
     ≡ if_nat (contains x xs) (length xs) (suc (length xs))
 like-list-length x xs with contains x xs in eq
-... | true  rewrite like-list-present x xs eq = refl
-... | false rewrite like-list-absent x xs eq = refl
+... | true  = refl
+... | false = refl
 
 unlike-list-head-yes :
   ∀ x y ys → str-eq x y ≡ true →
@@ -646,9 +645,8 @@ unlike-list-no-duplicates :
 unlike-list-no-duplicates x [] no-dup-nil = no-dup-nil
 unlike-list-no-duplicates x (y ∷ ys) (no-dup-cons y-not-in-ys nd)
   with str-eq x y in e
-... | true  rewrite unlike-list-head-yes x y ys e =
-      unlike-list-no-duplicates x ys nd
-... | false rewrite unlike-list-head-no x y ys e =
+... | true  = unlike-list-no-duplicates x ys nd
+... | false =
       no-dup-cons
         (trans (unlike-list-preserves-other x y ys (str-eq-false x y e))
                y-not-in-ys)
