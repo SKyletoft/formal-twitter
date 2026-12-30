@@ -1,7 +1,6 @@
 # Tasks
 
 - [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo test`, and `cargo clippy --all-targets -- -D warnings`, and fix any failures.
-- [ ] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-valid-replies` (`spec/Twitter.agda:90-97`) over random publish/reply sequences — every reply's parent exists in the world and `child-pid ≢ parent-pid` — with a matching proof in `backend/ImplProofs.agda
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.no-duplicate-replies` (`spec/Twitter.agda:98-101`) over random sequences — derived reply lists are duplicate-free — with a matching proof in `backend/ImplProofs.agda
 - [ ] Add a QuickCheck property test for reply visibility inheritance per the `CantMakePublicReplyToPrivateParent` forall (`spec/Proofs.agda:94-97`) — a reply to a followers-only post is followers-only and can never be made public — with a matching proof in `backend/ImplProofs.agda
 - [ ] Add QuickCheck property tests for `Step.failed-reply` (`spec/Twitter.agda:422-426`) rejecting replies to a nonexistent/deleted/unreadable parent and for missing/expired/invalid sessions (result `denied`, world unchanged, no reply stored), with matching proofs in `backend/ImplProofs.agda
@@ -132,6 +131,7 @@
 - [x] Resolve the spec gap for deleting an already-deleted post: the `delete-post` rule at spec/Twitter.agda:428-447 has no `Post.status post ≡ live` precondition, so the current spec makes deleting an already-deleted post a successful no-op (`after ≡ before`, `success`) rather than a denial, contradicting the task's "denied" claim; propose the needed spec fix (add the liveness precondition to `delete-post`, or add a `failed-delete-already-deleted` rule) without editing any file under `spec/`.
 - [x] Look at the latest commit on master, newly rebased into this history, and adjust any affected "Need Spec Fix"es.
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-valid-posts` and `World.no-duplicate-posts` (`spec/Twitter.agda:86-89,106-107`) over random publish sequences — every id in `newest-first` resolves to a stored post and the list is duplicate-free — with a matching postulate-free proof in `backend/ImplProofs.agda
+- [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-valid-replies` (`spec/Twitter.agda:90-97`) over random publish/reply sequences — every reply's parent exists in the world and `child-pid ≢ parent-pid` — with a matching proof in `backend/ImplProofs.agda
 
 ## Needs spec fix
 
