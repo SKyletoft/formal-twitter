@@ -20,6 +20,7 @@ open import Twitter SessionId PostId _≟ₚ_ _≟ₛᵢ_
 open import Agda.Builtin.Maybe                        using (Maybe; just; nothing)
 open import Data.Bool                                 using (Bool; true; false)
 open import Data.Empty                                using (⊥; ⊥-elim)
+open import Data.List                                 using ([]; length)
 open import Data.Product                              using (∃-syntax; _,_; _×_)
 open import Data.String                               using (String)
                                                       renaming (_≟_ to _≟ₛ_)
@@ -284,3 +285,178 @@ step-expired before cmd sid es ns =
            (subst (λ s → ValidSession before s acc username)
                   (sym (just-injective (trans (sym es) eq)))
                   vs) })
+
+--------------------------------------------------------------------------------
+-- 9.  `is-post-public` is an exact decision procedure.
+--
+--    `isp-yes→` (section 6) says a `yes` carries the public-and-live witness.
+--    `isp-no→` says a `no` refutes it, and `isp-complete` says the witness
+--    conditions are enough for a `yes`.  Together these make the spec's
+--    decider equivalent to the condition the QuickCheck property
+--    `is_post_public_matches_spec` checks.
+--------------------------------------------------------------------------------
+
+isp-no→ :
+  ∀ {w pid d} →
+  is-post-public w pid ≡ no d →
+  ¬ (∃[ post ] World.post-at w pid ≡ just post
+            × Post.visibility post ≡ everyone
+            × Post.status post     ≡ live)
+isp-no→ {d = d} _ = d
+
+isp-complete :
+  ∀ {w pid post} →
+  World.post-at w pid ≡ just post →
+  Post.visibility post ≡ everyone →
+  Post.status post     ≡ live →
+  ∃[ d ] is-post-public w pid ≡ yes d
+isp-complete {w} {pid} {post₀} eq v s
+  with is-post-public w pid
+... | yes d = _ , refl
+... | no d′ = ⊥-elim (d′ (post₀ , eq , v , s))
+
+--------------------------------------------------------------------------------
+-- 10. `new-post` — the post a `publish` with no parent creates.
+--
+--    ↔ QuickCheck `publish_creates_expected_post` (spec rule
+--    `successful-post`).  Each field of the created post is pinned, so the
+--    Rust engine's stored post can be compared against the spec's.
+--------------------------------------------------------------------------------
+
+np-author     : ∀ {username txt user} → Post.author (new-post username txt user) ≡ username
+np-author     = refl
+
+np-text       : ∀ {username txt user} → Post.text (new-post username txt user) ≡ txt
+np-text       = refl
+
+np-visibility : ∀ {username txt user} →
+  Post.visibility (new-post username txt user) ≡ Account.default-visibility user
+np-visibility = refl
+
+np-status     : ∀ {username txt user} → Post.status (new-post username txt user) ≡ live
+np-status     = refl
+
+np-likes      : ∀ {username txt user} → Post.likes (new-post username txt user) ≡ []
+np-likes      = refl
+
+np-parent     : ∀ {username txt user} → Post.parent (new-post username txt user) ≡ nothing
+np-parent     = refl
+
+--------------------------------------------------------------------------------
+-- 11. `new-reply` — the post a `publish` with a parent creates.
+--
+--    ↔ QuickCheck `reply_inherits_visibility` (spec rules `successful-reply`
+--    and `failed-reply`).  A reply to a public post takes the account's
+--    default visibility; a reply to a followers-only post stays
+--    followers-only.  The parent id is recorded; the reply is live and has no
+--    likes or replies of its own.
+--------------------------------------------------------------------------------
+
+nr-author     :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.author (new-reply username txt user pid
+                 (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ username
+nr-author     = refl
+
+nr-text       :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.text (new-reply username txt user pid
+               (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ txt
+nr-text       = refl
+
+nr-visibility-public :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.visibility (new-reply username txt user pid
+                     (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ Account.default-visibility user
+nr-visibility-public = refl
+
+nr-visibility-private :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.visibility (new-reply username txt user pid
+                     (post pauthor ptxt followers-only live plikes preplies pparent))
+  ≡ followers-only
+nr-visibility-private = refl
+
+nr-parent     :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.parent (new-reply username txt user pid
+                 (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ just pid
+nr-parent     = refl
+
+nr-status     :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.status (new-reply username txt user pid
+                 (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ live
+nr-status     = refl
+
+nr-likes      :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.likes (new-reply username txt user pid
+                (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ []
+nr-likes      = refl
+
+nr-replies    :
+  ∀ {username txt user pid pauthor ptxt plikes preplies pparent} →
+  Post.replies (new-reply username txt user pid
+                  (post pauthor ptxt everyone live plikes preplies pparent))
+  ≡ []
+nr-replies    = refl
+
+--------------------------------------------------------------------------------
+-- 12. `return-post` — the result a successful `read-post` returns.
+--
+--    ↔ QuickCheck `read_post_returns_post_contents` (spec rules
+--    `read-post-logged-in` / `read-post-anonymously`).  The result carries the
+--    author, text, the number of likes, and the replies list.
+--------------------------------------------------------------------------------
+
+rp-return-post :
+  ∀ {author txt vis sts likes replies parent} →
+  return-post (post author txt vis sts likes replies parent)
+  ≡ returned-post author txt (length likes) replies
+rp-return-post = refl
+
+--------------------------------------------------------------------------------
+-- 13. `delete-post` changes nothing but the status.
+--
+--    ↔ QuickCheck `delete_sets_deleted_status`.  The spec's `delete-post`
+--    rule requires `Post.status post' ≡ deleted` and author/text/likes/
+--    replies unchanged; these lemmas pin the record update the rule
+--    describes.
+--
+--    Note on the remaining `Step` rules (`like-post`, `unlike-post`, `login`,
+--    `create-account`, `logout`, `session-timeout`): they constrain the
+--    successor world relationally and define no computable spec function, so
+--    there is no spec-side term to prove properties of beyond their side
+--    conditions — which the `crp-*`, `isp-*` and `fpa-*` theorems above
+--    characterise exactly.  Their QuickCheck mirrors in `properties.rs`
+--    therefore check the implementation against the rules' stated
+--    postconditions directly, citing the rule in `spec/Twitter.agda`.
+--------------------------------------------------------------------------------
+
+del-status     : ∀ {a t v l r p} → Post.status  (post a t v deleted l r p) ≡ deleted
+del-status     = refl
+
+del-author     : ∀ {a t v l r p} → Post.author  (post a t v deleted l r p) ≡ a
+del-author     = refl
+
+del-text       : ∀ {a t v l r p} → Post.text    (post a t v deleted l r p) ≡ t
+del-text       = refl
+
+del-visibility : ∀ {a t v l r p} → Post.visibility (post a t v deleted l r p) ≡ v
+del-visibility = refl
+
+del-likes      : ∀ {a t v l r p} → Post.likes   (post a t v deleted l r p) ≡ l
+del-likes      = refl
+
+del-replies    : ∀ {a t v l r p} → Post.replies (post a t v deleted l r p) ≡ r
+del-replies    = refl
+
+del-parent     : ∀ {a t v l r p} → Post.parent  (post a t v deleted l r p) ≡ p
+del-parent     = refl
