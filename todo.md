@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
 - [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/post-tweet` (e.g. missing token line, non-numeric token, or missing text): assert the 400 response with its JSON error body and that no post row is persisted, using the existing `Server` harness and `seed_session` helper.
 - [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/private-timeline` (missing/invalid token or length line): assert the 400 response with its JSON error body and that the database is unchanged, using the existing `Server` harness and `seed_session` helper.
 - [ ] In `backend/tests/network.rs`, add an HTTP integration test for the spec's `delete-tweet` endpoint (`POST /api/delete-tweet` per `spec/Interface.agda:74-75,350`): with a valid session the post's `status` flips to `deleted` and the post is no longer served/readable, and an unused/revoked session returns 401 `{"error": "session_expired"}`. Note: this is only doable once the delete endpoint exists in `backend/src/api.rs` (the backend currently has no delete route — it is a separate todo item), so it is blocked until that production work lands.
@@ -130,6 +129,7 @@
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-valid-replies` (`spec/Twitter.agda:90-97`) over random publish/reply sequences — every reply's parent exists in the world and `child-pid ≢ parent-pid` — with a matching proof in `backend/ImplProofs.agda
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.no-duplicate-replies` (`spec/Twitter.agda:98-101`) over random sequences — derived reply lists are duplicate-free — with a matching proof in `backend/ImplProofs.agda
 - [x] Add QuickCheck property tests for `Step.failed-reply` (`spec/Twitter.agda:422-426`) rejecting replies to a nonexistent/deleted/unreadable parent and for missing/expired/invalid sessions (result `denied`, world unchanged, no reply stored), with matching proofs in `backend/ImplProofs.agda
+- [x] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
 
 ## Needs spec fix
 
