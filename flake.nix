@@ -26,17 +26,26 @@
 				devShells.default = pkgs.mkShell {
 					packages = devBuildInputs;
 				};
-				packages.default = pkgs.rustPlatform.buildRustPackage rec {
+				packages.default = pkgs.rustPlatform.buildRustPackage {
 					pname = "formal-twitter";
 					version = "0.0.1";
-					src = ./backend;
+					# Only these, so that editing a proof does not rebuild the program.
+					src = pkgs.lib.fileset.toSource {
+						root = ./backend;
+						fileset = pkgs.lib.fileset.unions [
+							./backend/Cargo.toml
+							./backend/Cargo.lock
+							./backend/src
+							./backend/tests
+						];
+					};
 					nativeBuildInputs = [ pkgs.pkg-config ];
 					buildInputs = [ pkgs.sqlite ];
 					# The frontends are compiled into the binary.
 					prePatch = ''
 						cp -r ${./frontend} ../frontend
 					'';
-					cargoLock.lockFile = "${src}/Cargo.lock";
+					cargoLock.lockFile = ./backend/Cargo.lock;
 					__darwinAllowLocalNetworking = true;
 					meta.mainProgram = "formal-twitter";
 				};
