@@ -16,6 +16,11 @@
 //! and drops the oldest, so the truncation is observed rather than passing
 //! vacuously (the other two tests ask for more tweets than exist, which `take n`
 //! serves unchanged).
+//! [`published_tweets_and_timeline_survive_server_restart`] is the restart
+//! counterpart: the published tweets and the timeline are fully persisted, and
+//! a restarted server against the same database serves the identical timeline,
+//! still applies `take n` from the newest end, and keeps handing out fresh,
+//! ascending pids.
 //!
 //! Spec content: no new proofs. The personal timeline is
 //! `Step.get-personal-timeline` (`spec/Twitter.agda:555`), whose pipeline is
@@ -234,5 +239,167 @@ fn count_truncates_to_newest_tweets_in_personal_timeline() {
 		resp.body_str(),
 		"{\"timeline\": [3, 2]}",
 		"reading the timeline leaves the world unchanged"
+	);
+}
+
+/// Restart persistence over the network: the published tweets and the timeline
+/// are fully persisted, and the restarted server — against the same database
+/// file — still serves everything correctly.
+///
+/// Flow: seed an account, an active session, and the self-follow; publish three
+/// tweets over `POST /api/post-tweet`; read the personal timeline as the
+/// pre-restart baseline; stop the server; restart it against the same database
+/// (`Server::stop` + `Server::start_with_path`, the reentrant startup of
+/// `db::establish`); then assert:
+///
+/// - the timeline request answers the *identical* body `{"timeline": [3, 2, 1]}`
+///   — every tweet is still stored at its pid and `World.newest-first`
+///   (`ORDER BY id DESC`) is unchanged, so the `get-personal-timeline` pipeline
+///   serves the same list;
+/// - `take n` still truncates from the newest end: count 2 → `{"timeline": [3, 2]}`;
+/// - a tweet published *after* the restart reports the next fresh pid
+///   `{"tweet_id": "4"}` — the `AUTOINCREMENT` allocator state (`sqlite_sequence`)
+///   is part of the persistent database, so the pid sequence continues;
+/// - the restarted server serves both reads and writes: the new tweet heads the
+///   timeline, `{"timeline": [4, 3, 2, 1]}` — the spec's prepend clause carried
+///   across the restart.
+///
+/// This is the network-level counterpart of `network.rs`'s
+/// `data_survives_restart` (which restarts after a single post and only checks
+/// the row count) and of the property tests `bootstrap_persists_published_post`
+/// and `fresh_pid_allocation_survives_restart` in `tests/properties.rs`.
+///
+/// Spec content: `Step.successful-post` (`spec/Twitter.agda:385`) prepends each
+/// fresh pid to `World.newest-first`, and `Step.get-personal-timeline`
+/// (`spec/Twitter.agda:555`) reads that list through
+/// `take n ∘ filterᵇ (follows-post-author user) ∘ filter (can-read-post sid)`,
+/// world unchanged; the wire mappings are `to-response (tweet-id …)`
+/// (`Interface.agda:249-257`) and `to-response (timeline xs)`
+/// (`Interface.agda:258-267`, bare ids via `show-tweets`). No new proof is
+/// required: the outcomes are already proved by
+/// `ImplProofs.post-tweet-created-maps-to-tweet-id`,
+/// `ImplProofs.private-timeline-valid-session-result-is-pipeline`,
+/// `ImplProofs.private-timeline-returned-maps-to-timeline`,
+/// `ImplProofs.published-post-survives-restart` (a post written before serving
+/// survives the reentrant restart, with its pid still in `newest-first`), and
+/// `ImplProofs.migration-preserves-post-invariants` (the reentrant startup is
+/// the identity on the stored `World` — the embedded migrations are idempotent
+/// and run nothing on an already-migrated database). The matching QuickCheck
+/// properties are `bootstrap_persists_published_post`,
+/// `fresh_pid_allocation_survives_restart`, and
+/// `personal_timeline_matches_spec_pipeline` in `tests/properties.rs`.
+#[test]
+fn published_tweets_and_timeline_survive_server_restart() {
+	let mut server = Server::start();
+	seed_session(server.db_path(), "alice", 1, true);
+	seed_self_follow(server.db_path(), "alice");
+
+	// Publish three tweets, exactly as in
+	// [`three_posts_appear_newest_first_in_personal_timeline`]: the fresh
+	// database hands out pids 1, 2, 3, so the newest-first list is
+	// `[3, 2, 1]` before truncation.
+	let tweets = ["1\ntweet-a\n", "1\ntweet-b\n", "1\ntweet-c\n"];
+	let expected_ids = ["1", "2", "3"];
+	for (body, tweet_id) in tweets.iter().zip(&expected_ids) {
+		let resp = server.post("/api/post-tweet", CONTENT_TYPE, body);
+		assert_eq!(resp.status_code(), 200, "a valid session creates the post");
+		assert_eq!(resp.header("content-type"), Some("application/json"));
+		assert_eq!(
+			resp.body_str(),
+			format!("{{\"tweet_id\": \"{tweet_id}\"}}"),
+			"the created post's id is reported (fresh db ⇒ successive pids)"
+		);
+	}
+
+	// The pre-restart baseline: the personal timeline lists all three tweets
+	// newest-first (count 10 exceeds the post count, so `take 10` serves the
+	// whole list).
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n10\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session returns the personal timeline"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2, 1]}",
+		"the pre-restart baseline timeline"
+	);
+
+	// Restart against the same database file: stop the first server and let a
+	// fresh process re-open it (the reentrant startup preserves the stored
+	// `World` — `ImplProofs.migration-preserves-post-invariants`). The first
+	// server still owns the temp directory and removes it on drop, even on
+	// panic.
+	let db_path = server.db_path().to_path_buf();
+	server.stop();
+	let server = Server::start_with_path(&db_path);
+
+	// The restarted server serves the *identical* timeline: every tweet is
+	// still stored at its pid (`World.post-at after' pid ≢ nothing` for each,
+	// `ImplProofs.published-post-survives-restart`) and the derived
+	// `World.newest-first` is unchanged, so the pipeline's output is the same
+	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`).
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n10\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session returns the personal timeline after the restart"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2, 1]}",
+		"the persisted timeline is served identically after the restart"
+	);
+
+	// The `take n` stage still truncates from the newest end after the restart:
+	// count 2 keeps the two newest ids and drops the oldest.
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n2\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"the timeline is served after the restart"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [3, 2]}",
+		"take 2 still keeps the newest two posts after the restart"
+	);
+
+	// Publish a fourth tweet after the restart: the `AUTOINCREMENT` allocator
+	// state (`sqlite_sequence`) is part of the persistent database, so the pid
+	// sequence continues and the post reports the next fresh id — the
+	// network-level counterpart of `fresh_pid_allocation_survives_restart`.
+	let resp = server.post("/api/post-tweet", CONTENT_TYPE, "1\ntweet-d\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session creates the post after the restart"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"tweet_id\": \"4\"}",
+		"the pid allocator state persisted across the restart (pid 4 follows 3)"
+	);
+
+	// The restarted server serves both reads and writes: the new tweet heads
+	// the timeline (`Step.successful-post`'s prepend clause carried across the
+	// restart — `ImplProofs.published-post-survives-restart` places the fresh
+	// pid at the head of `World.newest-first after'`).
+	let resp = server.post("/api/private-timeline", CONTENT_TYPE, "1\n10\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"the timeline is served after the publish"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [4, 3, 2, 1]}",
+		"the post published after the restart heads the timeline"
 	);
 }
