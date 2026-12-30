@@ -1,0 +1,19 @@
+The Rust backend is finished and committed locally in four commits, not pushed. nix run serves the API and both frontends on port 8000. I killed and restarted it on the same database, and the account, the session and the tweets were all still there.
+
+How it was checked
+- Proofs: backend/ImplProofs.agda models the Rust store. It proves that every command takes a step your Step relation allows, with no holes or postulates. It also proves exactly when expired can be returned, and that the request parsing is correct.
+- Unit tests: all 19 QuickCheck tests share a name with the theorem they sample. I also planted 10 deliberate bugs in the store, and the tests caught all of them.
+- Network tests: 13 tests run the real server over TCP. They cover killing it mid-use, two servers sharing one database, and session timeouts.
+- Lint and build: clippy and cargo fmt are clean. cargo fmt on stable ignores six nightly-only options in your rustfmt.toml. I also added a proof typecheck to nix flake check.
+
+Limits
+- Proof gap: the proofs cover any world the updated tables represent, but not that such a world always exists, meaning that World's invariants are preserved. For now the database keys and constraints enforce that. It's listed in backend/todo.md.
+- The model is hand-written: the tests, not Agda, are what connect it to the actual Rust code.
+
+Where following the spec gives surprising behaviour
+- Anonymous reads: reading a missing, deleted or private tweet without logging in returns session_expired, not access_denied. The spec has no denied step for that case.
+- Session timeout: time-passes revokes every session at once, so everyone is logged out together. I set that to every 24 hours, configurable with FORMAL_TWITTER_SESSION_TIMEOUT.
+- Followers-only tweets: authors can't read their own unless they follow themselves. No endpoint makes an account followers-only yet.
+- Passwords: they are stored in plain text, because the spec's Account.password is the password itself. Don't use this with real users until you decide how the spec should model hashing.
+
+I didn't open the other files in spec/, but Agda error messages did show me the names and types of a couple of helpers.
