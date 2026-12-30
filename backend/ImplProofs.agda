@@ -1998,6 +1998,163 @@ private-timeline-expired-maps-to-session-expired :
 private-timeline-expired-maps-to-session-expired = refl
 
 --------------------------------------------------------------------------------
+--  The ordering of the personal timeline: newest-first, a sublist of
+--  `World.newest-first`
+--
+--  `model_take_n_personal_timeline` (`tests/properties.rs`) is the pure model
+--  of `Step.get-personal-timeline`'s result list (`spec/Twitter.agda:555-564`):
+--  `take n ∘ filterᵇ (follows-post-author before user) ∘ filter (can-read-post
+--  before sid) ∘ World.newest-first`. The QuickCheck property
+--  `model_take_n_personal_timeline_is_ordered_newest_first` asserts that the
+--  entries it returns are ordered newest-first — the post timestamps along the
+--  result are non-increasing — and the unit test
+--  `model_take_n_personal_timeline_orders_the_result_newest_first` pins one
+--  fixture instance of it.
+--
+--  The spec's `Post` (`spec/Twitter.agda:47-57`) carries no timestamp field:
+--  creation order is the ascending post id (fresh, never-reused
+--  `AUTOINCREMENT` ids), the fixture uses each post's `i64` id as its
+--  timestamp (larger id = newer), and `World.newest-first`
+--  (`spec/Twitter.agda:70`) is the derived `ORDER BY id DESC` list —
+--  `chain-newest-first-reversed-creation-order` proves the prepend fold reads
+--  as descending id. The spec-level statement of "ordered newest-first" is
+--  therefore *sublist of `World.newest-first`*: the result keeps the
+--  newest-first order and drops only the entries the filters reject.
+--  `filter`, `filterᵇ`, and `take` all preserve sublists, and sublists are
+--  transitive, so the whole pipeline does; the lemmas below prove it for
+--  every world, session, user, and `n`, and the `Step`-level outcome carries
+--  it to every `returned-timeline` of `read-personal-timeline`.
+--------------------------------------------------------------------------------
+
+-- The sublist predicate: `xs ⊑ ys` iff `xs` is a subsequence of `ys` — the
+-- entries of `ys` in order, with some possibly dropped. The three clauses
+-- build every subsequence by walking `ys`: `⊑-nil` starts (the empty
+-- subsequence of any list), `⊑-cons` keeps a matching head, and `⊑-skip`
+-- drops a head. A helper for the ordering lemmas below.
+data _⊑_ {A : Set} : List A → List A → Set where
+  ⊑-nil  : ∀ {ys : List A} → [] ⊑ ys
+  ⊑-cons : ∀ {x : A} {xs ys : List A} → xs ⊑ ys → (x ∷ xs) ⊑ (x ∷ ys)
+  ⊑-skip : ∀ {x : A} {xs : List A} {y : A} {ys : List A} →
+    (x ∷ xs) ⊑ ys → (x ∷ xs) ⊑ (y ∷ ys)
+
+-- Adding a head to the superset preserves sublists: `xs ⊑ ys` implies
+-- `xs ⊑ (y ∷ ys)` — `⊑-skip` when `xs` is a cons, `⊑-nil` when it is empty.
+-- A helper for `⊑-trans`'s `⊑-skip` case, where the first derivation's
+-- result may be the empty list.
+⊑-head :
+  ∀ {A : Set} {y : A} {xs ys : List A} →
+  xs ⊑ ys → xs ⊑ (y ∷ ys)
+⊑-head {xs = []} _      = ⊑-nil
+⊑-head {xs = x ∷ xs'} s = ⊑-skip s
+
+-- Sublists are transitive. Induction on the second derivation, generalising
+-- the first argument (`⊑-step`): in the `⊑-nil` case the first derivation
+-- can only be `⊑-nil` (no constructor concludes with an empty second
+-- argument other than `⊑-nil`), so the result is empty; in the `⊑-cons` case
+-- the first derivation is inverted — `⊑-nil` gives the empty list, `⊑-cons`
+-- and `⊑-skip` feed their recursive premise to the induction hypothesis, and
+-- the head match (`⊑-cons`) or head skip (`⊑-skip`) re-builds the conclusion
+-- (the constructor's own heads coincide, so the heads unify); in the
+-- `⊑-skip` case the induction hypothesis applied to the first derivation
+-- already yields the tail, and the skipped head is re-skipped (`⊑-head`). No
+-- postulates.
+⊑-trans :
+  ∀ {A : Set} {xs ys zs : List A} →
+  xs ⊑ ys → ys ⊑ zs → xs ⊑ zs
+⊑-trans s1 s2 = ⊑-step s2 s1
+  where
+  ⊑-step :
+    ∀ {A : Set} {ys zs : List A} →
+    ys ⊑ zs → ∀ {xs : List A} → xs ⊑ ys → xs ⊑ zs
+  ⊑-step ⊑-nil ⊑-nil = ⊑-nil
+  ⊑-step (⊑-cons {h} {ys} {zs} ih) {xs} xs⊑ys
+    with xs⊑ys
+  ... | ⊑-nil = ⊑-nil
+  ... | ⊑-cons {a} {xs'} {ys'} premise =
+        ⊑-cons (⊑-step ih premise)
+  ... | ⊑-skip {a} {xs'} {c} {ys'} premise =
+        ⊑-skip (⊑-step ih premise)
+  ⊑-step (⊑-skip {h} {ys} {c} {zs} ih) {xs} xs⊑ys =
+    ⊑-head (⊑-step ih xs⊑ys)
+
+-- `filter` preserves sublists: it drops the entries the predicate rejects and
+-- keeps the rest in order (`spec/Twitter.agda:562` applies it to
+-- `can-read-post`). The two branches mirror `filter-keeps-members`: the
+-- predicate decides `does (P? x)`, the kept head is re-consed (`⊑-cons`), and
+-- the dropped head is re-skipped (`⊑-head` — the filtered tail may be empty,
+-- so `⊑-skip` alone does not suffice).
+filter-sublist :
+  ∀ {A : Set} {p : Level} {P : Pred A p} {P? : Decidable P} →
+  ∀ (xs : List A) →
+  filter P? xs ⊑ xs
+filter-sublist [] = ⊑-nil
+filter-sublist {A} {p} {P} {P?} (x ∷ xs)
+  with does (P? x) in eq
+... | true  = ⊑-cons (filter-sublist xs)
+... | false = ⊑-head (filter-sublist xs)
+
+-- `filterᵇ` preserves sublists, the same argument on the `Bool` predicate
+-- (`spec/Twitter.agda:561` applies it to `follows-post-author`); mirrors
+-- `filterᵇ-keeps-members` (and `⊑-head` re-skips the dropped head).
+filterᵇ-sublist :
+  ∀ {A : Set} {P : A → Bool} →
+  ∀ (xs : List A) →
+  filterᵇ P xs ⊑ xs
+filterᵇ-sublist {A} {P} [] = ⊑-nil
+filterᵇ-sublist {A} {P} (x ∷ xs)
+  with P x in eq
+... | true  = ⊑-cons (filterᵇ-sublist xs)
+... | false = ⊑-head (filterᵇ-sublist xs)
+
+-- `take` preserves sublists: it keeps a prefix of the list, in order
+-- (`spec/Twitter.agda:560`).
+take-sublist :
+  ∀ {A : Set} →
+  ∀ (n : Nat) (xs : List A) →
+  take n xs ⊑ xs
+take-sublist zero    _        = ⊑-nil
+take-sublist (suc _) []       = ⊑-nil
+take-sublist (suc n) (x ∷ xs) = ⊑-cons (take-sublist n xs)
+
+-- The pipeline instance: `personal-pipeline`
+-- (`spec/Twitter.agda:555-564`, `take n ∘ filterᵇ ∘ filter ∘
+-- World.newest-first`) is a sublist of `World.newest-first` — `take` of two
+-- order-preserving filters, glued by transitivity. This is the spec-level
+-- counterpart of the ordering property: in the fixture and the Diesel query,
+-- `World.newest-first` is the derived `ORDER BY id DESC` list and each post's
+-- timestamp is its id, so a sublist of it is exactly a newest-first-ordered
+-- result with non-increasing timestamps (strictly decreasing when the ids are
+-- unique, `World.no-duplicate-posts`, `spec/Twitter.agda:106-107`).
+--
+-- Property test: model_take_n_personal_timeline_is_ordered_newest_first; unit
+-- test: model_take_n_personal_timeline_orders_the_result_newest_first.
+personal-pipeline-sublist :
+  ∀ {w : World} {user : String} {sid : SessionId} {n : Nat} →
+  personal-pipeline w user sid n ⊑ World.newest-first w
+personal-pipeline-sublist {w} {user} {sid} {n} =
+  ⊑-trans (take-sublist n _)
+          (⊑-trans (filterᵇ-sublist _) (filter-sublist _))
+
+-- The `Step`-level outcome: every `returned-timeline` of
+-- `read-personal-timeline` carries a list that is a sublist of the
+-- `World.newest-first` before — the reading session's newest-first timeline,
+-- for the session's user. Inversion of `Step` as in
+-- `personal-timeline-result-length-min`: the only rule concluding with
+-- `returned-timeline` for this command is `get-personal-timeline`
+-- (`private-timeline-never-denied`).
+--
+-- Property test: model_take_n_personal_timeline_is_ordered_newest_first (the
+-- DB-backed reading is pinned to the pipeline — hence to this sublist — by
+-- personal_timeline_matches_spec_pipeline).
+personal-timeline-result-is-sublist :
+  ∀ {before after : World} {sid : SessionId} {n : Nat} {xs : List PostId} →
+  Step before (read-personal-timeline sid n) after (returned-timeline xs) →
+  ∃[ user ] xs ⊑ World.newest-first before
+personal-timeline-result-is-sublist
+  (get-personal-timeline {user = user} _) =
+  user , personal-pipeline-sublist
+
+--------------------------------------------------------------------------------
 --  The global timeline
 --
 --  The `Step` rules that conclude with `read-global-timeline` are

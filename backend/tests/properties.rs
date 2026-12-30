@@ -4527,3 +4527,139 @@ fn model_take_n_personal_timeline_length_is_min_n_count(case: TakeNLengthCase) -
 	// `min(n, count)` entries, for every `n` — below, at, and beyond the count.
 	TestResult::from_bool(result.len() == n.min(count))
 }
+
+/// Basic unit test for the ordering law of `model_take_n_personal_timeline`:
+/// over a fixture where the session user `ana` follows `bo` and herself, the
+/// untruncated timeline `[6, 5, 2]` — ana's own live post (id 6, kept by the
+/// self-follow), a followers-only post by `bo` readable because `ana` follows
+/// `bo` (id 5), and a live `everyone` post by `bo` (id 2) — is ordered
+/// newest-first: its post timestamps (each post's `i64` id, the fixture
+/// convention) are non-increasing, here strictly decreasing because the ids
+/// are unique (`World.no-duplicate-posts`, `spec/Twitter.agda:106-107`). The
+/// excluded ids pin the filters: id 4 is readable but `ana` does not follow
+/// `carol`, id 3 is deleted, and id 1 is a followers-only post by an
+/// unfollowed author. `take 1` keeps the ordered prefix. Mirrored by
+/// `ImplProofs.personal-pipeline-sublist` instantiated at the fixture's world
+/// (the result is a sublist of the derived `ORDER BY id DESC` list) and
+/// `ImplProofs.chain-newest-first-reversed-creation-order` (the descending-id
+/// reading of `World.newest-first`).
+#[test]
+fn model_take_n_personal_timeline_orders_the_result_newest_first() {
+	let posts = [
+		(6, "ana".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			5,
+			"bo".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+		(
+			4,
+			"carol".to_string(),
+			Visibility::Everyone,
+			PostStatus::Live,
+		),
+		(
+			3,
+			"bo".to_string(),
+			Visibility::Everyone,
+			PostStatus::Deleted,
+		),
+		(2, "bo".to_string(), Visibility::Everyone, PostStatus::Live),
+		(
+			1,
+			"carol".to_string(),
+			Visibility::FollowersOnly,
+			PostStatus::Live,
+		),
+	];
+	// `ana` follows `bo` and herself.
+	let follows = [
+		("ana".to_string(), "bo".to_string()),
+		("ana".to_string(), "ana".to_string()),
+	];
+	let result = model_take_n_personal_timeline(&posts, &follows, "ana", usize::MAX);
+	assert_eq!(result, vec![6, 5, 2]);
+	// The post timestamps (each post's id) along the result are
+	// non-increasing — the newest-first order.
+	let stamps: Vec<i64> = result
+		.iter()
+		.map(|pid| {
+			posts
+				.iter()
+				.find(|(id, ..)| id == pid)
+				.map(|(id, ..)| *id)
+				.expect("every returned id is a stored post")
+		})
+		.collect();
+	assert!(stamps.windows(2).all(|w| w[0] >= w[1]));
+	// Truncation keeps the ordered prefix.
+	assert_eq!(
+		model_take_n_personal_timeline(&posts, &follows, "ana", 1),
+		vec![6]
+	);
+}
+
+/// The ordering law of `model_take_n_personal_timeline`: the entries it
+/// returns are ordered newest-first — the post timestamps along the result
+/// are non-increasing. The spec's `Post` (`spec/Twitter.agda:47-57`) carries
+/// no timestamp field: creation order is the ascending post id (fresh,
+/// never-reused `AUTOINCREMENT` ids), and the fixture uses each post's `i64`
+/// id as its timestamp (larger id = newer, the derived `ORDER BY id DESC` of
+/// `World.newest-first`, `spec/Twitter.agda:70`).
+/// `Step.get-personal-timeline` (`spec/Twitter.agda:555-564`) concludes
+/// `returned-timeline` of `take n` of two order-preserving filters over
+/// `World.newest-first`, so the result is a sublist of the newest-first list —
+/// its timestamps non-increasing; the ids are unique
+/// (`World.no-duplicate-posts`, `spec/Twitter.agda:106-107`), so the order is
+/// in fact strictly decreasing.
+///
+/// Mirrored by `ImplProofs.personal-pipeline-sublist` (the pipeline is a
+/// sublist of `World.newest-first`, via the `Sublist` predicate `_⊑_` and the
+/// order-preservation of `filter`, `filterᵇ`, and `take`, glued by
+/// `ImplProofs.⊑-trans`) and its `Step`-level counterpart
+/// `ImplProofs.personal-timeline-result-is-sublist` (every `returned-timeline`
+/// of `read-personal-timeline` is a sublist of `World.newest-first` before);
+/// the fixture-side reading of a sublist of the derived `ORDER BY id DESC`
+/// list as non-increasing timestamps is
+/// `ImplProofs.chain-newest-first-reversed-creation-order`. The sibling
+/// length law is `model_take_n_personal_timeline_length_is_min_n_count`, and
+/// the two `take` boundary regimes are pinned by the unit tests above.
+#[quickcheck]
+fn model_take_n_personal_timeline_is_ordered_newest_first(case: TakeNLengthCase) -> TestResult {
+	let TakeNLengthCase { case, n } = case;
+	let TimelineSessionCase { fixture, user, .. } = case;
+	let result = model_take_n_personal_timeline(&fixture.posts, &fixture.follows, &user, n);
+	// Each returned id resolves to a stored post (`World.only-valid-posts`),
+	// whose id is its timestamp; the timestamps along the result are
+	// non-increasing — the newest-first order of the pipeline.
+	let timestamps: Option<Vec<i64>> = result
+		.iter()
+		.map(|pid| {
+			fixture
+				.posts
+				.iter()
+				.find(|(id, ..)| id == pid)
+				.map(|(id, ..)| *id)
+		})
+		.collect::<Option<Vec<i64>>>();
+	let ordered = timestamps
+		.map(|stamps| stamps.windows(2).all(|w| w[0] >= w[1]))
+		.unwrap_or(false);
+	// Non-vacuity: with at least one readable, live, followed post and
+	// `n ≥ 1`, the timeline is non-empty — the length law
+	// (`model_take_n_personal_timeline_length_is_min_n_count`,
+	// `ImplProofs.personal-pipeline-length-min`): `min(n, count) ≥ 1`.
+	let count = fixture
+		.posts
+		.iter()
+		.filter(|(pid, author, ..)| {
+			model_can_read_post(&fixture.posts, &fixture.follows, &user, *pid)
+				&& fixture
+					.follows
+					.iter()
+					.any(|(f, e)| *f == user && e == author)
+		})
+		.count();
+	TestResult::from_bool(ordered && (count == 0 || n == 0 || !result.is_empty()))
+}
