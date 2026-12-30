@@ -2,14 +2,40 @@
 
 use std::fs;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rocket::fairing::{Fairing, Info, Kind};
 use rocket::http::Status;
 use rocket::request::Request;
 use rocket::response::{Responder, Response};
-use rocket::{State, get, post, routes};
+use rocket::{Orbit, Rocket, State, get, post, routes};
+
+/// Liftoff fairing used by the integration tests: when
+/// `FORMAL_TWITTER_PORT_FILE` is set, write the actual bound port (including
+/// ephemeral `ROCKET_PORT=0` allocations) to that file.
+pub struct PortFileFairing;
+
+#[rocket::async_trait]
+impl Fairing for PortFileFairing {
+	fn info(&self) -> Info {
+		Info {
+			name: "port-file",
+			kind: Kind::Liftoff,
+		}
+	}
+
+	async fn on_liftoff(&self, rocket: &Rocket<Orbit>) {
+		if let Ok(path) = std::env::var("FORMAL_TWITTER_PORT_FILE") {
+			let tmp = format!("{path}.tmp");
+			let port = rocket.config().port.to_string();
+			if fs::write(&tmp, port).is_ok() {
+				let _ = fs::rename(&tmp, &path);
+			}
+		}
+	}
+}
 
 use crate::store::Store;
 use crate::wire::{ApiResponse, parse_request, render_response, to_output};
@@ -34,33 +60,50 @@ impl ApiState {
 	}
 }
 
-pub fn locate_frontend() -> Option<PathBuf> {
-	if let Ok(dir) = std::env::var("FORMAL_TWITTER_FRONTEND") {
-		let candidate = PathBuf::from(dir);
+pub fn locate_frontend_from(
+	env_dir: Option<&Path>,
+	cwd: Option<&Path>,
+	exe_dir: Option<&Path>,
+	manifest_dir: &Path,
+) -> Option<PathBuf> {
+	if let Some(dir) = env_dir {
+		let candidate = dir.to_path_buf();
 		if candidate.join("modern/index.html").is_file() {
 			return Some(candidate);
 		}
 	}
 
 	let mut candidates = Vec::new();
-	if let Ok(cwd) = std::env::current_dir() {
+	if let Some(cwd) = cwd {
 		candidates.push(cwd.join("frontend"));
 		candidates.push(cwd.join("../frontend"));
 	}
-	if let Ok(exe) = std::env::current_exe()
-		&& let Some(dir) = exe.parent()
-	{
+	if let Some(dir) = exe_dir {
 		candidates.push(dir.join("frontend"));
 		candidates.push(dir.join("../frontend"));
 		candidates.push(dir.join("../../frontend"));
 		candidates.push(dir.join("../../../frontend"));
 	}
-	candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend"));
+	candidates.push(manifest_dir.join("../frontend"));
 
 	candidates.into_iter().find(|candidate| {
 		candidate.join("modern/index.html").is_file()
 			&& candidate.join("classic/index.html").is_file()
 	})
+}
+
+pub fn locate_frontend() -> Option<PathBuf> {
+	let env_dir = std::env::var_os("FORMAL_TWITTER_FRONTEND").map(PathBuf::from);
+	let cwd = std::env::current_dir().ok();
+	let exe_dir = std::env::current_exe()
+		.ok()
+		.and_then(|exe| exe.parent().map(Path::to_path_buf));
+	locate_frontend_from(
+		env_dir.as_deref(),
+		cwd.as_deref(),
+		exe_dir.as_deref(),
+		Path::new(env!("CARGO_MANIFEST_DIR")),
+	)
 }
 
 fn weekday_name(days_since_epoch: i64) -> &'static str {
@@ -225,4 +268,68 @@ pub fn routes() -> Vec<rocket::Route> {
 		classic_asset,
 		health
 	]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::sync::atomic::{AtomicU64, Ordering};
+
+	static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+	struct TestDir {
+		path: PathBuf,
+	}
+
+	impl TestDir {
+		fn new(tag: &str) -> Self {
+			let serial = TEST_DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
+			let mut path = std::env::temp_dir();
+			path.push(format!(
+				"formal-twitter-server-test-{tag}-{}-{serial}",
+				std::process::id()
+			));
+			fs::create_dir_all(&path).expect("create test dir");
+			Self { path }
+		}
+	}
+
+	impl Drop for TestDir {
+		fn drop(&mut self) {
+			let _ = fs::remove_dir_all(&self.path);
+		}
+	}
+
+	#[test]
+	fn locate_frontend_returns_none_when_candidates_are_missing() {
+		// Frontend lookup failure: all candidate roots are empty directories.
+		let cwd = TestDir::new("empty-cwd");
+		let exe = TestDir::new("empty-exe");
+		let manifest = TestDir::new("empty-manifest");
+		assert_eq!(
+			locate_frontend_from(None, Some(&cwd.path), Some(&exe.path), &manifest.path),
+			None
+		);
+	}
+
+	#[test]
+	fn locate_frontend_prefers_env_dir_with_modern_index() {
+		let env_dir = TestDir::new("env-frontend");
+		let modern = env_dir.path.join("modern");
+		fs::create_dir_all(&modern).expect("create modern dir");
+		fs::write(modern.join("index.html"), "custom").expect("write modern index");
+		let manifest = TestDir::new("empty-manifest");
+		assert_eq!(
+			locate_frontend_from(Some(&env_dir.path), None, None, &manifest.path).as_deref(),
+			Some(env_dir.path.as_path())
+		);
+
+		// An env directory without modern/index.html is ignored and falls back
+		// to the manifest candidates (none exist here).
+		let empty_env = TestDir::new("empty-env");
+		assert_eq!(
+			locate_frontend_from(Some(&empty_env.path), None, None, &manifest.path),
+			None
+		);
+	}
 }

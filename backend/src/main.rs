@@ -1,4 +1,4 @@
-use formal_twitter::server::{ApiState, locate_frontend, routes};
+use formal_twitter::server::{ApiState, PortFileFairing, locate_frontend, routes};
 use formal_twitter::store::Store;
 
 fn database_path() -> String {
@@ -32,6 +32,7 @@ async fn main() {
 	};
 	let state = ApiState::new(store, locate_frontend());
 	if let Err(error) = rocket::build()
+		.attach(PortFileFairing)
 		.manage(state)
 		.mount("/", routes())
 		.launch()
