@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo test`, and `cargo clippy --all-targets -- -D warnings`, and fix any failures.
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.no-duplicate-replies` (`spec/Twitter.agda:98-101`) over random sequences — derived reply lists are duplicate-free — with a matching proof in `backend/ImplProofs.agda
 - [ ] Add a QuickCheck property test for reply visibility inheritance per the `CantMakePublicReplyToPrivateParent` forall (`spec/Proofs.agda:94-97`) — a reply to a followers-only post is followers-only and can never be made public — with a matching proof in `backend/ImplProofs.agda
 - [ ] Add QuickCheck property tests for `Step.failed-reply` (`spec/Twitter.agda:422-426`) rejecting replies to a nonexistent/deleted/unreadable parent and for missing/expired/invalid sessions (result `denied`, world unchanged, no reply stored), with matching proofs in `backend/ImplProofs.agda
@@ -51,6 +50,7 @@
 - [ ] Update `frontend/modern/` (`app.js`, `index.html`) to work against the backend API currently implemented per `spec/Interface.agda` (`POST /api/post-tweet`, `POST /api/private-timeline`), removing or disabling calls to endpoints the backend does not implement.
 - [ ] Add HTTP integration tests in `backend/tests/` (following the existing test-harness style in `backend/tests/network.rs`) verifying that `GET /classic` redirects to `/classic/`, and that `GET /classic/`, `GET /classic/app.js`, and `GET /classic/style.css` serve the classic frontend's HTML/JS/CSS with the correct content types and bodies.
 - [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
+- [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo test`, and `cargo clippy --all-targets -- -D warnings`, and fix any failures.
 
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
