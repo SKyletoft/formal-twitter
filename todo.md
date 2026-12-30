@@ -1,7 +1,9 @@
 # Tasks
 
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
-- [ ] Integration tests over HTTP for post/delete/timeline endpoints
+- [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/post-tweet` (e.g. missing token line, non-numeric token, or missing text): assert the 400 response with its JSON error body and that no post row is persisted, using the existing `Server` harness and `seed_session` helper.
+- [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/private-timeline` (missing/invalid token or length line): assert the 400 response with its JSON error body and that the database is unchanged, using the existing `Server` harness and `seed_session` helper.
+- [ ] In `backend/tests/network.rs`, add an HTTP integration test for the spec's `delete-tweet` endpoint (`POST /api/delete-tweet` per `spec/Interface.agda:74-75,350`): with a valid session the post's `status` flips to `deleted` and the post is no longer served/readable, and an unused/revoked session returns 401 `{"error": "session_expired"}`. Note: this is only doable once the delete endpoint exists in `backend/src/api.rs` (the backend currently has no delete route — it is a separate todo item), so it is blocked until that production work lands.
 - [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
 - [ ] Follows: follow/unfollow models, follower/following queries, plus tests
 - [ ] Write network integration tests against a running server
