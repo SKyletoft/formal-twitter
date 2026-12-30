@@ -2196,6 +2196,168 @@ fn failed_reply_denies_preserves_world_and_stores_no_reply(case: FailedReplyCase
 	TestResult::from_bool(denied && unchanged)
 }
 
+/// A command in the generated publish/reply sequence for the
+/// `World.only-valid-replies` sequence property: `Publish` is `publish sid txt
+/// nothing` (`Step.successful-post`), `ReplyReadable` is `publish sid txt
+/// (just ppid)` against a readable parent — a seeded post or a post created
+/// earlier in the same sequence (`Step.successful-reply`) — and `ReplyAbsent`
+/// is `publish sid txt (just ppid)` against an id that never has a post
+/// (`Step.failed-reply`: `denied`, nothing stored).
+#[derive(Clone, Debug)]
+enum SequenceCommand {
+	Publish,
+	ReplyReadable,
+	ReplyAbsent,
+}
+
+impl Arbitrary for SequenceCommand {
+	fn arbitrary(g: &mut Gen) -> Self {
+		match u32::arbitrary(g) % 3 {
+			0 => SequenceCommand::Publish,
+			1 => SequenceCommand::ReplyReadable,
+			_ => SequenceCommand::ReplyAbsent,
+		}
+	}
+}
+
+/// The seeded parent ids of the sequence property: eight `everyone`/`live`
+/// posts, so `CanReadPost` holds for the session user (`post-is-public`).
+const SEQ_SEEDED_PARENTS: [i64; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+/// The absent-parent range: above the seeded ids and above the `AUTOINCREMENT`
+/// range the sequence can reach (at most 12 commands allocate ids 9..=20), so
+/// `World.post-at before ppid ≡ nothing` and the reply concludes `denied`
+/// (`Step.failed-reply`).
+const SEQ_ABSENT_BASE: i64 = 900;
+
+/// A generated publish/reply sequence over one `everyone`-visible account with
+/// an active session and eight seeded parent posts. `parent_choices` picks,
+/// per command, the parent of a readable reply from the pool of readable posts
+/// (seeded ids plus the posts created so far in the sequence), and the absent
+/// parent of a `ReplyAbsent` command from `SEQ_ABSENT_BASE..SEQ_ABSENT_BASE+10`.
+#[derive(Clone, Debug)]
+struct PublishReplySequenceCase {
+	username: String,
+	password: String,
+	sid: i64,
+	commands: Vec<SequenceCommand>,
+	texts: Vec<String>,
+	parent_choices: Vec<usize>,
+}
+
+impl Arbitrary for PublishReplySequenceCase {
+	fn arbitrary(g: &mut Gen) -> Self {
+		let commands: Vec<SequenceCommand> = (0..(1 + usize::arbitrary(g) % 12))
+			.map(|_| SequenceCommand::arbitrary(g))
+			.collect();
+		let texts: Vec<String> = commands.iter().map(|_| small_name(g)).collect();
+		let parent_choices: Vec<usize> = (0..commands.len()).map(|_| usize::arbitrary(g)).collect();
+		Self {
+			username: small_name(g),
+			password: small_password(g),
+			sid: 1 + ((i64::arbitrary(g).unsigned_abs() % 100) as i64),
+			commands,
+			texts,
+			parent_choices,
+		}
+	}
+}
+
+/// Mirrors `ImplProofs.reply-chain-links-are-valid`: over an arbitrary random
+/// sequence of publishes and replies by one valid session, every reply link the
+/// sequence creates (`Step.successful-reply` stores the child with
+/// `parent_id = just ppid`) is valid in the final world — the child resolves,
+/// its stored `Post.parent` is exactly `just parent-pid`, and `child-pid ≢
+/// parent-pid` — and every derived reply list of the final world satisfies
+/// `World.only-valid-replies` (spec/Twitter.agda:90-97). Denied replies to
+/// absent parents store nothing (`Step.failed-reply` steps `before → before`).
+#[quickcheck]
+fn only_valid_replies_holds_over_publish_reply_sequences(
+	case: PublishReplySequenceCase,
+) -> TestResult {
+	let mut conn = mem();
+	seed_account_with_visibility(
+		&mut conn,
+		&case.username,
+		&case.password,
+		Visibility::Everyone,
+	);
+	seed_active_session(&mut conn, case.sid, &case.username);
+	for id in SEQ_SEEDED_PARENTS {
+		seed_post_row(&mut conn, id);
+	}
+
+	// Run the sequence through the production rules; every command concludes
+	// the outcome the spec rule predicts.
+	let mut created_pids: Vec<i64> = Vec::new();
+	let mut links: Vec<(i64, i64)> = Vec::new();
+	for (i, (cmd, text)) in case.commands.iter().zip(&case.texts).enumerate() {
+		match cmd {
+			SequenceCommand::Publish => {
+				let outcome = publish(&mut conn, case.sid, text)
+					.expect("publishing with a valid session must not error");
+				let PublishOutcome::Created { pid } = outcome else {
+					return TestResult::failed();
+				};
+				created_pids.push(pid);
+			}
+			SequenceCommand::ReplyReadable => {
+				// A readable parent: a seeded post or a post created earlier in
+				// this sequence — all `everyone`/`live`, so `CanReadPost`.
+				let mut pool = SEQ_SEEDED_PARENTS.to_vec();
+				pool.extend_from_slice(&created_pids);
+				let parent = pool[case.parent_choices[i] % pool.len()];
+				let outcome = reply(&mut conn, case.sid, text, parent)
+					.expect("replying with a valid session must not error");
+				let ReplyOutcome::Created { pid } = outcome else {
+					return TestResult::failed();
+				};
+				links.push((pid, parent));
+				created_pids.push(pid);
+			}
+			SequenceCommand::ReplyAbsent => {
+				let parent = SEQ_ABSENT_BASE + (case.parent_choices[i] % 10) as i64;
+				let outcome = reply(&mut conn, case.sid, text, parent)
+					.expect("replying with a valid session must not error");
+				// `Step.failed-reply`: `denied`, and nothing stored.
+				if outcome != ReplyOutcome::Denied || !replies_of(&mut conn, parent).is_empty() {
+					return TestResult::failed();
+				}
+			}
+		}
+	}
+
+	// `World.only-valid-replies` over the final world: every derived reply
+	// list entry — the parent resolves, the child resolves with stored
+	// `Post.parent ≡ just parent-pid`, and `child-pid ≢ parent-pid`.
+	let posts = load_posts(&mut conn);
+	let ids: BTreeSet<i64> = posts.iter().map(|p| p.0).collect();
+	let parent_of: BTreeMap<i64, Option<i64>> = posts.iter().map(|p| (p.0, p.5)).collect();
+	let derived_ok = replies_by_parent(&mut conn)
+		.iter()
+		.all(|(parent, children)| {
+			ids.contains(parent)
+				&& children.iter().all(|child| {
+					ids.contains(child)
+						&& parent_of.get(child) == Some(&Some(*parent))
+						&& child != parent
+				})
+		});
+
+	// `reply-chain-links-are-valid`: every link the sequence created is valid
+	// in the final world.
+	let links_ok = links.iter().all(|(child, parent)| {
+		ids.contains(child) && parent_of.get(child) == Some(&Some(*parent)) && child != parent
+	});
+
+	// Denied replies stored nothing: no post points into the absent range.
+	let no_denied_links = parent_of
+		.values()
+		.all(|parent| parent.is_none_or(|pid| pid < SEQ_ABSENT_BASE));
+
+	TestResult::from_bool(derived_ok && links_ok && no_denied_links)
+}
+
 /// A generated sequence of publishes by one valid session: random texts,
 /// random default visibility for the account, a random set of pre-existing
 /// post ids — the world the first publish prepends *onto* — and a random

@@ -1102,6 +1102,262 @@ failed-reply-denies-unreadable-parent :
 failed-reply-denies-unreadable-parent vs ncpr = failed-reply vs ncpr
 
 --------------------------------------------------------------------------------
+--  `World.only-valid-replies` (spec/Twitter.agda:90-97) over arbitrary
+--  publish/reply sequences
+--
+--  A `ReplyChain` is an arbitrary sequence of successful steps —
+--  `Step.successful-post` (parentless publishes) and `Step.successful-reply` —
+--  starting from any world, recording the reply links (`child-pid`,
+--  `parent-pid`) each successful reply creates. The denied rules
+--  (`Step.failed-reply`, `Step.failed-access`) step `before → before`
+--  (`failed-reply-preserves-world`, `expired-publish-preserves-world`), so a
+--  sequence with denied commands preserves every link vacuously and is
+--  modelled by skipping them.
+--
+--  `World.only-valid-replies` says: for every derived reply
+--  `child-pid ∈ Post.replies parent-post` of a resolved parent, the child
+--  resolves to a stored post whose `Post.parent` is exactly `just
+--  parent-pid`, and `child-pid ≢ parent-pid`. `valid-link-in` states that
+--  conjunction for one link (plus the parent resolving, which the spec's
+--  premise supplies), and `reply-chain-links-are-valid` proves every link of
+--  every chain is valid in the chain's final world:
+--
+--  - `reply-step-creates-valid-link`: a successful reply's own link is valid
+--    in the world the step produces — the child is the fresh
+--    `new-reply username txt user ppid ppost`, whose `Post.parent` field is
+--    `just parent-id` in both visibility clauses
+--    (`new-reply-parent-is-just`), and `pid ≢ ppid` is the rule's own premise;
+--  - `post-step-preserves-link` / `reply-step-preserves-link`: every link
+--    valid before a step stays valid after it — a parentless publish changes
+--    no `post-at` but its own fresh pid (`publish-preserves-post-at`), and a
+--    reply updates only the parent's `replies` field, keeping its `parent`
+--    field (`reply-preserves-rest-of-world`, `reply-parent-update`);
+--  - `chain-preserves-link-valid` carries a valid link across the whole chain.
+--
+--  Property test: only_valid_replies_holds_over_publish_reply_sequences —
+--  every link a random publish/reply sequence creates is valid in the final
+--  world, and every derived reply list of the final world satisfies
+--  `World.only-valid-replies`.
+--------------------------------------------------------------------------------
+
+-- A derived reply link: the child `pid` that the derived `Post.replies` list
+-- of its parent `ppid` contains (the spec's `child-pid ∈ Post.replies
+-- parent-post` pair).
+record ReplyLink : Set where
+  constructor reply-link
+  field
+    link-child  : PostId
+    link-parent : PostId
+
+-- One link is valid in a world exactly per `World.only-valid-replies`
+-- (spec/Twitter.agda:90-97): the child resolves to a stored post, the parent
+-- resolves to a stored post, the child's `Post.parent` is exactly `just
+-- link-parent`, and the child's id differs from the parent's.
+valid-link-in : World → ReplyLink → Set
+valid-link-in w (reply-link child parent) =
+  ∃[ child-post ] ∃[ parent-post ]
+    ( World.post-at w child   ≡ just child-post
+    ∧ World.post-at w parent  ≡ just parent-post
+    ∧ Post.parent child-post  ≡ just parent
+    ∧ child                   ≢ parent )
+
+-- A chain of successful steps from `before` to `after`, recording the reply
+-- links in creation order. `Step.failed-reply` / `Step.failed-access` leave
+-- the world unchanged, so they contribute no step and no link.
+data ReplyChain : World → List ReplyLink → World → Set₁ where
+  reply-chain-done :
+    ∀ {before : World} →
+    ReplyChain before [] before
+  reply-chain-post :
+    ∀ {before mid after : World} {sid : SessionId} {txt : String}
+      {pid : PostId} {links : List ReplyLink} →
+    Step before (publish sid txt nothing) mid (created-post pid) →
+    ReplyChain mid links after →
+    ReplyChain before links after
+  reply-chain-reply :
+    ∀ {before mid after : World} {sid : SessionId} {txt : String}
+      {pid ppid : PostId} {links : List ReplyLink} →
+    Step before (publish sid txt (just ppid)) mid (created-post pid) →
+    ReplyChain mid links after →
+    ReplyChain before (reply-link pid ppid ∷ links) after
+
+-- `new-reply` (spec/Twitter.agda:211-215) stores `just parent-id` in the
+-- reply's `Post.parent` field in both visibility clauses: the child side of
+-- every successful reply's link.
+new-reply-parent-is-just :
+  ∀ {username txt : String} {user : Account} {ppid : PostId} {ppost : Post} →
+  Post.parent (new-reply username txt user ppid ppost) ≡ just ppid
+new-reply-parent-is-just {ppost = post _ _ everyone _ _ _ _} = refl
+new-reply-parent-is-just {ppost = post _ _ followers-only _ _ _ _} = refl
+
+-- A successful reply's own link is valid in the world the step produces: the
+-- child is the fresh post `new-reply username txt user ppid ppost`
+-- (`PostIsNew.is-present`), the parent resolves (`pa`), the child's
+-- `Post.parent` field is `just ppid` (`new-reply-parent-is-just`), and
+-- `pid ≢ ppid` is the rule's own premise.
+reply-step-creates-valid-link :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  valid-link-in after (reply-link pid ppid)
+reply-step-creates-valid-link
+  (successful-reply {txt = txt} {username = username} {user = user}
+                    {ppid = ppid} {ppost = ppost}
+                    _ pin _ _ _ _ _ pa ne _) =
+  _ , _ ,
+    ( PostIsNew.is-present pin
+    , pa
+    , new-reply-parent-is-just {username = username} {txt = txt} {user = user}
+                               {ppid = ppid} {ppost = ppost}
+    , ne )
+
+-- For a pid that is neither the fresh reply pid nor the parent pid, a
+-- successful reply step leaves `World.post-at` unchanged (the first component
+-- of `reply-preserves-rest-of-world`'s "everything else unchanged" clause).
+reply-preserves-other-post-at :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid other : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  pid ≢ other → ppid ≢ other →
+  World.post-at before other ≡ World.post-at after other
+reply-preserves-other-post-at {sid = sid} {other = other}
+  (successful-reply {username = username} _ _ _ _ _ _ _ _ _ unchanged)
+  ne-pid ne-ppid =
+  proj₁ (unchanged {other-pids = other} {u1 = username} {u2 = username} {s = sid}
+        ne-pid ne-ppid)
+
+-- `¬ (x ≡ y)` as `y ≢ x` (the `no` branches of `≟ₚ` give the negation in the
+-- decision's argument order, while `reply-preserves-other-post-at` wants the
+-- parent id first).
+¬→≢-sym : ∀ {x y : PostId} → ¬ (x ≡ y) → y ≢ x
+¬→≢-sym neq eq = neq (sym eq)
+
+-- The fresh reply pid is never a pid that already has a post before the step
+-- (`PostIsNew.was-absent` via `post-is-new-≢-absent`): a link whose child or
+-- parent has a post before the step is never the fresh pid, so its entry is
+-- untouched by the unchanged clause.
+reply-step-preserves-link :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid ppid child parent : PostId} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  valid-link-in before (reply-link child parent) →
+  valid-link-in after (reply-link child parent)
+reply-step-preserves-link {before = before} {after = after}
+  {pid = pid} {ppid = ppid} {child = child} {parent = parent}
+  step@(successful-reply _ pin _ _ e1 e2 pb pa ne _)
+  (child-post , parent-post , echild , eparent , epar , ne-link)
+  with child ≟ₚ ppid | parent ≟ₚ ppid
+-- The child *is* the parent: impossible — `ne-link` says the ids differ.
+... | yes c-eq | yes p-eq = ⊥-elim (ne-link (trans c-eq (sym p-eq)))
+-- The child *is* the parent (and the parent is not the parent post): the rule
+-- updates exactly that entry (to `ppost'`), and every field but `replies` of
+-- the post survives the update (`reply-parent-update`), so the child's
+-- `parent` field — and hence the link — is preserved. `child-post ≡ ppost`
+-- (`pb` + `c-eq` via `just-injective`) carries `epar` across the
+-- identification.
+... | yes c-eq | no ¬p-eq =
+  _ , _ ,
+    ( trans (cong (World.post-at after) c-eq) pa
+    , trans (sym (reply-preserves-other-post-at step
+                                       (post-is-new-≢-absent pin eparent)
+                                       (¬→≢-sym ¬p-eq)))
+            eparent
+    , trans (cong Post.parent e2)
+            (trans (sym (cong Post.parent e1))
+                   (subst (λ z → Post.parent z ≡ just parent)
+                          (just-injective
+                             (trans (sym echild)
+                                    (trans (cong (World.post-at before) c-eq) pb)))
+                          epar))
+    , ne-link )
+-- The child is not the parent post: its entry is unchanged (the fresh pid
+-- rules out `child ≡ pid`, and `¬c-eq`/`¬p-eq` rule out the parent entry),
+-- so `epar` is preserved as it stands.
+... | no ¬c-eq | yes p-eq =
+  _ , _ ,
+    ( trans (sym (reply-preserves-other-post-at step
+                                       (post-is-new-≢-absent pin echild)
+                                       (¬→≢-sym ¬c-eq)))
+            echild
+    , trans (cong (World.post-at after) p-eq) pa
+    , epar
+    , ne-link )
+... | no ¬c-eq | no ¬p-eq =
+  _ , _ ,
+    ( trans (sym (reply-preserves-other-post-at step
+                                       (post-is-new-≢-absent pin echild)
+                                       (¬→≢-sym ¬c-eq)))
+            echild
+    , trans (sym (reply-preserves-other-post-at step
+                                       (post-is-new-≢-absent pin eparent)
+                                       (¬→≢-sym ¬p-eq)))
+            eparent
+    , epar
+    , ne-link )
+
+-- A parentless publish preserves every valid link: its only change is the
+-- fresh post at `pid` (`Step.successful-post`), and the link's child and
+-- parent both have posts before the step, so neither is the fresh pid
+-- (`post-is-new-≢-absent`); `publish-preserves-post-at` carries both entries
+-- across the step, and the `parent` field of the child post is untouched.
+post-step-preserves-link :
+  ∀ {before after : World} {sid : SessionId} {txt : String}
+    {pid child parent : PostId} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  valid-link-in before (reply-link child parent) →
+  valid-link-in after (reply-link child parent)
+post-step-preserves-link
+  step@(successful-post _ pin _ _)
+  (child-post , parent-post , echild , eparent , epar , ne-link) =
+  _ , _ ,
+    ( trans (sym (publish-preserves-post-at step (post-is-new-≢-absent pin echild)))
+            echild
+    , trans (sym (publish-preserves-post-at step (post-is-new-≢-absent pin eparent)))
+            eparent
+    , epar
+    , ne-link )
+
+-- A link valid in a chain's starting world stays valid in its final world:
+-- every step preserves valid links (`post-step-preserves-link`,
+-- `reply-step-preserves-link`).
+chain-preserves-link-valid :
+  ∀ {before after : World} {links : List ReplyLink} {link : ReplyLink} →
+  ReplyChain before links after →
+  valid-link-in before link →
+  valid-link-in after link
+chain-preserves-link-valid reply-chain-done valid = valid
+chain-preserves-link-valid (reply-chain-post step rest) valid =
+  chain-preserves-link-valid rest (post-step-preserves-link step valid)
+chain-preserves-link-valid (reply-chain-reply step rest) valid =
+  chain-preserves-link-valid rest (reply-step-preserves-link step valid)
+
+-- The sequence-level content of `World.only-valid-replies`
+-- (spec/Twitter.agda:90-97): over an arbitrary sequence of successful steps —
+-- the links a publish/reply sequence creates — every recorded link is valid
+-- in the chain's final world: the child resolves, the child's `Post.parent`
+-- is exactly `just` the recorded parent, and the ids differ. Denied commands
+-- (`Step.failed-reply`, `Step.failed-access`) store no reply and leave the
+-- world unchanged, so they add no link.
+--
+-- Property test: only_valid_replies_holds_over_publish_reply_sequences (every
+-- link a random publish/reply sequence creates is valid in the final world,
+-- and every derived reply list of the final world satisfies
+-- `World.only-valid-replies`).
+reply-chain-links-are-valid :
+  ∀ {before after : World} {links : List ReplyLink} →
+  ReplyChain before links after →
+  ∀ {link : ReplyLink} →
+  link ∈ links →
+  valid-link-in after link
+reply-chain-links-are-valid reply-chain-done ()
+reply-chain-links-are-valid (reply-chain-post _ rest) link∈ =
+  reply-chain-links-are-valid rest link∈
+reply-chain-links-are-valid (reply-chain-reply step rest) here =
+  chain-preserves-link-valid rest (reply-step-creates-valid-link step)
+reply-chain-links-are-valid (reply-chain-reply _ rest) (there link∈) =
+  reply-chain-links-are-valid rest link∈
+
+--------------------------------------------------------------------------------
 --  Wire layer of `POST /api/post-tweet` (spec/Interface.agda)
 --
 --  `spec/Interface.agda` postulates its wire-format helpers (`unlines-crlf`,
