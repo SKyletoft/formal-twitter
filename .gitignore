@@ -4,3 +4,4 @@ target
 **.agdai
 **/MAlonzo/**
 **.db
+**.db-*
