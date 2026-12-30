@@ -1,5 +1,0 @@
-[bash]
-allow = [
-	"git add *",
-	"git commit *"
-]
