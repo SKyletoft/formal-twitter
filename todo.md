@@ -1,7 +1,8 @@
 # Tasks
 
 - [ ] Add matching proofs in `backend/ImplProofs.agda`; pass Agda typecheck without postulates, `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`
-- [ ] Likes: follow/like/unlike models and queries, plus tests
+- [ ] Implement the follow/unfollow model and query in the Rust backend per `spec/Twitter.agda` (`follows`/`follow` relation in `World`), with Diesel schema, unit tests, QuickCheck property tests, and matching postulate-free proofs in `backend/ImplProofs.agda
+- [ ] Implement the like/unlike model and query in the Rust backend per `spec/Twitter.agda` (`likes` on a post, `Step.successful-like`/`successful-unlike`), with Diesel schema, unit tests, QuickCheck property tests, and matching postulate-free proofs in `backend/ImplProofs.agda
 - [ ] Wire `POST /api/post-tweet`: parse body per `Interface.agda` `to-request (post-tweet ...)` format (token line + text), return 401 `{"error": "session_expired"}` on expired session, respond `{"tweet_id": "<id>"}` for `created-post`
 - [ ] Write unit tests and QuickCheck property tests covering every `forall` in the spec
 - [ ] Implement Rocket HTTP endpoints matching `spec/Interface.agda` request/response format for all 13 actions
