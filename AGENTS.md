@@ -13,3 +13,5 @@ Non-rust packages are to be installed with nix in @flake.nix and the entire prog
 Cargo clippy must pass without warnings.
 Use cargo fmt before presenting your results.
 
+Commit often, but never push.
+
