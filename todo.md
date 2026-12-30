@@ -1,7 +1,6 @@
 # Tasks
 
 - [ ] Add a QuickCheck property test for reply visibility inheritance per the `CantMakePublicReplyToPrivateParent` forall (`spec/Proofs.agda:94-97`) — a reply to a followers-only post is followers-only and can never be made public — with a matching proof in `backend/ImplProofs.agda
-- [ ] Add QuickCheck property tests for `Step.failed-reply` (`spec/Twitter.agda:422-426`) rejecting replies to a nonexistent/deleted/unreadable parent and for missing/expired/invalid sessions (result `denied`, world unchanged, no reply stored), with matching proofs in `backend/ImplProofs.agda
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-used-sids` (`spec/Twitter.agda:78-81`) over random session states — used session ids map to non-`unused` and unused ids map to `unused` — with a matching postulate-free proof in `backend/ImplProofs.agda`; if the backward direction is not constructively provable, begin the reply with `SPEC_FIX` and describe the needed spec change
 - [ ] Unit tests and QuickCheck property tests for `publish`
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
@@ -132,6 +131,7 @@
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-valid-posts` and `World.no-duplicate-posts` (`spec/Twitter.agda:86-89,106-107`) over random publish sequences — every id in `newest-first` resolves to a stored post and the list is duplicate-free — with a matching postulate-free proof in `backend/ImplProofs.agda
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-valid-replies` (`spec/Twitter.agda:90-97`) over random publish/reply sequences — every reply's parent exists in the world and `child-pid ≢ parent-pid` — with a matching proof in `backend/ImplProofs.agda
 - [x] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.no-duplicate-replies` (`spec/Twitter.agda:98-101`) over random sequences — derived reply lists are duplicate-free — with a matching proof in `backend/ImplProofs.agda
+- [x] Add QuickCheck property tests for `Step.failed-reply` (`spec/Twitter.agda:422-426`) rejecting replies to a nonexistent/deleted/unreadable parent and for missing/expired/invalid sessions (result `denied`, world unchanged, no reply stored), with matching proofs in `backend/ImplProofs.agda
 
 ## Needs spec fix
 
