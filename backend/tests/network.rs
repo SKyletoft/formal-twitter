@@ -52,6 +52,8 @@ use std::path::Path;
 use diesel::prelude::*;
 use formal_twitter::db::establish;
 use formal_twitter::schema::{follows, posts};
+use formal_twitter::sessions::{SessionOutcome, resolve_session};
+use formal_twitter::users::{Account, Visibility};
 use harness::{Server, seed_session};
 
 /// The spec's request content type (`Interface.agda:57`:
@@ -461,5 +463,86 @@ fn multi_user_timeline_visibility_over_http() {
 		resp.body_str(),
 		"{\"timeline\": [2]}",
 		"the followed author's post is listed; the unfollowed and own posts are filtered out"
+	);
+}
+
+/// `POST /api/login` over the network with a known username and the correct
+/// password: HTTP 200 with the JSON session-token body
+/// `{"session_token": "<id>"}` — the `issued-session sid` outcome of
+/// `Step.login` (`spec/Twitter.agda:488-503`: the account exists, its password
+/// matches, and the issued sid is `unused` before the step), rendered by
+/// `to-output (issued-session x) = session-token x` (`Interface.agda:336`) and
+/// `to-response (session-token (token tk))` (`Interface.agda:268-277`).
+/// Proved by `ImplProofs.login-issued-session-maps-to-session-token`, with
+/// `ImplProofs.authenticate-issued-session-comes-from-login` pinning that the
+/// outcome can only come from `Step.login`.
+///
+/// Deliberately RED: the route is not mounted — `src/main.rs` mounts only the
+/// frontend routes, `post_tweet`, and `private_timeline` — so the request
+/// currently answers 404 from the router, an implementation-boundary condition
+/// with no spec outcome, until the implementation phase lands the route.
+///
+/// The issued sid is asserted by shape, not value: `Step.login` does not pin
+/// *which* `unused` sid is issued (any unused sid qualifies), so the test pins
+/// the `{"session_token": "<id>"}` body — `<id>` the decimal `LoginToken`
+/// (`Interface.agda:23-26`) — and then resolves it through the database: the
+/// token must be an `active` session for the known user (`Step.login`'s
+/// conclusion `session-at after sid ≡ active username`, whose witness is
+/// `ImplProofs.active-session-with-account-is-valid`), a fresh sid (the seeded
+/// session already holds sid 1, and `Step.login` requires the issued sid to be
+/// `unused`), persisted before serving — the same read-only database check as
+/// [`post_tweet_over_http`]'s post count.
+#[test]
+fn login_over_http_issues_session_token() {
+	let server = Server::start();
+	// The known account: [`seed_session`] registers `alice` with the
+	// harness's fixed password `"secret"` (`harness/mod.rs`). The seeded
+	// session is irrelevant to `login` — only the account is the credential —
+	// and it occupies sid 1, so the login must issue a fresh sid.
+	seed_session(server.db_path(), "alice", 1, true);
+
+	// The spec's request (`Interface.agda:181-190`): `POST /api/login` with
+	// `Content-Type: text/plain; charset=utf-8` and the body
+	// `unlines-crlf $ username ∷ passwd ∷ []` — the CRLF framing the spec's
+	// `to-request` emits and `frontend/modern/app.js` sends.
+	let resp = server.post("/api/login", POST_TWEET_CONTENT_TYPE, "alice\r\nsecret\r\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a known username with the correct password logs in"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+
+	// The issued token, `{"session_token": "<id>"}` (the exact rendering of
+	// `to-response (session-token (token tk))`, `Interface.agda:269`): which
+	// unused sid is issued is not spec-pinned, so the body is asserted by
+	// shape — the decimal sid between the spec's exact prefix and suffix.
+	let body = resp.body_str();
+	let sid = body
+		.strip_prefix("{\"session_token\": \"")
+		.and_then(|rest| rest.strip_suffix("\"}"))
+		.and_then(|token| token.parse::<i64>().ok())
+		.unwrap_or_else(|| panic!("the body is the session-token JSON, got {body:?}"));
+	assert_ne!(
+		sid, 1,
+		"the issued sid is fresh (the seeded session holds sid 1; `Step.login` requires an `unused` sid)"
+	);
+
+	// The issued token is a real, active session for the known user, persisted
+	// before serving: resolving it directly through the database — the
+	// read-only check pattern of [`post_count`] — yields alice's
+	// `ValidSession` witness.
+	let mut conn = establish(server.db_path()).expect("establish the database");
+	assert_eq!(
+		resolve_session(&mut conn, sid).expect("resolve the issued session"),
+		SessionOutcome::Active {
+			username: "alice".to_owned(),
+			account: Account {
+				username: "alice".to_owned(),
+				password: "secret".to_owned(),
+				default_visibility: Visibility::Everyone,
+			},
+		},
+		"the issued token resolves to an active session for the known user"
 	);
 }
