@@ -212,6 +212,62 @@ fn expired_session_over_http() {
 	);
 }
 
+/// `POST /api/post-reply` over the network with a session token that was never
+/// issued: HTTP 401 `{"error": "session_expired"}` and nothing written. The
+/// request is the spec's `to-request (post-reply (token tk) txt (tweet-id twt))`
+/// (`spec/Interface.agda:63-73`): `Content-Type: text/plain; charset=utf-8` and
+/// the well-formed 3-line body `unlines-crlf $ show tk ∷ txt ∷ show twt ∷ []` —
+/// the session-token line, the text line, and the parent tweet-id line — whose
+/// command is `publish tk txt (just twt)` (`Interface.agda:342`). A token that
+/// was never seeded has no `ValidSession` witness, so the step is
+/// `Step.failed-access` (`spec/Twitter.agda:462-466`; `extract-sid (publish sid
+/// _ _) ≡ just sid`, line 192, so the reply command extracts the sid and, with
+/// no valid session, steps `before → before` with result `expired`).
+/// `to-output expired = outdated-login-token` (`Interface.agda:332`) renders as
+/// 401, `application/json`, `{"error": "session_expired"}`
+/// (`to-response outdated-login-token`, `Interface.agda:240-248`).
+///
+/// Deliberately RED: the route is not mounted — `src/main.rs` mounts only the
+/// frontend routes, `login`, `post_tweet`, and `private_timeline` — so the
+/// request currently answers 404 from the router, an implementation-boundary
+/// condition with no spec outcome, until the implementation phase lands the
+/// route (the `posts::reply` model it will wire is already implemented).
+///
+/// No new proof obligation: the 401 `{"error": "session_expired"}` mapping for
+/// an unusable session is already covered by
+/// `ImplProofs.post-tweet-expired-maps-to-session-expired`
+/// (`route-response expired ≡ route-session-expired`, `ImplProofs.agda:1438`),
+/// which pins the shared `Step.failed-access` outcome this route reuses —
+/// `failed-access` is the only `Step` constructor concluding `expired`, and it
+/// is reached identically from `publish sid txt (just twt)` because
+/// `extract-sid` ignores the parent. So this RED test adds nothing new to
+/// `backend/ImplProofs.agda`. Modeled on [`expired_session_over_http`]; the
+/// expired path writes nothing (`before → before`).
+#[test]
+fn post_reply_with_invalid_session_returns_401() {
+	let server = Server::start();
+	// No session is seeded: the token below was never issued, so the request
+	// exercises the `Step.failed-access` (expired) path of `post-reply`.
+
+	// The spec's request (`Interface.agda:63-73`): the well-formed 3-line body
+	// `show tk ∷ txt ∷ show twt ∷ []` — unknown session token, text, parent
+	// tweet id — with the spec's `Content-Type: text/plain; charset=utf-8`.
+	let resp = server.post("/api/post-reply", POST_TWEET_CONTENT_TYPE, "9\nnope\n1\n");
+	assert_eq!(resp.status_code(), 401, "an unissued session has no access");
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"error\": \"session_expired\"}",
+		"the expired-session response"
+	);
+
+	assert_eq!(
+		post_count(server.db_path()),
+		0,
+		"the expired path writes nothing"
+	);
+}
+
 /// A malformed request body over the network — no token line (`""`), a
 /// non-numeric token (`"abc\nhello\n"`), an empty token line (`"\nhello\n"`),
 /// or no text line at all (`"1"`) — is an implementation-boundary condition:
