@@ -278,25 +278,29 @@ mod tests {
 	static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 	struct TestDir {
+		root: PathBuf,
 		path: PathBuf,
 	}
 
 	impl TestDir {
 		fn new(tag: &str) -> Self {
 			let serial = TEST_DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
-			let mut path = std::env::temp_dir();
-			path.push(format!(
+			let mut root = std::env::temp_dir();
+			root.push(format!(
 				"formal-twitter-server-test-{tag}-{}-{serial}",
 				std::process::id()
 			));
+			// Nested deep enough that `../frontend` through `../../../frontend`
+			// stay inside the empty root (the Nix build has `/build/frontend`).
+			let path = root.join("nested/a/b");
 			fs::create_dir_all(&path).expect("create test dir");
-			Self { path }
+			Self { root, path }
 		}
 	}
 
 	impl Drop for TestDir {
 		fn drop(&mut self) {
-			let _ = fs::remove_dir_all(&self.path);
+			let _ = fs::remove_dir_all(&self.root);
 		}
 	}
 
