@@ -467,6 +467,14 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+	//! Sanity checks for the response-rendering helpers.  These have no
+	//! counterpart in `ImplProofs.agda` because the spec postulates their
+	//! behaviour: `escape`, `unlines-crlf` and `date` are `postulate`d in
+	//! `spec/Interface.agda`, and `show-tweets` is defined only in terms of the
+	//! postulated `show : Nat → String` — so there is no equational spec
+	//! content to prove at the Twitter level.  The tests pin the Rust
+	//! rendering to the shape the spec's `to-response` implies; the network
+	//! integration tests check the rendered bodies end to end.
 	use super::*;
 
 	#[test]
