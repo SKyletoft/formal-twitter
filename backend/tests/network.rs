@@ -51,7 +51,7 @@ use std::path::Path;
 
 use diesel::prelude::*;
 use formal_twitter::db::establish;
-use formal_twitter::schema::{follows, posts};
+use formal_twitter::schema::{follows, posts, sessions};
 use formal_twitter::sessions::{SessionOutcome, resolve_session};
 use formal_twitter::users::{Account, Visibility};
 use harness::{Server, seed_session};
@@ -544,5 +544,63 @@ fn login_over_http_issues_session_token() {
 			},
 		},
 		"the issued token resolves to an active session for the known user"
+	);
+}
+
+/// `POST /api/login` over the network with a known username and the **wrong**
+/// password: HTTP 401 with the JSON body `{"error": "login_failed"}` — the
+/// `login-failed` outcome of `Step.failed-login-2`
+/// (`spec/Twitter.agda:510-514`: the account exists and
+/// `Account.password user ≢ passwd`, so the step is `before → before`),
+/// rendered by `to-output login-failed = login-error` (`Interface.agda:333`)
+/// and `to-response login-error` (`Interface.agda:278-287`).
+/// Proved by `ImplProofs.login-failed-maps-to-login-error`, with
+/// `ImplProofs.authenticate-login-failed-comes-from-failed-login` pinning that
+/// a `login-failed` outcome can only come from `Step.failed-login-1`/
+/// `failed-login-2` — here the account exists, so the rule is
+/// `failed-login-2`.
+///
+/// Deliberately RED: the route is not mounted — `src/main.rs` mounts only the
+/// frontend routes, `post_tweet`, and `private_timeline` — so the request
+/// currently answers 404 from the router, an implementation-boundary condition
+/// with no spec outcome, until the implementation phase lands the route.
+///
+/// A failed login writes nothing (`Step.failed-login-2` steps `before →
+/// before`): no session is issued, so the `sessions` table still holds exactly
+/// the seeded row after the request — the same read-only database check as
+/// [`post_tweet_over_http`]'s post count.
+#[test]
+fn login_over_http_wrong_password_is_login_failed() {
+	let server = Server::start();
+	// The known account: [`seed_session`] registers `alice` with the
+	// harness's fixed password `"secret"` (`harness/mod.rs`); the request below
+	// sends a different password, so `Account.password user ≢ passwd` holds.
+	seed_session(server.db_path(), "alice", 1, true);
+
+	// The spec's request (`Interface.agda:181-190`): the same CRLF framing as
+	// the success path, but with a password that does not match the account.
+	let resp = server.post("/api/login", POST_TWEET_CONTENT_TYPE, "alice\r\nwrong\r\n");
+	assert_eq!(
+		resp.status_code(),
+		401,
+		"a wrong password is a failed login"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"error\": \"login_failed\"}",
+		"the exact rendering of to-response login-error (Interface.agda:279)"
+	);
+
+	// `Step.failed-login-2` steps `before → before`: no session was issued, so
+	// the sessions table still holds exactly the seeded row (sid 1).
+	let mut conn = establish(server.db_path()).expect("establish the database");
+	assert_eq!(
+		sessions::table
+			.count()
+			.get_result::<i64>(&mut conn)
+			.expect("count sessions"),
+		1,
+		"a failed login issues no session"
 	);
 }

@@ -11,14 +11,14 @@
 //! `GET /` serves the modern frontend's `frontend/modern/index.html`,
 //! `GET /app.js` serves its `frontend/modern/app.js`, and `GET /style.css`
 //! serves its `frontend/modern/style.css` — and the spec's
-//! [`formal_twitter::api::post_tweet`] /
-//! [`formal_twitter::api::private_timeline`] actions
-//! (`POST /api/post-tweet`, `POST /api/private-timeline`,
+//! [`formal_twitter::api::login`], [`formal_twitter::api::post_tweet`], and
+//! [`formal_twitter::api::private_timeline`] actions (`POST /api/login`,
+//! `POST /api/post-tweet`, `POST /api/private-timeline`,
 //! `spec/Interface.agda`).
 
 use std::path::Path;
 
-use formal_twitter::api::{post_tweet, private_timeline};
+use formal_twitter::api::{login, post_tweet, private_timeline};
 use formal_twitter::web::{ManagedDb, bootstrap};
 use rocket::get;
 use rocket::http::ContentType;
@@ -72,7 +72,14 @@ fn main() {
 	// Rocket's async runtime and returns the launch result.
 	let rocket = rocket::build().manage(db).mount(
 		"/",
-		rocket::routes![index, app_js, style_css, post_tweet, private_timeline],
+		rocket::routes![
+			index,
+			app_js,
+			style_css,
+			login,
+			post_tweet,
+			private_timeline
+		],
 	);
 	if let Err(e) = rocket::execute(rocket.launch()) {
 		eprintln!("rocket failed to launch: {e}");

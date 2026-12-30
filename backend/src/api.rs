@@ -35,17 +35,20 @@
 //! theorem to prove against (the API is "entirely unvalidated on purpose",
 //! line 33); the unit tests below pin its string-level contract.
 //!
-//! The route is mounted by `main.rs` (`rocket::routes![index, post_tweet,
-//! private_timeline]`), next to the `index` frontend route.
+//! The route is mounted by `main.rs` (`rocket::routes![index, login,
+//! post_tweet, private_timeline]`), next to the `index` frontend route.
 //!
 //! This module also hosts the `POST /api/private-timeline` route (the HTTP
 //! wiring of the spec's `private-timeline` action; see the
 //! [`private_timeline`] docs and the `read_personal_timeline` docs in
-//! [`crate::posts`]).
+//! [`crate::posts`]) and the `POST /api/login` route (the HTTP wiring of the
+//! spec's `login` action; see the [`login`] docs and the `authenticate` docs
+//! in [`crate::sessions`]).
 
 use rocket::http::{ContentType, Status};
 
 use crate::posts::{PublishOutcome, TimelineOutcome, publish, read_personal_timeline};
+use crate::sessions::{LoginOutcome, authenticate};
 use crate::web::DbRef;
 
 /// A request body that is not a well-formed `post-tweet` body.
@@ -285,6 +288,114 @@ pub fn private_timeline(db: DbRef<'_>, body: String) -> (Status, (ContentType, S
 	match read_personal_timeline(&mut conn, sid, len) {
 		Ok(outcome) => {
 			let (status, content_type, body) = private_timeline_response(&outcome);
+			(status, (content_type, body))
+		}
+		Err(_) => json_error(Status::InternalServerError, "internal_error"),
+	}
+}
+
+/// Parse a `login` request body into `(username, password)`.
+///
+/// The body is the `unlines-crlf $ username ∷ passwd ∷ []` of
+/// `Interface.agda:186-190`: the username line, then the password, joined by
+/// CRLF. The parser is lenient about the line-ending style — it accepts the
+/// spec's CRLF framing (`unlines-crlf`, which is what `frontend/modern/app.js`
+/// sends via `frameBody`) and a plain LF framing — by splitting at the first
+/// `\n`, stripping the `\r` of a CRLF line, removing exactly one trailing
+/// framing newline, and requiring the whole remainder to be the password line
+/// (same policy as [`parse_private_timeline_body`]).
+///
+/// Returns [`Err`] when the body is not a well-formed `username ∷ passwd`
+/// pair: empty body, missing lines, or extra embedded content. Those are
+/// implementation-boundary conditions (the API is "entirely unvalidated on
+/// purpose", `Interface.agda:33`); the route answers them with
+/// 400 `{"error": "bad_request"}`. An empty username or password is a
+/// well-formed body (the spec's `String` is unvalidated) — it simply fails
+/// login per `Step.failed-login-1`/`failed-login-2`.
+pub fn parse_login_body(body: &str) -> Result<(String, String), BadBody> {
+	// Split at the first `\n`: everything before it is the username line,
+	// everything after it is the password line plus the framing.
+	let (username_line, rest) = body.split_once('\n').ok_or(BadBody)?;
+	// A CRLF-framed username line (`unlines-crlf`) ends with `\r`; an LF-framed
+	// one (the frontend) does not. Both are accepted.
+	let username_line = username_line.strip_suffix('\r').unwrap_or(username_line);
+	// The body is exactly two lines (`username ∷ passwd ∷ []`): remove exactly
+	// one trailing framing newline, then require the whole remainder to be the
+	// password line — extra embedded content is not part of a two-line body.
+	let rest = rest.strip_suffix('\n').unwrap_or(rest);
+	let (passwd_line, extra) = rest.split_once('\n').unwrap_or((rest, ""));
+	let passwd_line = passwd_line.strip_suffix('\r').unwrap_or(passwd_line);
+	if !extra.is_empty() {
+		return Err(BadBody);
+	}
+	Ok((username_line.to_string(), passwd_line.to_string()))
+}
+
+/// Map a [`crate::sessions::authenticate`] outcome to the route's HTTP
+/// response `(status, content-type, body)`.
+///
+/// Mirrors `Interface.to-output`'s two clauses reachable from
+/// `authenticate username passwd` (`Interface.agda:333,336`) and their
+/// renderings (`to-response`, lines 268-287):
+///
+/// - [`LoginOutcome::Issued { sid }`] (`issued-session sid`, `Step.login`) →
+///   200, `application/json`, `{"session_token": "<sid>"}` — the sid quoted
+///   as a string, one space after the colon (`Interface.agda:269`).
+/// - [`LoginOutcome::Failed`] (`login-failed`, `Step.failed-login-1` /
+///   `failed-login-2`) → 401, `application/json`,
+///   `{"error": "login_failed"}` (`Interface.agda:279`).
+///
+/// The spec's `to-response (session-token …)` also sets `Cache-Control:
+/// no-store` (`Interface.agda:272`) and `Date` (line 271); as for `post_tweet`,
+/// the route does not model those headers (Rocket supplies its own `Date`).
+pub fn login_response(outcome: &LoginOutcome) -> (Status, ContentType, String) {
+	match outcome {
+		LoginOutcome::Issued { sid } => (
+			Status::Ok,
+			ContentType::JSON,
+			format!("{{\"session_token\": \"{sid}\"}}"),
+		),
+		LoginOutcome::Failed => (
+			Status::Unauthorized,
+			ContentType::JSON,
+			"{\"error\": \"login_failed\"}".to_string(),
+		),
+	}
+}
+
+/// `POST /api/login`.
+///
+/// Parses the body ([`parse_login_body`]), runs `authenticate`
+/// (`Interface.agda:348`) on the managed connection, and maps the outcome
+/// ([`login_response`]). A malformed body is answered with
+/// 400 `{"error": "bad_request"}` (an implementation extension; see the
+/// module docs).
+///
+/// The handler takes a [`DbRef`] guard for the same `Send` reason documented
+/// on [`post_tweet`]: it locks the connection inside its synchronous body,
+/// right before the database work.
+#[rocket::post("/api/login", data = "<body>")]
+pub fn login(db: DbRef<'_>, body: String) -> (Status, (ContentType, String)) {
+	// Not a well-formed `username ∷ passwd ∷ []` body: an implementation-level
+	// condition (the spec's `to-request` always emits a well-formed one),
+	// so there is no spec outcome to report.
+	let Ok((username, passwd)) = parse_login_body(&body) else {
+		return json_error(Status::BadRequest, "bad_request");
+	};
+
+	// Lock the connection only now, right before the database work: the route
+	// future must stay `Send` across the body read (see [`DbRef`]).
+	let Ok(mut conn) = db.lock() else {
+		return json_error(Status::InternalServerError, "internal_error");
+	};
+
+	// `from-input (login username passwd) = authenticate username passwd`
+	// (`Interface.agda:348`): on `Step.login` the single session INSERT commits
+	// before returning (persisted before serving); `failed-login-1`/`2` write
+	// nothing (`before → before`).
+	match authenticate(&mut conn, &username, &passwd) {
+		Ok(outcome) => {
+			let (status, content_type, body) = login_response(&outcome);
 			(status, (content_type, body))
 		}
 		Err(_) => json_error(Status::InternalServerError, "internal_error"),

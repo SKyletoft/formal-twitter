@@ -19,6 +19,11 @@
 //!   in the spec presupposes `ValidSession` (authorization, a later task).
 //! - `Step.session-timeout` (line 689): revocation is a sweep with no expiry
 //!   timestamps, so "expired" means revoked/unknown, not time-based.
+//! - `Step.login` (line 488) and `Step.failed-login-1`/`failed-login-2`
+//!   (lines 505-514): the [`authenticate`] command — an existing account with
+//!   a matching password issues an `active` session for a fresh `unused` sid
+//!   (`issued-session`); a missing account or a mismatching password yields
+//!   `login-failed` with the world unchanged (`before → before`).
 //!
 //! Resolution is a pure read: `failed-access` steps `before → before`, so the
 //! resolver must not mutate any row (the middleware, a later task, runs it on
@@ -31,12 +36,15 @@
 //! `ImplProofs.active-session-with-account-is-valid`,
 //! `ImplProofs.active-session-without-account-is-illegal`, and
 //! `ImplProofs.failed-access-preserves-world`.
+//! `ImplProofs.authenticate-issued-session-comes-from-login` and
+//! `ImplProofs.authenticate-login-failed-comes-from-failed-login` pin the two
+//! `authenticate` outcomes.
 
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Text};
 
 use crate::schema::sessions;
-use crate::users::Account;
+use crate::users::{Account, find_account};
 
 /// The spec's `SessionStatus` (`spec/Twitter.agda`), stored as TEXT with the
 /// schema's CHECK constraint (`sessions.status`). `unused` is row-absence
@@ -159,6 +167,78 @@ pub fn revoke_session(conn: &mut SqliteConnection, sid: i64) -> QueryResult<bool
 	.bind::<BigInt, _>(sid)
 	.execute(conn)?;
 	Ok(revoked > 0)
+}
+
+/// The outcome of [`authenticate`], mirroring the `authenticate` command's
+/// conclusions (`spec/Twitter.agda:488-514`): `Issued { sid }` is
+/// `issued-session sid` (`Step.login`), `Failed` is `login-failed`
+/// (`Step.failed-login-1` / `Step.failed-login-2`, both of which step
+/// `before → before` — the failed login writes nothing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginOutcome {
+	Issued { sid: i64 },
+	Failed,
+}
+
+/// Implements `authenticate username passwd` (`Interface.agda:348`:
+/// `from-input (login username passwd) = authenticate username passwd`), the
+/// three `Step` rules of `spec/Twitter.agda:488-514`:
+///
+/// - [`LoginOutcome::Failed`] — `Step.failed-login-1` (no account for
+///   `username`, `World.account-at before username ≡ nothing`) or
+///   `Step.failed-login-2` (the account exists but `Account.password user ≢
+///   passwd`): result `login-failed`, world unchanged (`before → before`), so
+///   nothing is written.
+/// - [`LoginOutcome::Issued { sid }`] — `Step.login`: the account exists, its
+///   password matches, and the issued sid is `unused` before the step. The
+///   `AUTOINCREMENT` allocator supplies a fresh sid (ids are never reused, so
+///   the sid was `unused` — `World.only-used-sids`), and one atomic INSERT
+///   stores `session-at after sid ≡ active username` with every other part of
+///   the `World` unchanged (a single-row INSERT writes exactly one row).
+///
+/// Matching proofs: `ImplProofs.authenticate-issued-session-comes-from-login`
+/// (an `issued-session` outcome can only come from `Step.login`),
+/// `ImplProofs.authenticate-login-failed-comes-from-failed-login` (a
+/// `login-failed` outcome can only come from `failed-login-1`/`failed-login-2`),
+/// and `ImplProofs.active-session-with-account-is-valid` (the issued session is
+/// a `ValidSession` witness for the known user).
+pub fn authenticate(
+	conn: &mut SqliteConnection,
+	username: &str,
+	passwd: &str,
+) -> QueryResult<LoginOutcome> {
+	// `Step.failed-login-1`: no account ⇒ `login-failed`, world unchanged.
+	// Return before touching any table, so the failed path writes nothing.
+	let Some(account) = find_account(conn, username)? else {
+		return Ok(LoginOutcome::Failed);
+	};
+
+	// `Step.failed-login-2`: the account's password differs ⇒ `login-failed`,
+	// world unchanged. (The password is stored as given — `users::Account` —
+	// so the comparison is the spec's `Account.password user ≡ passwd`.)
+	if account.password != passwd {
+		return Ok(LoginOutcome::Failed);
+	}
+
+	// `Step.login`: one atomic INSERT of the `active` session row. The
+	// `AUTOINCREMENT` allocator supplies the fresh `unused` sid (the
+	// `session-at before sid ≡ unused` hypothesis), and the INSERT is the only
+	// write, so every other part of the `World` is unchanged.
+	diesel::insert_into(sessions::table)
+		.values((
+			sessions::username.eq(username),
+			sessions::status.eq(SessionStatus::Active),
+		))
+		.execute(conn)?;
+
+	// `last_insert_rowid` is the rowid of this connection's most recent
+	// statement — the INSERT just executed; a successful SQLite INSERT always
+	// records a rowid.
+	let sid = conn
+		.last_insert_rowid()
+		.expect("a successful INSERT always records a rowid")
+		.get();
+	Ok(LoginOutcome::Issued { sid })
 }
 
 #[cfg(test)]
