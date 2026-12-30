@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add a RED integration test in `backend/tests/network.rs`: `POST /api/login` with a known username (seeded/registered via existing means) and the correct password must return a session token; it must fail with 404 while the route is unmounted
 - [ ] Add a RED integration test in `backend/tests/network.rs`: `POST /api/login` with a known username and a wrong password must return HTTP 401 with body `{"error": "login_failed"}`; it must fail with 404 while the route is unmounted
 - [ ] In the Nix devShell, run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the test suite to confirm the new tests compile cleanly and fail only with 404 (RED), leaving all other tests unchanged
 - [ ] Add RED HTTP integration tests for `POST /api/login` in the Rust formal-twitter backend (`backend/tests/network.rs`, harness `backend/tests/harness/mod.rs`): per `spec/Interface.agda:181-190` (`Step.login` / `Step.failed-login-2`), assert that a known username with the correct password returns 200 `{"session_token": "…"}` (Interface.agda:268-277) and a wrong password returns 401 `{"error": "login_failed"}` (Interface.agda:278-281); seed the account via `harness::seed_session`; the route is not mounted in `backend/src/main.rs`, so tests fail (404) until the implementation phase — tests only (same scope as todo.md:3).
@@ -137,6 +136,7 @@
 - [x] Read `spec/Interface.agda:181-190` (`Step.login` / `Step.failed-login-2`) to confirm expected `POST /api/login` behavior: known username + correct password returns a session token; wrong password returns 401 with body `{"error": "login_failed"}
 - [x] Inspect `backend/tests/network.rs` header and existing tests plus the subprocess harness `backend/tests/harness/mod.rs` to learn the established RED test pattern (how routes are exercised against the spawned server and how 404-vs-expected-status assertions are written)
 - [x] Check `backend/ImplProofs.agda` for the existing proofs `ImplProofs.login-issued-session-maps-to-session-token` and `ImplProofs.login-failed-maps-to-login-error` to confirm the expected responses are already pinned and no new Agda proof is needed
+- [x] Add a RED integration test in `backend/tests/network.rs`: `POST /api/login` with a known username (seeded/registered via existing means) and the correct password must return a session token; it must fail with 404 while the route is unmounted
 
 ## Needs spec fix
 
