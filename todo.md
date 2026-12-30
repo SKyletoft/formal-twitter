@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Unit tests and QuickCheck property tests for `publish`
 - [ ] In `backend/tests/properties.rs`, add a QuickCheck property test asserting the entries returned by `model_take_n_personal_timeline` are ordered newest-first (non-increasing post timestamps)
 - [ ] Integration tests over HTTP for post/delete/timeline endpoints
 - [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
@@ -143,3 +142,4 @@
 - [ ] Add a QuickCheck property test in `backend/tests/properties.rs` for `World.only-used-sids` (`spec/Twitter.agda:78-81`) over random session states — used session ids map to non-`unused` and unused ids map to `unused` — with a matching postulate-free proof in `backend/ImplProofs.agda`; if the backward direction is not constructively provable, begin the reply with `SPEC_FIX` and describe the needed spec change
 - [ ] Add a QuickCheck property test for reply visibility inheritance per the `CantMakePublicReplyToPrivateParent` forall (`spec/Proofs.agda:94-97`) — a reply to a followers-only post is followers-only and can never be made public — with a matching proof in `backend/ImplProofs.agda
 - [ ] Rocket route for publish matching Interface.agda `post-tweet`/`post-reply` requests and `created-post` response
+- [ ] Unit tests and QuickCheck property tests for `publish`
