@@ -6,6 +6,13 @@
 //! edge.  Derived structures (`newest-first`, a post's `replies`) are not
 //! stored; they are recomputed from the post table on load, which is sound
 //! because post ids are assigned monotonically (see `crate::model`).
+//!
+//! The world held in RAM is the cache of this database: [`load`] reads it at
+//! startup and [`save_delta`] writes only the rows a mutation actually
+//! changed, so a request never rewrites the whole database.  The invariant
+//! "database ≡ world" is kept by writing the delta of every committed
+//! mutation before its response is served (see `crate::api`), and by leaving
+//! both untouched when a write fails.
 use std::fmt;
 
 use diesel::connection::SimpleConnection;
@@ -13,7 +20,9 @@ use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Nullable, Text};
 use diesel::sqlite::SqliteConnection;
 
-use crate::model::{Account, Post, PostStatus, SessionStatus, Visibility, World};
+use crate::model::{
+	Account, Post, PostId, PostStatus, SessionId, SessionStatus, Visibility, World,
+};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS accounts (
@@ -119,81 +128,213 @@ pub fn open(path: &std::path::Path) -> StoreResult<SqliteConnection> {
 	Ok(conn)
 }
 
-/// Write the whole world to the database, atomically.
-pub fn save(world: &World, conn: &mut SqliteConnection) -> StoreResult<()> {
+/// Write only the changes between `before` and `after` to the database, in
+/// one transaction.  This is the write path of every mutation: the world in
+/// RAM is the cache of the database, so a mutation persists just the rows
+/// that actually changed (and nothing at all when nothing changed).
+pub fn save_delta(before: &World, after: &World, conn: &mut SqliteConnection) -> StoreResult<()> {
 	conn.transaction(|conn| {
-		diesel::sql_query("DELETE FROM accounts").execute(conn)?;
-		diesel::sql_query("DELETE FROM sessions").execute(conn)?;
-		diesel::sql_query("DELETE FROM posts").execute(conn)?;
-		diesel::sql_query("DELETE FROM likes").execute(conn)?;
-		diesel::sql_query("DELETE FROM follows").execute(conn)?;
-		diesel::sql_query("DELETE FROM meta").execute(conn)?;
-
-		for (username, account) in &world.accounts {
-			diesel::sql_query(
-				"INSERT INTO accounts (username, password, default_visibility) VALUES (?, ?, ?)",
-			)
-			.bind::<Text, _>(username.as_str())
-			.bind::<Text, _>(account.password.as_str())
-			.bind::<Text, _>(visibility_to_str(account.default_visibility))
-			.execute(conn)?;
+		// Accounts: insert or replace changed rows, delete removed ones.
+		for (username, account) in &after.accounts {
+			match before.accounts.get(username) {
+				Some(old) if old == account => {}
+				_ => {
+					delete_account(conn, username)?;
+					insert_account(conn, username, account)?;
+				}
+			}
+		}
+		for username in before.accounts.keys() {
+			if !after.accounts.contains_key(username) {
+				delete_account(conn, username)?;
+			}
 		}
 
-		for (sid, status) in &world.sessions {
-			match status {
-				SessionStatus::Active(user) => diesel::sql_query(
-					"INSERT INTO sessions (id, status, username) VALUES (?, ?, ?)",
-				)
-				.bind::<BigInt, _>(*sid as i64)
-				.bind::<Text, _>("active")
-				.bind::<Text, _>(user.as_str())
-				.execute(conn)?,
-				SessionStatus::Revoked => diesel::sql_query(
-					"INSERT INTO sessions (id, status, username) VALUES (?, ?, NULL)",
-				)
-				.bind::<BigInt, _>(*sid as i64)
-				.bind::<Text, _>("revoked")
-				.execute(conn)?,
-			};
+		// Sessions: insert or replace changed rows, delete removed ones.
+		for (sid, status) in &after.sessions {
+			match before.sessions.get(sid) {
+				Some(old) if old == status => {}
+				_ => {
+					delete_session(conn, *sid)?;
+					insert_session(conn, *sid, status)?;
+				}
+			}
+		}
+		for sid in before.sessions.keys() {
+			if !after.sessions.contains_key(sid) {
+				delete_session(conn, *sid)?;
+			}
 		}
 
-		for (pid, post) in &world.posts {
-			diesel::sql_query(
-				"INSERT INTO posts (id, author, text, visibility, status, parent) \
-				 VALUES (?, ?, ?, ?, ?, ?)",
-			)
-			.bind::<BigInt, _>(*pid as i64)
-			.bind::<Text, _>(post.author.as_str())
-			.bind::<Text, _>(post.text.as_str())
-			.bind::<Text, _>(visibility_to_str(post.visibility))
-			.bind::<Text, _>(status_to_str(post.status))
-			.bind::<Nullable<BigInt>, _>(post.parent.map(|p| p as i64))
-			.execute(conn)?;
-			for user in &post.likes {
-				diesel::sql_query("INSERT INTO likes (post_id, username) VALUES (?, ?)")
-					.bind::<BigInt, _>(*pid as i64)
-					.bind::<Text, _>(user.as_str())
+		// Posts: the row is rewritten only when a field other than the like
+		// list changed; the like rows are rewritten separately below.
+		for (pid, post) in &after.posts {
+			match before.posts.get(pid) {
+				Some(old) if post_core_eq(old, post) => {}
+				_ => {
+					delete_post(conn, *pid)?;
+					insert_post(conn, *pid, post)?;
+				}
+			}
+		}
+		for pid in before.posts.keys() {
+			if !after.posts.contains_key(pid) {
+				delete_post(conn, *pid)?;
+				delete_likes(conn, *pid)?;
+			}
+		}
+
+		// Likes: rewrite the like rows of every post whose like list changed.
+		for (pid, post) in &after.posts {
+			let old_likes = before.posts.get(pid).map(|old| &old.likes);
+			if old_likes != Some(&post.likes) {
+				delete_likes(conn, *pid)?;
+				for user in &post.likes {
+					insert_like(conn, *pid, user)?;
+				}
+			}
+		}
+
+		// Follows: insert added edges, delete removed ones.
+		for (follower, followee) in &after.follows {
+			if !before
+				.follows
+				.contains(&(follower.clone(), followee.clone()))
+			{
+				diesel::sql_query("INSERT INTO follows (follower, followee) VALUES (?, ?)")
+					.bind::<Text, _>(follower.as_str())
+					.bind::<Text, _>(followee.as_str())
+					.execute(conn)?;
+			}
+		}
+		for (follower, followee) in &before.follows {
+			if !after
+				.follows
+				.contains(&(follower.clone(), followee.clone()))
+			{
+				diesel::sql_query("DELETE FROM follows WHERE follower = ? AND followee = ?")
+					.bind::<Text, _>(follower.as_str())
+					.bind::<Text, _>(followee.as_str())
 					.execute(conn)?;
 			}
 		}
 
-		for (follower, followee) in &world.follows {
-			diesel::sql_query("INSERT INTO follows (follower, followee) VALUES (?, ?)")
-				.bind::<Text, _>(follower.as_str())
-				.bind::<Text, _>(followee.as_str())
-				.execute(conn)?;
+		// Meta: the id counters.
+		if before.next_post_id != after.next_post_id {
+			set_meta(conn, "next_post_id", after.next_post_id)?;
 		}
-
-		diesel::sql_query("INSERT INTO meta (key, value) VALUES (?, ?)")
-			.bind::<Text, _>("next_post_id")
-			.bind::<BigInt, _>(world.next_post_id as i64)
-			.execute(conn)?;
-		diesel::sql_query("INSERT INTO meta (key, value) VALUES (?, ?)")
-			.bind::<Text, _>("next_session_id")
-			.bind::<BigInt, _>(world.next_session_id as i64)
-			.execute(conn)?;
+		if before.next_session_id != after.next_session_id {
+			set_meta(conn, "next_session_id", after.next_session_id)?;
+		}
 		Ok(())
 	})
+}
+
+/// Whether two posts differ only in their like list — the only field that
+/// `like`/`unlike` change, so the post row itself need not be rewritten.
+fn post_core_eq(a: &Post, b: &Post) -> bool {
+	a.author == b.author
+		&& a.text == b.text
+		&& a.visibility == b.visibility
+		&& a.status == b.status
+		&& a.parent == b.parent
+}
+
+fn delete_account(conn: &mut SqliteConnection, username: &str) -> StoreResult<()> {
+	diesel::sql_query("DELETE FROM accounts WHERE username = ?")
+		.bind::<Text, _>(username)
+		.execute(conn)?;
+	Ok(())
+}
+
+fn insert_account(
+	conn: &mut SqliteConnection,
+	username: &str,
+	account: &Account,
+) -> StoreResult<()> {
+	diesel::sql_query(
+		"INSERT INTO accounts (username, password, default_visibility) VALUES (?, ?, ?)",
+	)
+	.bind::<Text, _>(username)
+	.bind::<Text, _>(account.password.as_str())
+	.bind::<Text, _>(visibility_to_str(account.default_visibility))
+	.execute(conn)?;
+	Ok(())
+}
+
+fn delete_session(conn: &mut SqliteConnection, sid: SessionId) -> StoreResult<()> {
+	diesel::sql_query("DELETE FROM sessions WHERE id = ?")
+		.bind::<BigInt, _>(sid as i64)
+		.execute(conn)?;
+	Ok(())
+}
+
+fn insert_session(
+	conn: &mut SqliteConnection,
+	sid: SessionId,
+	status: &SessionStatus,
+) -> StoreResult<()> {
+	match status {
+		SessionStatus::Active(user) => {
+			diesel::sql_query("INSERT INTO sessions (id, status, username) VALUES (?, ?, ?)")
+				.bind::<BigInt, _>(sid as i64)
+				.bind::<Text, _>("active")
+				.bind::<Text, _>(user.as_str())
+				.execute(conn)?
+		}
+		SessionStatus::Revoked => {
+			diesel::sql_query("INSERT INTO sessions (id, status, username) VALUES (?, ?, NULL)")
+				.bind::<BigInt, _>(sid as i64)
+				.bind::<Text, _>("revoked")
+				.execute(conn)?
+		}
+	};
+	Ok(())
+}
+
+fn delete_post(conn: &mut SqliteConnection, pid: PostId) -> StoreResult<()> {
+	diesel::sql_query("DELETE FROM posts WHERE id = ?")
+		.bind::<BigInt, _>(pid as i64)
+		.execute(conn)?;
+	Ok(())
+}
+
+fn insert_post(conn: &mut SqliteConnection, pid: PostId, post: &Post) -> StoreResult<()> {
+	diesel::sql_query(
+		"INSERT INTO posts (id, author, text, visibility, status, parent) \
+ 		 VALUES (?, ?, ?, ?, ?, ?)",
+	)
+	.bind::<BigInt, _>(pid as i64)
+	.bind::<Text, _>(post.author.as_str())
+	.bind::<Text, _>(post.text.as_str())
+	.bind::<Text, _>(visibility_to_str(post.visibility))
+	.bind::<Text, _>(status_to_str(post.status))
+	.bind::<Nullable<BigInt>, _>(post.parent.map(|p| p as i64))
+	.execute(conn)?;
+	Ok(())
+}
+
+fn delete_likes(conn: &mut SqliteConnection, pid: PostId) -> StoreResult<()> {
+	diesel::sql_query("DELETE FROM likes WHERE post_id = ?")
+		.bind::<BigInt, _>(pid as i64)
+		.execute(conn)?;
+	Ok(())
+}
+
+fn insert_like(conn: &mut SqliteConnection, pid: PostId, user: &str) -> StoreResult<()> {
+	diesel::sql_query("INSERT INTO likes (post_id, username) VALUES (?, ?)")
+		.bind::<BigInt, _>(pid as i64)
+		.bind::<Text, _>(user)
+		.execute(conn)?;
+	Ok(())
+}
+
+fn set_meta(conn: &mut SqliteConnection, key: &str, value: u64) -> StoreResult<()> {
+	diesel::sql_query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
+		.bind::<Text, _>(key)
+		.bind::<BigInt, _>(value as i64)
+		.execute(conn)?;
+	Ok(())
 }
 
 // Row types for `QueryableByName` loading of raw SQL queries.

@@ -42,7 +42,7 @@ fn main() {
 	);
 
 	let rocket = rocket::build()
-		.manage(Mutex::new(AppState { world, conn }))
+		.manage(Mutex::new(AppState::new(world, conn)))
 		.mount("/", formal_twitter::api::routes());
 	let config = rocket::Config {
 		port,

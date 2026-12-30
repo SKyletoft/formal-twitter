@@ -20,7 +20,9 @@ open import Twitter SessionId PostId _≟ₚ_ _≟ₛᵢ_
 open import Agda.Builtin.Maybe                        using (Maybe; just; nothing)
 open import Data.Bool                                 using (Bool; true; false)
 open import Data.Empty                                using (⊥; ⊥-elim)
-open import Data.List                                 using ([]; length)
+open import Data.List                                 using (List; []; _∷_; _++_; length)
+open import Data.Nat                                  using (ℕ; zero; suc; _≤ᵇ_; _∸_;
+                                                              _≤_; _≤?_; z≤n)
 open import Data.Product                              using (∃-syntax; _,_; _×_)
 open import Data.String                               using (String)
                                                       renaming (_≟_ to _≟ₛ_)
@@ -460,3 +462,261 @@ del-replies    = refl
 
 del-parent     : ∀ {a t v l r p} → Post.parent  (post a t v deleted l r p) ≡ p
 del-parent     = refl
+--------------------------------------------------------------------------------
+-- 14. The RAM read cache (`backend/src/cache.rs`)
+--
+--    The HTTP layer keeps the world in RAM but recomputes derived read
+--    results (post views, timelines) on every request; `crate::cache` caches
+--    those results, bounded by entry count and entry age.  The model below is
+--    the cache as a list of entries, oldest inserted first — the same order
+--    the Rust `BTreeMap` + insertion-counter scan produces (the smallest
+--    counter is the oldest).  Each theorem is labelled with the QuickCheck
+--    property in `backend/tests/properties.rs` that mirrors it (AGENTS.md).
+--
+--    Correspondence:  `Cache::get` ↔ `get` (the age bound
+--    `now.saturating_sub(at) <= ttl_ms` is `fresh`, truncated subtraction as
+--    in Rust);  `Cache::insert` ↔ `insert` (replace the old entry for `k`,
+--    append the new one, then evict while over the bound);  the count bound
+--    `while len > max_entries { remove oldest }` ↔ `evict`, which drops the
+--    oldest (head) entries until the length is at most `max`.  A disabled
+--    cache (`max_entries == 0`) stores nothing — Rust's early return — which
+--    `evict-zero`/`insert-zero`/`get-disabled` capture.  The model is pure,
+--    so the Rust `get` side-effect of dropping expired entries is not
+--    modelled: it is an optimisation — an expired entry is a miss either way
+--    (`get-stale`), and `insert` replaces the old entry regardless.  The
+--    `hits`/`misses` counters are not part of the cache semantics; they are
+--    observed over HTTP by the integration tests.
+--------------------------------------------------------------------------------
+
+record CacheEntry (V : Set) : Set where
+  constructor mk-entry
+  field key : String
+        at  : ℕ
+        value : V
+
+open CacheEntry
+
+Cache : Set → Set
+Cache V = List (CacheEntry V)
+
+find : ∀ {V} → String → Cache V → Maybe (CacheEntry V)
+find k [] = nothing
+find k (e ∷ es) with key e ≟ₛ k
+... | yes _ = just e
+... | no _  = find k es
+
+remove : ∀ {V} → String → Cache V → Cache V
+remove k [] = []
+remove k (e ∷ es) with key e ≟ₛ k
+... | yes _ = remove k es
+... | no _  = e ∷ remove k es
+
+-- Eviction drops the oldest (head) entries while the list is over the bound.
+evict : ∀ {V} → ℕ → Cache V → Cache V
+evict _ [] = []
+evict max (e ∷ es) with length (e ∷ es) ≤? max
+... | yes _ = e ∷ es
+... | no _  = evict max es
+
+-- Insertion replaces any old entry for `k` and appends the new one at the
+-- tail (the newest position), then evicts while over the bound.
+insert : ∀ {V} → ℕ → Cache V → String → ℕ → V → Cache V
+insert max c k t v = evict max (remove k c ++ (mk-entry k t v ∷ []))
+
+-- The age bound: an entry inserted at `at` is fresh at `now` within `ttl`.
+fresh : ℕ → ℕ → ℕ → Bool
+fresh ttl at now = now ∸ at ≤ᵇ ttl
+
+ifBool : Bool → ∀ {A : Set} → A → A → A
+ifBool true  t _ = t
+ifBool false _ e = e
+
+-- Lookup: `Nothing` on a miss, otherwise the value of a fresh entry.
+get : ∀ {V} → ℕ → Cache V → String → ℕ → Maybe V
+get ttl c k now with find k c
+... | nothing = nothing
+... | just e  = ifBool (fresh ttl (at e) now) (just (value e)) nothing
+
+just-inj : ∀ {a : Set} {x y : a} → just x ≡ just y → x ≡ y
+just-inj refl = refl
+
+no-suc≤zero : ∀ {n} → suc n ≤ zero → ⊥
+no-suc≤zero ()
+
+-- ----------------------------------------------------------------------------
+-- 14.1  Lookup lemmas
+-- ----------------------------------------------------------------------------
+
+find-yes-head : ∀ {V} (k : String) (e : CacheEntry V) (es : Cache V) →
+  key e ≡ k → find k (e ∷ es) ≡ just e
+find-yes-head k e es H
+  with key e ≟ₛ k
+... | yes _ = refl
+... | no fn = ⊥-elim (fn H)
+
+find-no-head : ∀ {V} (k : String) (e : CacheEntry V) (es : Cache V) →
+  ¬ (key e ≡ k) → find k (e ∷ es) ≡ find k es
+find-no-head k e es H
+  with key e ≟ₛ k
+... | yes p = ⊥-elim (H p)
+... | no _  = refl
+
+-- ----------------------------------------------------------------------------
+-- 14.2  A removed (evicted, expired-dropped or replaced) key is not found
+--
+--    ↔ QuickCheck `cache_fifo_eviction_drops_oldest`: after the cache is over
+--    its bound, the evicted keys no longer resolve.
+-- ----------------------------------------------------------------------------
+
+find-remove : ∀ {V} (k : String) (c : Cache V) →
+  find k (remove k c) ≡ nothing
+find-remove k [] = refl
+find-remove k (e ∷ es)
+  with key e ≟ₛ k
+... | yes _ = find-remove k es
+... | no fn = trans (find-no-head k e (remove k es) fn) (find-remove k es)
+
+-- `c ++ [e]` still finds `e` when `k` is absent from `c`.
+find-snoc : ∀ {V} (k : String) (c : Cache V) (e : CacheEntry V) →
+  find k c ≡ nothing → key e ≡ k → find k (c ++ (e ∷ [])) ≡ just e
+find-snoc k [] e H₁ H₂ = find-yes-head k e [] H₂
+find-snoc k (e' ∷ c') e H₁ H₂
+  with key e' ≟ₛ k
+... | yes p = ⊥-elim (just≢nothing H₁)
+... | no fn = find-snoc k c' e H₁ H₂
+
+-- ----------------------------------------------------------------------------
+-- 14.3  Insertion: a freshly inserted entry is always findable
+--
+--    ↔ QuickCheck `cache_insert_then_get_returns_value`: with the cache
+--    enabled (`max = suc m`), the entry just inserted is what a lookup
+--    finds — including when an older entry for `k` existed, which the insert
+--    replaced (the old value is no longer what is found).
+-- ----------------------------------------------------------------------------
+
+find-insert : ∀ {V} (m : ℕ) (c : Cache V) (k : String) (t : ℕ) (v : V) →
+  find k (insert (suc m) c k t v) ≡ just (mk-entry k t v)
+find-insert m [] k t v
+  with key (mk-entry k t v) ≟ₛ k
+... | yes _ = refl
+... | no fn = ⊥-elim (fn refl)
+find-insert m (e' ∷ c') k t v
+  with key e' ≟ₛ k
+... | yes _ = find-insert m c' k t v
+... | no fn
+  with length (e' ∷ (remove k c' ++ (mk-entry k t v ∷ []))) ≤? suc m
+... | yes _
+  = trans (find-no-head k e' (remove k c' ++ (mk-entry k t v ∷ [])) fn)
+          (find-snoc k (remove k c') (mk-entry k t v)
+                     (find-remove k c') refl)
+... | no _ = find-insert m c' k t v
+
+-- ----------------------------------------------------------------------------
+-- 14.4  The count bound
+--
+--    ↔ QuickCheck `cache_len_never_exceeds_max_entries`: after any inserts,
+--    the cache holds at most `max` entries.  Sequential inserts compose this
+--    lemma, since every intermediate `evict` restores the bound.
+-- ----------------------------------------------------------------------------
+
+length-bounded : ∀ {V} (max : ℕ) (c : Cache V) →
+  length (evict max c) ≤ max
+length-bounded max [] = z≤n
+length-bounded max (e ∷ es)
+  with length (e ∷ es) ≤? max
+... | yes p = p
+... | no _  = length-bounded max es
+
+-- ----------------------------------------------------------------------------
+-- 14.5  FIFO eviction: over the bound, the oldest entry goes first
+--
+--    ↔ QuickCheck `cache_fifo_eviction_drops_oldest`: with `max` slots,
+--    inserting more distinct keys keeps the newest `max` and drops the
+--    oldest — `evict-head` says the head (oldest) is what is dropped, and
+--    `find-insert` that the newest survives.
+-- ----------------------------------------------------------------------------
+
+evict-head : ∀ {V} (max : ℕ) (e : CacheEntry V) (es : Cache V) →
+  ¬ (length (e ∷ es) ≤ max) → evict max (e ∷ es) ≡ evict max es
+evict-head max e es H
+  with length (e ∷ es) ≤? max
+... | yes p = ⊥-elim (H p)
+... | no _  = refl
+
+-- ----------------------------------------------------------------------------
+-- 14.6  A disabled cache (`max = 0`) stores nothing
+--
+--    ↔ QuickCheck `cache_disabled_cache_stores_nothing`: Rust's
+--    `insert` returns early when `max_entries == 0`; the model evicts
+--    everything instead, with the same observable result.
+-- ----------------------------------------------------------------------------
+
+evict-zero : ∀ {V} (c : Cache V) → evict 0 c ≡ []
+evict-zero [] = refl
+evict-zero (e ∷ es)
+  with length (e ∷ es) ≤? 0
+... | yes p = ⊥-elim (no-suc≤zero p)
+... | no _  = evict-zero es
+
+insert-zero : ∀ {V} (c : Cache V) (k : String) (t : ℕ) (v : V) →
+  insert 0 c k t v ≡ []
+insert-zero c k t v = evict-zero (remove k c ++ (mk-entry k t v ∷ []))
+
+-- ----------------------------------------------------------------------------
+-- 14.7  Lookup (`get`): hits, misses, expiry
+-- ----------------------------------------------------------------------------
+
+get-miss : ∀ {V} (ttl : ℕ) (c : Cache V) (k : String) (now : ℕ) →
+  find k c ≡ nothing → get ttl c k now ≡ nothing
+get-miss ttl c k now H
+  with find k c
+... | nothing = refl
+... | just e = ⊥-elim (just≢nothing H)
+
+-- The empty cache — or one just `clear`ed — misses every key.
+-- ↔ QuickCheck `cache_get_on_empty_is_none`.
+get-empty : ∀ {V} (ttl : ℕ) (c : Cache V) (k : String) (now : ℕ) →
+  c ≡ [] → get ttl c k now ≡ nothing
+get-empty ttl c k now H
+  rewrite H
+  = get-miss ttl [] k now refl
+
+-- `get` on a cache whose lookup of `k` yields `e`.
+get-just : ∀ {V} (ttl : ℕ) (c : Cache V) (k : String) (now : ℕ) (e : CacheEntry V) →
+  find k c ≡ just e →
+  get ttl c k now ≡ ifBool (fresh ttl (at e) now) (just (value e)) nothing
+get-just ttl c k now e H
+  with find k c
+... | nothing = ⊥-elim (nothing≢just H)
+... | just e'
+  rewrite just-inj H
+  = refl
+
+-- ↔ QuickCheck `cache_insert_then_get_returns_value`: an entry inserted at
+-- time `t` is returned by `get` at any `now` within the TTL.
+get-after-insert : ∀ {V} (m ttl : ℕ) (c : Cache V) (k : String) (t now : ℕ) (v : V) →
+  (now ∸ t ≤ᵇ ttl) ≡ true →
+  get ttl (insert (suc m) c k t v) k now ≡ just v
+get-after-insert m ttl c k t now v H
+  rewrite get-just ttl (insert (suc m) c k t v) k now (mk-entry k t v)
+                         (find-insert m c k t v)
+  rewrite H
+  = refl
+
+-- ↔ QuickCheck `cache_expired_entry_is_a_miss`: an entry older than the TTL
+-- is not returned.
+get-stale : ∀ {V} (ttl : ℕ) (c : Cache V) (k : String) (now : ℕ) (e : CacheEntry V) →
+  find k c ≡ just e → (now ∸ at e ≤ᵇ ttl) ≡ false →
+  get ttl c k now ≡ nothing
+get-stale ttl c k now e H₁ H₂
+  rewrite get-just ttl c k now e H₁
+  rewrite H₂
+  = refl
+
+-- ↔ QuickCheck `cache_disabled_cache_stores_nothing`: a disabled cache
+-- misses every key.
+get-disabled : ∀ {V} (ttl : ℕ) (c : Cache V) (k : String) (t now : ℕ) (v : V) →
+  get ttl (insert 0 c k t v) k now ≡ nothing
+get-disabled ttl c k t now v
+  rewrite insert-zero c k t v
+  = get-miss ttl [] k now refl

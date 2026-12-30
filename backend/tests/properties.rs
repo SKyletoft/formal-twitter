@@ -18,6 +18,7 @@
 //! `World` and `Command` (both foreign to this crate), so they are wrapped in
 //! local newtypes [`ArbWorld`] / [`ArbCommand`].
 
+use formal_twitter::cache::Cache;
 use formal_twitter::engine::{self, Command, Result};
 use formal_twitter::model::{
 	Account, Post, PostId, PostStatus, SessionId, SessionStatus, Visibility, World, can_read_post,
@@ -890,4 +891,93 @@ fn logout_and_time_passes_revoke_sessions(w: ArbWorld) -> bool {
 		_ => false,
 	};
 	logout_ok && timeout_ok
+}
+
+// ---------------------------------------------------------------------------
+// Cache properties (backend/src/cache.rs ↔ ImplProofs.agda section 14).
+// ---------------------------------------------------------------------------
+
+/// `Cache::get` on an empty cache misses every key ↔ `ImplProofs.get-empty`
+/// (via `get-miss`: `find k [] ≡ nothing`).
+#[quickcheck]
+fn cache_get_on_empty_is_none(key: String, now: u64) -> bool {
+	let mut c = Cache::<String, u64>::new(4, 100);
+	c.is_empty() && c.get(&key, now).is_none()
+}
+
+/// `Cache::insert` then `Cache::get` returns the value while fresh, and
+/// re-inserting replaces it ↔ `ImplProofs.find-insert` / `get-after-insert`
+/// (the fresh case is `(now ∸ t ≤ᵇ ttl) ≡ true`, which `span.min(100)`
+/// guarantees for `ttl = 100`).
+#[quickcheck]
+fn cache_insert_then_get_returns_value(key: String, t: u64, span: u64, v: u64) -> bool {
+	let t = t % 1000;
+	let mut c = Cache::<String, u64>::new(4, 100);
+	c.insert(key.clone(), t, v);
+	let fresh = c.get(&key, t + (span % 101)) == Some(v);
+	c.insert(key.clone(), t, v.wrapping_add(1));
+	fresh && c.get(&key, t) == Some(v.wrapping_add(1)) && c.len() == 1
+}
+
+/// An entry older than the TTL is a miss ↔ `ImplProofs.get-stale`
+/// (`(now ∸ t ≤ᵇ ttl) ≡ false`).  `t + 101` exceeds the TTL of 100.
+#[quickcheck]
+fn cache_expired_entry_is_a_miss(key: String, t: u64) -> bool {
+	let t = t % 1000;
+	let mut c = Cache::<String, u64>::new(4, 100);
+	c.insert(key.clone(), t, 7);
+	c.get(&key, t + 101).is_none()
+}
+
+/// The cache never holds more than `max_entries` entries ↔ `ImplProofs.length-bounded`
+/// (`length (evict max c) ≤ max`); every insert composes the bound.
+#[quickcheck]
+fn cache_len_never_exceeds_max(max: u8, inserts: u8) -> bool {
+	let max = max as usize;
+	let mut c = Cache::<String, u64>::new(max, 100);
+	for i in 0..inserts {
+		c.insert(format!("k{i}"), i as u64, i as u64);
+	}
+	c.len() <= max
+}
+
+/// Over the bound the oldest-inserted entries are evicted and the newest
+/// `max` remain ↔ `ImplProofs.evict-head` (the head goes first), `find-insert`
+/// (the new entry survives) and `find-remove` (the evicted keys no longer
+/// resolve).  All entries stay fresh: the TTL is far larger than the times.
+#[quickcheck]
+fn cache_evicts_oldest_first(max: u8, extra: u8) -> bool {
+	let max = 1 + (max % 8) as usize;
+	let total = max + 1 + (extra % 8) as usize;
+	let now = (total - 1) as u64;
+	let mut c = Cache::<String, u64>::new(max, 1_000_000);
+	for i in 0..total {
+		c.insert(format!("k{i}"), i as u64, i as u64);
+	}
+	(0..total).all(|i| {
+		let k = format!("k{i}");
+		if i < total - max {
+			c.get(&k, now).is_none()
+		} else {
+			c.get(&k, now) == Some(i as u64)
+		}
+	}) && c.len() == max
+}
+
+/// A disabled cache (`max_entries == 0`) stores nothing and misses every key
+/// ↔ `ImplProofs.insert-zero` / `get-disabled`.
+#[quickcheck]
+fn cache_disabled_stores_nothing(key: String, v: u64) -> bool {
+	let mut c = Cache::<String, u64>::new(0, 100);
+	c.insert(key.clone(), 0, v);
+	c.is_empty() && c.get(&key, 0).is_none()
+}
+
+/// `Cache::clear` empties the cache, so every key misses again ↔ `ImplProofs.get-empty`.
+#[quickcheck]
+fn cache_clear_empties(key: String, v: u64) -> bool {
+	let mut c = Cache::<String, u64>::new(4, 100);
+	c.insert(key.clone(), 0, v);
+	c.clear();
+	c.is_empty() && c.get(&key, 0).is_none()
 }

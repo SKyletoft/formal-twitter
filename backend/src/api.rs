@@ -19,14 +19,42 @@ use rocket::http::Status;
 use rocket::response::{Responder, Response, Result as ResponseResult};
 use rocket::{State, get, post};
 
+use crate::cache::{Cache, Timestamp};
 use crate::engine::{self, Command, Result};
-use crate::model::{PostId, World};
+use crate::model::{PostId, SessionId, World, can_read_post, is_post_public};
 use crate::store;
 
-/// The shared server state: the world plus its database connection.
+/// Cache bounds: at most this many cached read results, each fresh for this
+/// many milliseconds.  The bounds are what keeps the RAM cache bounded; see
+/// `crate::cache`.
+const CACHE_MAX_ENTRIES: usize = 512;
+const CACHE_TTL_MS: u64 = 60_000;
+
+/// The shared server state: the world (the RAM cache of the database), its
+/// database connection, and the bounded cache of read results.
 pub struct AppState {
 	pub world: World,
 	pub conn: SqliteConnection,
+	pub cache: Cache<CacheKey, Result>,
+}
+
+impl AppState {
+	pub fn new(world: World, conn: SqliteConnection) -> Self {
+		AppState {
+			world,
+			conn,
+			cache: Cache::new(CACHE_MAX_ENTRIES, CACHE_TTL_MS),
+		}
+	}
+}
+
+/// What a cached read result is for: a post view, or a timeline of a given
+/// length for a given session (or anonymously).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum CacheKey {
+	Post(PostId),
+	GlobalTimeline(Option<SessionId>, usize),
+	PersonalTimeline(SessionId, usize),
 }
 
 type Shared = Mutex<AppState>;
@@ -41,28 +69,113 @@ impl<'r> Responder<'r, 'static> for ApiResponse {
 	}
 }
 
-/// Run `cmd` against the world and render its result.  The world is stepped
-/// on a clone first so a failed database write leaves the in-memory state
-/// untouched.
+/// Run `cmd` against the world and render its result.
+///
+/// * Reads are served from the RAM cache when a fresh entry exists; otherwise
+///   the world is stepped on a clone and the result is cached for the next
+///   identical request.
+/// * Writes go to the database first: the delta between the old and the new
+///   world is written in one transaction, and only then are the world and the
+///   caches updated and the response served.  A failed write leaves both the
+///   world and the database untouched.
 fn handle(state: &State<Shared>, cmd: Command) -> ApiResponse {
 	let mut app = match state.lock() {
 		Ok(app) => app,
 		Err(_) => return internal_error(),
 	};
+	if !engine::mutates(&cmd)
+		&& let Some(result) = cached_result(&mut app, &cmd)
+	{
+		return response_for(result);
+	}
 	let mutates = engine::mutates(&cmd);
+	let cache_key = cache_key_for(&cmd);
 	let mut next = app.world.clone();
 	let result = engine::step(&mut next, cmd);
 	if mutates {
-		match store::save(&next, &mut app.conn) {
-			Ok(()) => {}
-			Err(e) => {
-				eprintln!("database write failed: {e}");
-				return internal_error();
-			}
+		// `world` and `conn` are disjoint fields of the state; borrow them
+		// through one mutable borrow of the guard so they don't conflict.
+		let state: &mut AppState = &mut app;
+		if let Err(e) = store::save_delta(&state.world, &next, &mut state.conn) {
+			eprintln!("database write failed: {e}");
+			return internal_error();
 		}
+		state.world = next;
+		state.cache.clear();
+	} else if let Some(key) = cache_key {
+		cache_read(&mut app, key, &result);
 	}
-	app.world = next;
 	response_for(result)
+}
+
+/// The cached result for a read command, if a fresh entry exists.  `None`
+/// when the command is not cacheable, the session may not read the result, or
+/// nothing is cached — the caller then computes the result normally.
+fn cached_result(app: &mut AppState, cmd: &Command) -> Option<Result> {
+	let now = now_ms();
+	match cmd {
+		Command::ReadPost { sid, pid } => {
+			// The permission check runs against the live world, never the
+			// cache, so a cached view is only ever served to a session that
+			// may read the post.
+			let readable = match sid {
+				Some(sid) => can_read_post(&app.world, *sid, *pid),
+				None => is_post_public(&app.world, *pid),
+			};
+			if !readable {
+				return None;
+			}
+			app.cache.get(&CacheKey::Post(*pid), now)
+		}
+		Command::ReadGlobalTimeline { sid, n } => {
+			// An invalid session steps to `expired`; don't cache that.
+			if let Some(sid) = sid
+				&& app.world.valid_session(*sid).is_none()
+			{
+				return None;
+			}
+			app.cache.get(&CacheKey::GlobalTimeline(*sid, *n), now)
+		}
+		Command::ReadPersonalTimeline { sid, n } => {
+			app.world.valid_session(*sid)?;
+			app.cache.get(&CacheKey::PersonalTimeline(*sid, *n), now)
+		}
+		_ => None,
+	}
+}
+
+/// The cache key of a read command, if it is cacheable at all.
+fn cache_key_for(cmd: &Command) -> Option<CacheKey> {
+	match cmd {
+		Command::ReadPost { pid, .. } => Some(CacheKey::Post(*pid)),
+		Command::ReadGlobalTimeline { sid, n } => Some(CacheKey::GlobalTimeline(*sid, *n)),
+		Command::ReadPersonalTimeline { sid, n } => Some(CacheKey::PersonalTimeline(*sid, *n)),
+		_ => None,
+	}
+}
+
+/// Cache the result of a successful read so the next identical request is
+/// served from RAM.  Only successful reads are cached: a denied or expired
+/// result depends on state a mutation may change, and mutations clear the
+/// cache anyway.
+fn cache_read(app: &mut AppState, key: CacheKey, result: &Result) {
+	let now = now_ms();
+	match result {
+		// `step` already enforced readability: a denied read returns `Denied`,
+		// which is not cached.
+		Result::ReturnedPost { .. } | Result::ReturnedTimeline(_) => {
+			app.cache.insert(key, now, result.clone());
+		}
+		_ => {}
+	}
+}
+
+/// Milliseconds since the Unix epoch; the cache's time unit.
+fn now_ms() -> Timestamp {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|d| d.as_millis() as u64)
+		.unwrap_or(0)
 }
 
 fn internal_error() -> ApiResponse {
@@ -311,6 +424,28 @@ fn health() -> &'static str {
 	"ok"
 }
 
+/// Cache statistics for the integration tests; not part of the spec (like
+/// `/api/health`).  Reports the RAM cache's size, hit/miss counters and its
+/// count/time bounds.
+#[get("/api/cache-stats")]
+fn cache_stats(state: &State<Shared>) -> ApiResponse {
+	let app = match state.lock() {
+		Ok(app) => app,
+		Err(_) => return internal_error(),
+	};
+	ApiResponse(ok_json(
+		&format!(
+			r#"{{"entries": {}, "hits": {}, "misses": {}, "max_entries": {}, "ttl_ms": {}}}"#,
+			app.cache.len(),
+			app.cache.hits(),
+			app.cache.misses(),
+			app.cache.max_entries(),
+			app.cache.ttl_ms()
+		),
+		false,
+	))
+}
+
 pub fn routes() -> Vec<rocket::Route> {
 	rocket::routes![
 		post_tweet,
@@ -326,7 +461,8 @@ pub fn routes() -> Vec<rocket::Route> {
 		login,
 		logout,
 		signup,
-		health
+		health,
+		cache_stats
 	]
 }
 

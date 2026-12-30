@@ -460,7 +460,8 @@ fn restart_reloads_persisted_state() {
 fn followers_only_posts_are_restricted() {
 	// The HTTP API always registers accounts with `everyone` visibility, so a
 	// followers-only post cannot be created through the network.  Seed the
-	// database directly with `store::save`, then let the server load it.
+	// database directly with `store::save_delta` (from an empty world), then
+	// let the server load it.
 	let db_path = unique_db_path();
 	{
 		let mut conn = store::open(&db_path).expect("open seed db");
@@ -494,7 +495,7 @@ fn followers_only_posts_are_restricted() {
 			.insert(2, SessionStatus::Active("carol".to_string()));
 		w.next_post_id = 2;
 		w.next_session_id = 3;
-		store::save(&w, &mut conn).expect("save seed world");
+		store::save_delta(&World::default(), &w, &mut conn).expect("save seed world");
 	}
 
 	let s = Server::start_with_db(db_path);
@@ -734,4 +735,138 @@ fn spec_response_headers() {
 		header(&headers, "content-type").as_deref(),
 		Some("application/json")
 	);
+}
+
+#[test]
+fn repeated_reads_are_served_from_cache() {
+	let s = Server::start();
+	s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+	let (_, body) = s.request("POST", "/api/login", &frame(&["alice", "pw"]));
+	let token = field_string(&body, "session_token");
+	let (_, body) = s.request("POST", "/api/post-tweet", &frame(&[&token, "hello"]));
+	let tweet_id = field_string(&body, "tweet_id");
+
+	// Writes clear the cache, so nothing is held before the first read.
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "entries"), 0);
+	assert_eq!(field_number(&body, "hits"), 0);
+	assert_eq!(field_number(&body, "misses"), 0);
+
+	// The first read misses and caches the result.
+	let (status, first) = s.request("POST", "/api/get-tweet", &frame(&[&tweet_id]));
+	assert_eq!(status, 200);
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "misses"), 1);
+	assert_eq!(field_number(&body, "entries"), 1);
+
+	// The second identical read is served from RAM: a hit, same body.
+	let (status, second) = s.request("POST", "/api/get-tweet", &frame(&[&tweet_id]));
+	assert_eq!(status, 200);
+	assert_eq!(first, second);
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "hits"), 1);
+	assert_eq!(field_number(&body, "misses"), 1);
+	assert_eq!(field_number(&body, "entries"), 1);
+
+	// The count and time bounds are configured and reported.
+	assert!(field_number(&body, "max_entries") > 0);
+	assert!(field_number(&body, "ttl_ms") > 0);
+}
+
+#[test]
+fn mutations_clear_the_cache() {
+	let s = Server::start();
+	s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+	s.request("POST", "/api/signup", &frame(&["bob", "pw"]));
+	let (_, body) = s.request("POST", "/api/login", &frame(&["alice", "pw"]));
+	let alice = field_string(&body, "session_token");
+	let (_, body) = s.request("POST", "/api/login", &frame(&["bob", "pw"]));
+	let bob = field_string(&body, "session_token");
+	let (_, body) = s.request("POST", "/api/post-tweet", &frame(&[&alice, "hello"]));
+	let tweet_id = field_string(&body, "tweet_id");
+
+	// Populate the cache: one miss, then one hit.
+	s.request("POST", "/api/get-tweet", &frame(&[&tweet_id]));
+	s.request("POST", "/api/get-tweet", &frame(&[&tweet_id]));
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "entries"), 1);
+	assert_eq!(field_number(&body, "hits"), 1);
+
+	// A write (bob likes the post) goes to the database before it is served
+	// and clears the cache: the cached view must not survive it.
+	assert_eq!(
+		s.request("POST", "/api/like-tweet", &frame(&[&bob, &tweet_id])),
+		(200, String::new())
+	);
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "entries"), 0);
+
+	// The next read recomputes and sees the like — no stale cached view.
+	let (_, body) = s.request("POST", "/api/get-tweet", &frame(&[&tweet_id]));
+	assert_eq!(field_number(&body, "likes"), 1);
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "entries"), 1);
+}
+
+#[test]
+fn cached_views_respect_live_permissions() {
+	// Seed a followers-only post by alice; bob follows her, carol does not.
+	// Sessions: 1 is bob's, 2 is carol's.
+	let db_path = unique_db_path();
+	{
+		let mut conn = store::open(&db_path).expect("open seed db");
+		let mut w = World::default();
+		for name in ["alice", "bob", "carol"] {
+			w.accounts.insert(
+				name.to_string(),
+				Account {
+					password: "pw".to_string(),
+					default_visibility: Visibility::Everyone,
+				},
+			);
+		}
+		w.posts.insert(
+			1,
+			Post {
+				author: "alice".to_string(),
+				text: "secret".to_string(),
+				visibility: Visibility::FollowersOnly,
+				status: PostStatus::Live,
+				likes: vec![],
+				parent: None,
+			},
+		);
+		w.follows.insert(("bob".to_string(), "alice".to_string()));
+		w.sessions
+			.insert(1, SessionStatus::Active("bob".to_string()));
+		w.sessions
+			.insert(2, SessionStatus::Active("carol".to_string()));
+		w.next_post_id = 2;
+		w.next_session_id = 3;
+		store::save_delta(&World::default(), &w, &mut conn).expect("save seed world");
+	}
+
+	let s = Server::start_with_db(db_path);
+	// bob can read the post; his first read misses and caches it.
+	let (status, first) = s.request("POST", "/api/get-tweet", &frame(&["1", "1"]));
+	assert_eq!(status, 200);
+	assert_eq!(field_string(&first, "text"), "secret");
+	// The second read is served from the cache.
+	let (status, second) = s.request("POST", "/api/get-tweet", &frame(&["1", "1"]));
+	assert_eq!(status, 200);
+	assert_eq!(first, second);
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "hits"), 1);
+	assert_eq!(field_number(&body, "misses"), 1);
+
+	// carol cannot read the post: the permission check runs against the live
+	// world, so the cached view is never served to her, and her denied reads
+	// are not cached either.
+	let (status, body) = s.request("POST", "/api/get-tweet", &frame(&["2", "1"]));
+	assert_eq!(status, 403);
+	assert_eq!(field_string(&body, "error"), "access_denied");
+	let (_, body) = s.request("GET", "/api/cache-stats", "");
+	assert_eq!(field_number(&body, "hits"), 1);
+	assert_eq!(field_number(&body, "misses"), 1);
+	assert_eq!(field_number(&body, "entries"), 1);
 }
