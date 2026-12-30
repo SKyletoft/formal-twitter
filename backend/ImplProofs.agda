@@ -15,13 +15,22 @@ module ImplProofs
 
 open import Agda.Builtin.Bool
 open import Agda.Builtin.Maybe
-open import Agda.Builtin.Nat                          using (Nat)
+open import Agda.Builtin.Char                         using (Char)
+open import Agda.Builtin.Nat                          using (Nat; _+_; _*_)
 open import Agda.Builtin.Sigma
 
 open import Data.Empty                                using (⊥-elim)
-open import Data.List                                 using (List; []; _∷_;
+open import Data.Char.Properties                      using () renaming (_≟_ to _≟c_)
+open import Data.Digit                                using (toDigits; fromDigits)
+open import Data.Fin                                  using (Fin; toℕ)
+open import Data.List                                 using (List; []; _∷_; _++_;
+                                                             reverse; foldl; foldr;
                                                              length; take;
                                                              filter; filterᵇ)
+open import Data.List.Properties                      using (reverse-++; reverse-foldl;
+                                                             reverse-involutive;
+                                                             unfold-reverse; ++-assoc)
+open import Data.Nat.Properties                       using (+-comm)
 open import Data.Product                              using (∃-syntax)
 open import Data.String                               using (String)
                                                       renaming (_≟_ to _≟ₛ_)
@@ -643,3 +652,208 @@ run-refines (unfollow sid v)                = unfollow-refines sid v
 run-refines (like sid pid)                  = like-refines sid pid
 run-refines (unlike sid pid)                = unlike-refines sid pid
 run-refines time-passes                     = time-passes-refines
+
+--------------------------------------------------------------------------------
+--                                THE WIRE FORMAT                             --
+--------------------------------------------------------------------------------
+
+Str : Set
+Str = List Char
+
+crlf : Str
+crlf = '\r' ∷ '\n' ∷ []
+
+-- unlines-crlf for the one, two and three field bodies of to-request
+frame₁ : Str → Str
+frame₁ a = a ++ crlf
+
+frame₂ : Str → Str → Str
+frame₂ a b = a ++ crlf ++ b ++ crlf
+
+frame₃ : Str → Str → Str → Str
+frame₃ a b c = a ++ crlf ++ b ++ crlf ++ c ++ crlf
+
+-- Split around the first occurrence of the two characters p q.
+split-on : (p q : Char) → Str → Maybe (Σ Str λ _ → Str)
+split-on p q [] = nothing
+split-on p q (_ ∷ []) = nothing
+split-on p q (c ∷ d ∷ cs) with c ≟c p | d ≟c q | split-on p q (d ∷ cs)
+... | yes _ | yes _ | _              = just ([] , cs)
+... | _     | _     | just (l , r)   = just (c ∷ l , r)
+... | _     | _     | nothing        = nothing
+
+-- str::split_once("\r\n")
+split-first : Str → Maybe (Σ Str λ _ → Str)
+split-first = split-on '\r' '\n'
+
+-- str::rsplit_once("\r\n")
+split-last : Str → Maybe (Σ Str λ _ → Str)
+split-last s with split-on '\n' '\r' (reverse s)
+... | just (l , r) = just (reverse r , reverse l)
+... | nothing      = nothing
+
+-- str::strip_suffix("\r\n")
+unterminate : Str → Maybe Str
+unterminate s with split-last s
+... | just (l , []) = just l
+... | just (_ , _ ∷ _) = nothing
+... | nothing = nothing
+
+-- wire::one_field, wire::two_fields and wire::three_fields
+one-field : Str → Maybe Str
+one-field = unterminate
+
+two-fields : Str → Maybe (Σ Str λ _ → Str)
+two-fields s with unterminate s
+... | nothing = nothing
+... | just s' = split-first s'
+
+three-fields : Str → Maybe (Σ Str λ _ → Σ Str λ _ → Str)
+three-fields s with two-fields s
+... | nothing = nothing
+... | just (a , bc) with split-last bc
+...   | nothing      = nothing
+...   | just (b , c) = just (a , b , c)
+
+data Lacks (p : Char) : Str → Set where
+  []  : Lacks p []
+  _∷_ : ∀ {c cs} → c ≢ p → Lacks p cs → Lacks p (c ∷ cs)
+
+split-on-hit : ∀ p q l r → Lacks p l → split-on p q (l ++ p ∷ q ∷ r) ≡ just (l , r)
+split-on-hit p q [] r [] with p ≟c p | q ≟c q
+... | yes _ | yes _ = refl
+... | no ¬e | _     = ⊥-elim (¬e refl)
+... | yes _ | no ¬e = ⊥-elim (¬e refl)
+split-on-hit p q (c ∷ []) r (c≢p ∷ []) with c ≟c p | split-on-hit p q [] r []
+... | yes e | _ = ⊥-elim (c≢p e)
+... | no _  | ih rewrite ih = refl
+split-on-hit p q (c ∷ d ∷ l) r (c≢p ∷ ls) with c ≟c p | split-on-hit p q (d ∷ l) r ls
+... | yes e | _ = ⊥-elim (c≢p e)
+... | no _  | ih rewrite ih = refl
+
+lacks-++ : ∀ {p xs ys} → Lacks p xs → Lacks p ys → Lacks p (xs ++ ys)
+lacks-++ []       m = m
+lacks-++ (n ∷ ns) m = n ∷ lacks-++ ns m
+
+lacks-reverse : ∀ {p xs} → Lacks p xs → Lacks p (reverse xs)
+lacks-reverse [] = []
+lacks-reverse {p} {x ∷ xs} (n ∷ ns) =
+  subst (Lacks p) (sym (unfold-reverse x xs)) (lacks-++ (lacks-reverse ns) (n ∷ []))
+
+split-last-hit : ∀ l r → Lacks '\n' r → split-last (l ++ crlf ++ r) ≡ just (l , r)
+split-last-hit l r nr
+  rewrite trans (reverse-++ l (crlf ++ r))
+         (trans (cong (_++ reverse l) (reverse-++ crlf r))
+                (++-assoc (reverse r) ('\n' ∷ '\r' ∷ []) (reverse l)))
+        | split-on-hit '\n' '\r' (reverse r) (reverse l) (lacks-reverse nr)
+        | reverse-involutive l | reverse-involutive r = refl
+
+-- Text ending the body may hold anything, line breaks included.
+one-field-correct : ∀ a → one-field (frame₁ a) ≡ just a
+one-field-correct a rewrite split-last-hit a [] [] = refl
+
+two-fields-correct : ∀ a b → Lacks '\r' a → two-fields (frame₂ a b) ≡ just (a , b)
+two-fields-correct a b na
+  rewrite sym (++-assoc a (crlf ++ b) crlf)
+        | one-field-correct (a ++ crlf ++ b)
+        | split-on-hit '\r' '\n' a b na = refl
+
+three-fields-correct : ∀ a b c → Lacks '\r' a → Lacks '\n' c →
+  three-fields (frame₃ a b c) ≡ just (a , b , c)
+three-fields-correct a b c na nc
+  rewrite sym (++-assoc b (crlf ++ c) crlf)
+        | two-fields-correct a (b ++ crlf ++ c) na
+        | split-last-hit b c nc = refl
+
+-- wire::parse_nat, most significant digit first.  The Rust version saturates at
+-- the end of the integer type, where no id is ever issued.
+parse-nat : List (Fin 10) → Nat
+parse-nat = foldl (λ n d → n * 10 + toℕ d) 0
+
+show-nat : Nat → List (Fin 10)
+show-nat n = reverse (fst (toDigits 10 n))
+
+parse-nat-correct : ∀ n → parse-nat (show-nat n) ≡ n
+parse-nat-correct n = trans (reverse-foldl _ 0 (fst (toDigits 10 n)))
+                     (trans (value (fst (toDigits 10 n))) (snd (toDigits 10 n)))
+  where
+  value : ∀ ds → foldr (λ d n → n * 10 + toℕ d) 0 ds ≡ fromDigits ds
+  value [] = refl
+  value (d ∷ ds) = trans (cong (λ m → m * 10 + toℕ d) (value ds))
+                         (+-comm (fromDigits ds * 10) (toℕ d))
+
+--------------------------------------------------------------------------------
+--                              WHEN ACCESS FAILS                             --
+--------------------------------------------------------------------------------
+
+-- failed-access holds vacuously of every command that carries no session, so
+-- the refinement alone would let register always answer `expired`.  It does not:
+data Unserved (w : World) : Command → Set₁ where
+  no-session : ∀ {cmd sid} → extract-sid cmd ≡ just sid →
+    ¬ (∃[ acc ] ∃[ u ] ValidSession w sid acc u) → Unserved w cmd
+  not-public : ∀ {pid} →
+    ¬ (∃[ p ] World.post-at w pid ≡ just p
+            ∧ Post.visibility p ≡ everyone ∧ Post.status p ≡ live) →
+    Unserved w (read-post nothing pid)
+
+private
+  run-as-serves : ∀ w new sid cmd u acc → extract-sid cmd ≡ just sid →
+    snd (run-as new (db w) sid cmd u acc) ≢ expired
+  run-as-serves w new sid (publish _ _ nothing) u acc _ ()
+  run-as-serves w new sid (publish _ _ (just ppid)) u acc _ e
+    with visible-post (db w) (just u) ppid | e
+  ... | nothing | ()
+  ... | just _  | ()
+  run-as-serves w new sid (delete _ pid) u acc _ e with World.post-at w pid
+  run-as-serves w new sid (delete _ pid) u acc _ () | nothing
+  ... | just p with Post.author p ≟ₛ u | e
+  ...   | yes _ | ()
+  ...   | no _  | ()
+  run-as-serves w new sid (read-post _ pid) u acc _ e
+    with visible-post (db w) (just u) pid | e
+  ... | nothing | ()
+  ... | just (post _ _ _ _ _ _ _) | ()
+  run-as-serves w new sid (read-personal-timeline _ _) u acc _ ()
+  run-as-serves w new sid (read-global-timeline _ _) u acc _ ()
+  run-as-serves w new sid (revoke-token _) u acc _ ()
+  run-as-serves w new sid (follow _ _) u acc _ ()
+  run-as-serves w new sid (unfollow _ _) u acc _ ()
+  run-as-serves w new sid (like _ pid) u acc _ e
+    with visible-post (db w) (just u) pid | e
+  ... | nothing | ()
+  ... | just _  | ()
+  run-as-serves w new sid (unlike _ pid) u acc _ e
+    with visible-post (db w) (just u) pid | e
+  ... | nothing | ()
+  ... | just _  | ()
+
+expired-justified : ∀ w new-s new-p cmd →
+  snd (run new-s new-p (db w) cmd) ≡ expired → Unserved w cmd
+expired-justified w new-s new-p cmd e with extract-sid cmd in x
+expired-justified w new-s new-p cmd e | just sid
+  with session-user (db w) sid | session-user-valid w sid
+... | _ | invalid ¬vs = no-session x ¬vs
+... | just (u , acc) | valid _ = ⊥-elim (run-as-serves w new-p sid cmd u acc x e)
+expired-justified w new-s new-p (read-post nothing pid) e | nothing
+  with World.post-at w pid in p
+... | nothing = not-public λ { (_ , q , _) → nothing≢just (trans (sym p) q) }
+... | just (post _ _ _ deleted _ _ _) = not-public λ { (_ , q , _ , s) →
+  live≢deleted (trans (sym s) (cong Post.status (just-injective (trans (sym q) p)))) }
+  where live≢deleted : live ≢ deleted
+        live≢deleted ()
+... | just (post _ _ followers-only live _ _ _) = not-public λ { (_ , q , v , _) →
+  everyone≢private (trans (sym v) (cong Post.visibility (just-injective (trans (sym q) p)))) }
+  where everyone≢private : everyone ≢ followers-only
+        everyone≢private ()
+expired-justified w new-s new-p (read-post nothing pid) () | nothing
+  | just (post _ _ everyone live _ _ _)
+expired-justified w new-s new-p (authenticate u pw) e | nothing with World.account-at w u
+expired-justified w new-s new-p (authenticate u pw) () | nothing | nothing
+... | just acc with Account.password acc ≟ₛ pw | e
+...   | yes _ | ()
+...   | no _  | ()
+expired-justified w new-s new-p (register u pw) e | nothing with World.account-at w u | e
+... | nothing | ()
+... | just _  | ()
+expired-justified w new-s new-p (read-global-timeline nothing _) () | nothing
+expired-justified w new-s new-p time-passes () | nothing
