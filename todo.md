@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` matching the follow/unfollow proofs at the model level (add-follower/remove-follower semantics, unchanged components, invalid session ⇒ no `success`), covering every `forall` for these commands; do not implement production code (per AGENTS.md, test/proof tasks only).
 - [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo test`, and `cargo clippy --all-targets -- -D warnings`, and fix any failures.
 - [ ] QuickCheck property tests for `forall` invariants (post validity, no-duplicate-posts, etc.) with matching proofs in `backend/ImplProofs.agda`
 - [ ] Unit tests and QuickCheck property tests for `publish`
@@ -138,3 +137,4 @@
 - [ ] In `backend/ImplProofs.agda`, prove the follow success case per the spec rule `follow-user` (`spec/Twitter.agda:653-662`): from `ValidSession before sid acc follower`, `World.follows after ≡ add-follower (World.follows before) follower followee`, and account/session/post/newest-first unchanged, derive `Step before (follow sid followee) after success`, following the file's existing like/unlike proof style.
 - [ ] In `backend/ImplProofs.agda`, prove the unfollow success case per the spec rule `unfollow-user` (`spec/Twitter.agda:664-673`) analogously, using `remove-follower` instead of `add-follower`.
 - [ ] In `backend/ImplProofs.agda`, complete the denied cases for follow/unfollow: invalid-session denial proofs already exist at `backend/ImplProofs.agda:2191-2238` (`follow-invalid-session-no-success`, `follow-invalid-session-outcome`, and unfollow counterparts) — verify them and fill any gaps. Note: the spec contains no self-follow denial rule (`follow-user` at `spec/Twitter.agda:653-662` has no self-follow hypothesis, and self-follow rows are explicitly permitted per `backend/src/schema.rs:76-79`), so a "self-follow denied" proof cannot be written without a spec fix; if the task still requires it, start the reply with `SPEC_FIX` and explain.
+- [ ] Add QuickCheck property tests in `backend/tests/properties.rs` matching the follow/unfollow proofs at the model level (add-follower/remove-follower semantics, unchanged components, invalid session ⇒ no `success`), covering every `forall` for these commands; do not implement production code (per AGENTS.md, test/proof tasks only).
