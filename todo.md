@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] Follows: follow/unfollow models, follower/following queries, plus tests
 - [ ] Add RED HTTP integration tests pinning `POST /api/login` in `backend/tests/network.rs` (Rust formal-twitter backend, subprocess-server harness `backend/tests/harness/mod.rs`): per `spec/Interface.agda:181-190` (`Step.login` / `Step.failed-login-2`), a known username with the correct password must return a session token, and a wrong password must return 401 `{"error": "login_failed"}`; the route is not mounted in `backend/src/main.rs`, so the tests fail (404) until the implementation phase lands the route — the established RED pattern documented in the `backend/tests/network.rs` header; matching proofs already exist (`ImplProofs.login-issued-session-maps-to-session-token`, `ImplProofs.login-failed-maps-to-login-error`), so no new proof is needed.
 - [ ] Integration test: published tweets and timelines are fully persisted and still served correctly after restarting the server against the same database
 - [ ] Integration tests over HTTP for signup, login, tweets, replies, likes, follows
@@ -43,6 +42,7 @@
 - [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
 - [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo test`, and `cargo clippy --all-targets -- -D warnings`, and fix any failures.
 - [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/private-timeline` (missing/invalid token or length line): assert the 400 response with its JSON error body and that the database is unchanged, using the existing `Server` harness and `seed_session` helper.
+- [ ] Follows: follow/unfollow models, follower/following queries, plus tests
 
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
