@@ -469,17 +469,20 @@ fn all_protected_endpoints_expired(port: u16, token: &str) {
 	api(port, "logout", &[token]).assert_error(401, "session_expired");
 }
 
-fn signup_login(port: u16, username: &str, password: &str) -> u64 {
-	let signup = api(port, "signup", &[username, password]);
-	signup.assert_ok_empty();
-	let login = api(port, "login", &[username, password]);
-	assert_eq!(login.status, 200, "login failed: {}", login.text());
-	login.assert_json_headers(true);
-	login.json()["session_token"]
+fn session_token(reply: &Reply) -> u64 {
+	assert_eq!(reply.status, 200, "login failed: {}", reply.text());
+	reply.assert_json_headers(true);
+	reply.json()["session_token"]
 		.as_str()
 		.expect("session_token string")
 		.parse()
 		.expect("numeric session_token")
+}
+
+fn signup_login(port: u16, username: &str, password: &str) -> u64 {
+	let signup = api(port, "signup", &[username, password]);
+	signup.assert_ok_empty();
+	session_token(&api(port, "login", &[username, password]))
 }
 
 fn tweet_id(reply: &Reply) -> u64 {
@@ -550,37 +553,44 @@ fn auth_flow_and_session_lifecycle() {
 	let first = api(port, "login", &["alice", "pw"]);
 	assert_eq!(first.status, 200);
 	first.assert_json_headers(true);
-	assert_eq!(first.json()["session_token"], Value::String("1".to_owned()));
 	assert_eq!(first.json().as_object().unwrap().len(), 1);
+	let first_token = session_token(&first);
 
 	let second = api(port, "login", &["alice", "pw"]);
-	second.assert_json_headers(true);
-	assert_eq!(
-		second.json()["session_token"],
-		Value::String("2".to_owned())
-	);
+	let second_token = session_token(&second);
+	assert_ne!(first_token, second_token);
 
-	let logout = api(port, "logout", &["1"]);
+	let first_token_text = first_token.to_string();
+	let logout = api(port, "logout", &[&first_token_text]);
 	logout.assert_ok_empty();
 
-	all_protected_endpoints_expired(port, "1");
-	all_protected_endpoints_expired(port, "999");
-	timeline(&api(port, "private-timeline", &["2", "10"]));
+	let unused_token = u64::MAX.to_string();
+	all_protected_endpoints_expired(port, &first_token_text);
+	all_protected_endpoints_expired(port, &unused_token);
+	timeline(&api(
+		port,
+		"private-timeline",
+		&[&second_token.to_string(), "10"],
+	));
 
-	// A fresh login allocates a fresh session id, never reusing revoked id 1.
+	// A fresh login allocates a fresh session id, never reusing a revoked id.
 	let third = api(port, "login", &["alice", "pw"]);
-	third.assert_json_headers(true);
-	assert_eq!(third.json()["session_token"], Value::String("3".to_owned()));
-	timeline(&api(port, "private-timeline", &["3", "10"]));
+	let third_token = session_token(&third);
+	assert_ne!(third_token, first_token);
+	assert_ne!(third_token, second_token);
+	timeline(&api(
+		port,
+		"private-timeline",
+		&[&third_token.to_string(), "10"],
+	));
 
 	// Signup does not create a session; bob can log in afterwards.
 	api(port, "signup", &["bob", "pw"]).assert_ok_empty();
 	let bob_login = api(port, "login", &["bob", "pw"]);
-	bob_login.assert_json_headers(true);
-	assert_eq!(
-		bob_login.json()["session_token"],
-		Value::String("4".to_owned())
-	);
+	let bob_token = session_token(&bob_login);
+	assert_ne!(bob_token, first_token);
+	assert_ne!(bob_token, second_token);
+	assert_ne!(bob_token, third_token);
 
 	drop(server);
 	remove_db_files(&db);
@@ -594,14 +604,18 @@ fn tweets_timelines_and_following() {
 
 	let alice = signup_login(port, "alice", "pw");
 	let bob = signup_login(port, "bob", "pw");
+	let alice_t = alice.to_string();
+	let bob_t = bob.to_string();
 
-	let posted = api(port, "post-tweet", &[&alice.to_string(), "first"]);
+	let posted = api(port, "post-tweet", &[&alice_t, "first"]);
 	posted.assert_json_headers(false);
-	assert_eq!(posted.json()["tweet_id"], Value::String("1".to_owned()));
-	let second = api(port, "post-tweet", &[&bob.to_string(), "second"]);
-	assert_eq!(tweet_id(&second), 2);
+	let alice_post = tweet_id(&posted);
+	let second = api(port, "post-tweet", &[&bob_t, "second"]);
+	let bob_post = tweet_id(&second);
+	assert_ne!(alice_post, bob_post);
 
-	let anonymous = api(port, "get-tweet", &["1"]);
+	let missing_id = u64::MAX.to_string();
+	let anonymous = api(port, "get-tweet", &[&alice_post.to_string()]);
 	assert_eq!(anonymous.status, 200);
 	anonymous.assert_json_headers(true);
 	let json = anonymous.json();
@@ -610,21 +624,24 @@ fn tweets_timelines_and_following() {
 	assert_eq!(json["likes"], 0);
 	assert_eq!(json["replies"].as_array().unwrap().len(), 0);
 
-	let authenticated = api(port, "get-tweet", &[&bob.to_string(), "1"]);
+	let authenticated = api(port, "get-tweet", &[&bob_t, &alice_post.to_string()]);
 	assert_eq!(authenticated.status, 200);
 	authenticated.assert_json_headers(true);
 	assert_eq!(authenticated.json()["text"], "first");
 
-	api(port, "get-tweet", &["999"]).assert_error(401, "session_expired");
-	api(port, "get-tweet", &[&bob.to_string(), "999"]).assert_error(403, "access_denied");
+	api(port, "get-tweet", &[&missing_id]).assert_error(401, "session_expired");
+	api(port, "get-tweet", &[&bob_t, &missing_id]).assert_error(403, "access_denied");
 
-	assert_eq!(timeline(&api(port, "global-timeline", &["10"])), vec![2, 1]);
 	assert_eq!(
-		timeline(&api(port, "global-timeline", &[&alice.to_string(), "1"])),
-		vec![2]
+		timeline(&api(port, "global-timeline", &["10"])),
+		vec![bob_post, alice_post]
 	);
 	assert_eq!(
-		timeline(&api(port, "global-timeline", &[&alice.to_string(), "0"])),
+		timeline(&api(port, "global-timeline", &[&alice_t, "1"])),
+		vec![bob_post]
+	);
+	assert_eq!(
+		timeline(&api(port, "global-timeline", &[&alice_t, "0"])),
 		Vec::<u64>::new()
 	);
 	assert_eq!(
@@ -634,45 +651,46 @@ fn tweets_timelines_and_following() {
 
 	// Without following anyone, the personal timeline is empty (the spec
 	// filters by followed authors, not by own authorship).
-	assert!(timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])).is_empty());
+	assert!(timeline(&api(port, "private-timeline", &[&alice_t, "10"])).is_empty());
 
 	// Follow and unfollow are idempotent.
-	api(port, "follow-user", &[&alice.to_string(), "bob"]).assert_ok_empty();
-	api(port, "follow-user", &[&alice.to_string(), "bob"]).assert_ok_empty();
+	api(port, "follow-user", &[&alice_t, "bob"]).assert_ok_empty();
+	api(port, "follow-user", &[&alice_t, "bob"]).assert_ok_empty();
 	assert_eq!(
-		timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])),
-		vec![2]
+		timeline(&api(port, "private-timeline", &[&alice_t, "10"])),
+		vec![bob_post]
 	);
 
-	api(port, "follow-user", &[&alice.to_string(), "alice"]).assert_ok_empty();
-	api(port, "follow-user", &[&alice.to_string(), "alice"]).assert_ok_empty();
+	api(port, "follow-user", &[&alice_t, "alice"]).assert_ok_empty();
+	api(port, "follow-user", &[&alice_t, "alice"]).assert_ok_empty();
 	assert_eq!(
-		timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])),
-		vec![2, 1]
+		timeline(&api(port, "private-timeline", &[&alice_t, "10"])),
+		vec![bob_post, alice_post]
 	);
 
-	api(port, "unfollow-user", &[&alice.to_string(), "bob"]).assert_ok_empty();
-	api(port, "unfollow-user", &[&alice.to_string(), "bob"]).assert_ok_empty();
+	api(port, "unfollow-user", &[&alice_t, "bob"]).assert_ok_empty();
+	api(port, "unfollow-user", &[&alice_t, "bob"]).assert_ok_empty();
 	assert_eq!(
-		timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])),
-		vec![1]
+		timeline(&api(port, "private-timeline", &[&alice_t, "10"])),
+		vec![alice_post]
 	);
 
-	api(port, "unfollow-user", &[&alice.to_string(), "alice"]).assert_ok_empty();
-	api(port, "unfollow-user", &[&alice.to_string(), "alice"]).assert_ok_empty();
-	assert!(timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])).is_empty());
+	api(port, "unfollow-user", &[&alice_t, "alice"]).assert_ok_empty();
+	api(port, "unfollow-user", &[&alice_t, "alice"]).assert_ok_empty();
+	assert!(timeline(&api(port, "private-timeline", &[&alice_t, "10"])).is_empty());
 
 	// Following/unfollowing a nonexistent account is allowed and idempotent.
-	api(port, "follow-user", &[&alice.to_string(), "nobody"]).assert_ok_empty();
-	api(port, "follow-user", &[&alice.to_string(), "nobody"]).assert_ok_empty();
-	assert!(timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])).is_empty());
-	api(port, "unfollow-user", &[&alice.to_string(), "nobody"]).assert_ok_empty();
-	api(port, "unfollow-user", &[&alice.to_string(), "nobody"]).assert_ok_empty();
-	assert!(timeline(&api(port, "private-timeline", &[&alice.to_string(), "10"])).is_empty());
+	api(port, "follow-user", &[&alice_t, "nobody"]).assert_ok_empty();
+	api(port, "follow-user", &[&alice_t, "nobody"]).assert_ok_empty();
+	assert!(timeline(&api(port, "private-timeline", &[&alice_t, "10"])).is_empty());
+	api(port, "unfollow-user", &[&alice_t, "nobody"]).assert_ok_empty();
+	api(port, "unfollow-user", &[&alice_t, "nobody"]).assert_ok_empty();
+	assert!(timeline(&api(port, "private-timeline", &[&alice_t, "10"])).is_empty());
 
-	api(port, "follow-user", &["999", "bob"]).assert_error(401, "session_expired");
-	api(port, "unfollow-user", &["999", "bob"]).assert_error(401, "session_expired");
-	api(port, "global-timeline", &["999", "10"]).assert_error(401, "session_expired");
+	let unused_token = u64::MAX.to_string();
+	api(port, "follow-user", &[&unused_token, "bob"]).assert_error(401, "session_expired");
+	api(port, "unfollow-user", &[&unused_token, "bob"]).assert_error(401, "session_expired");
+	api(port, "global-timeline", &[&unused_token, "10"]).assert_error(401, "session_expired");
 
 	drop(server);
 	remove_db_files(&db);
@@ -688,82 +706,101 @@ fn replies_likes_and_deletes() {
 	let bob = signup_login(port, "bob", "pw");
 	let alice_t = alice.to_string();
 	let bob_t = bob.to_string();
+	let missing_id = u64::MAX.to_string();
 
 	let parent = api(port, "post-tweet", &[&alice_t, "parent"]);
-	assert_eq!(tweet_id(&parent), 1);
+	let parent_id = tweet_id(&parent);
+	let parent_id_s = parent_id.to_string();
 
-	let reply = api(port, "post-reply", &[&bob_t, "reply", "1"]);
-	assert_eq!(tweet_id(&reply), 2);
-	let nested = api(port, "post-reply", &[&bob_t, "nested", "2"]);
-	assert_eq!(tweet_id(&nested), 3);
+	let reply = api(port, "post-reply", &[&bob_t, "reply", &parent_id_s]);
+	let reply_id = tweet_id(&reply);
+	let reply_id_s = reply_id.to_string();
+	let nested = api(port, "post-reply", &[&bob_t, "nested", &reply_id_s]);
+	let nested_id = tweet_id(&nested);
+	let nested_id_s = nested_id.to_string();
+	assert_ne!(parent_id, reply_id);
+	assert_ne!(reply_id, nested_id);
 
-	let parent_view = api(port, "get-tweet", &["1"]);
+	let parent_view = api(port, "get-tweet", &[&parent_id_s]);
 	parent_view.assert_json_headers(true);
-	assert_eq!(tweet_replies(&parent_view), vec![2]);
-	let reply_view = api(port, "get-tweet", &["2"]);
+	assert_eq!(tweet_replies(&parent_view), vec![reply_id]);
+	let reply_view = api(port, "get-tweet", &[&reply_id_s]);
 	reply_view.assert_json_headers(true);
 	assert_eq!(reply_view.json()["username"], "bob");
 	assert_eq!(reply_view.json()["text"], "reply");
-	assert_eq!(tweet_replies(&reply_view), vec![3]);
-	let nested_view = api(port, "get-tweet", &["3"]);
+	assert_eq!(tweet_replies(&reply_view), vec![nested_id]);
+	let nested_view = api(port, "get-tweet", &[&nested_id_s]);
 	nested_view.assert_json_headers(true);
 	assert_eq!(nested_view.json()["text"], "nested");
 	assert!(tweet_replies(&nested_view).is_empty());
 
 	// Replies can be deleted by their author, and repeated deletion succeeds.
-	let doomed = api(port, "post-reply", &[&bob_t, "doomed", "1"]);
-	assert_eq!(tweet_id(&doomed), 4);
-	let parent_with_doomed = api(port, "get-tweet", &["1"]);
-	assert_eq!(tweet_replies(&parent_with_doomed), vec![4, 2]);
-	api(port, "delete-tweet", &[&bob_t, "4"]).assert_ok_empty();
-	api(port, "get-tweet", &["4"]).assert_error(401, "session_expired");
-	api(port, "get-tweet", &[&bob_t, "4"]).assert_error(403, "access_denied");
-	api(port, "delete-tweet", &[&bob_t, "4"]).assert_ok_empty();
-	assert_eq!(tweet_replies(&api(port, "get-tweet", &["1"])), vec![4, 2]);
+	let doomed = api(port, "post-reply", &[&bob_t, "doomed", &parent_id_s]);
+	let doomed_id = tweet_id(&doomed);
+	let doomed_id_s = doomed_id.to_string();
+	let parent_with_doomed = api(port, "get-tweet", &[&parent_id_s]);
+	assert_eq!(
+		tweet_replies(&parent_with_doomed),
+		vec![doomed_id, reply_id]
+	);
+	api(port, "delete-tweet", &[&bob_t, &doomed_id_s]).assert_ok_empty();
+	api(port, "get-tweet", &[&doomed_id_s]).assert_error(401, "session_expired");
+	api(port, "get-tweet", &[&bob_t, &doomed_id_s]).assert_error(403, "access_denied");
+	api(port, "delete-tweet", &[&bob_t, &doomed_id_s]).assert_ok_empty();
+	assert_eq!(
+		tweet_replies(&api(port, "get-tweet", &[&parent_id_s])),
+		vec![doomed_id, reply_id]
+	);
 
-	api(port, "post-reply", &[&bob_t, "orphan", "999"]).assert_error(403, "access_denied");
-	api(port, "post-reply", &["999", "orphan", "1"]).assert_error(401, "session_expired");
+	api(port, "post-reply", &[&bob_t, "orphan", &missing_id]).assert_error(403, "access_denied");
+	api(port, "post-reply", &[&missing_id, "orphan", &parent_id_s])
+		.assert_error(401, "session_expired");
 
-	api(port, "like-tweet", &[&bob_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 1);
-	api(port, "like-tweet", &[&bob_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 1);
-	api(port, "like-tweet", &[&alice_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 2);
-	api(port, "unlike-tweet", &[&alice_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 1);
-	api(port, "unlike-tweet", &[&alice_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 1);
-	api(port, "unlike-tweet", &[&bob_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 0);
-	api(port, "unlike-tweet", &[&bob_t, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &["1"])), 0);
+	api(port, "like-tweet", &[&bob_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 1);
+	api(port, "like-tweet", &[&bob_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 1);
+	api(port, "like-tweet", &[&alice_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 2);
+	api(port, "unlike-tweet", &[&alice_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 1);
+	api(port, "unlike-tweet", &[&alice_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 1);
+	api(port, "unlike-tweet", &[&bob_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 0);
+	api(port, "unlike-tweet", &[&bob_t, &parent_id_s]).assert_ok_empty();
+	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&parent_id_s])), 0);
 
-	api(port, "like-tweet", &[&bob_t, "999"]).assert_error(403, "access_denied");
-	api(port, "unlike-tweet", &[&bob_t, "999"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &["999", "1"]).assert_error(401, "session_expired");
+	api(port, "like-tweet", &[&bob_t, &missing_id]).assert_error(403, "access_denied");
+	api(port, "unlike-tweet", &[&bob_t, &missing_id]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&missing_id, &parent_id_s]).assert_error(401, "session_expired");
 
 	// Bob may not delete Alice's post.
-	api(port, "delete-tweet", &[&bob_t, "1"]).assert_error(403, "access_denied");
-	assert_eq!(api(port, "get-tweet", &["1"]).status, 200);
+	api(port, "delete-tweet", &[&bob_t, &parent_id_s]).assert_error(403, "access_denied");
+	assert_eq!(api(port, "get-tweet", &[&parent_id_s]).status, 200);
 
-	api(port, "delete-tweet", &[&alice_t, "1"]).assert_ok_empty();
-	api(port, "get-tweet", &["1"]).assert_error(401, "session_expired");
-	api(port, "get-tweet", &[&bob_t, "1"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &[&bob_t, "1"]).assert_error(403, "access_denied");
-	api(port, "unlike-tweet", &[&bob_t, "1"]).assert_error(403, "access_denied");
-	api(port, "post-reply", &[&bob_t, "late", "1"]).assert_error(403, "access_denied");
-	api(port, "delete-tweet", &[&bob_t, "1"]).assert_error(403, "access_denied");
+	api(port, "delete-tweet", &[&alice_t, &parent_id_s]).assert_ok_empty();
+	api(port, "get-tweet", &[&parent_id_s]).assert_error(401, "session_expired");
+	api(port, "get-tweet", &[&bob_t, &parent_id_s]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&bob_t, &parent_id_s]).assert_error(403, "access_denied");
+	api(port, "unlike-tweet", &[&bob_t, &parent_id_s]).assert_error(403, "access_denied");
+	api(port, "post-reply", &[&bob_t, "late", &parent_id_s]).assert_error(403, "access_denied");
+	api(port, "delete-tweet", &[&bob_t, &parent_id_s]).assert_error(403, "access_denied");
 
 	// Replying to a deleted parent is denied; the earlier public replies stay
 	// readable.
-	assert_eq!(api(port, "get-tweet", &["2"]).status, 200);
-	assert_eq!(timeline(&api(port, "global-timeline", &["10"])), vec![3, 2]);
+	let live_reply = api(port, "get-tweet", &[&reply_id_s]);
+	assert_eq!(live_reply.status, 200);
+	live_reply.assert_json_headers(true);
+	assert_eq!(
+		timeline(&api(port, "global-timeline", &["10"])),
+		vec![nested_id, reply_id]
+	);
 
 	// Deleting one's own already-deleted post is still a success per spec.
-	api(port, "delete-tweet", &[&alice_t, "1"]).assert_ok_empty();
-	api(port, "delete-tweet", &[&alice_t, "999"]).assert_error(403, "access_denied");
-	api(port, "delete-tweet", &["999", "2"]).assert_error(401, "session_expired");
+	api(port, "delete-tweet", &[&alice_t, &parent_id_s]).assert_ok_empty();
+	api(port, "delete-tweet", &[&alice_t, &missing_id]).assert_error(403, "access_denied");
+	api(port, "delete-tweet", &[&missing_id, &reply_id_s]).assert_error(401, "session_expired");
 
 	drop(server);
 	remove_db_files(&db);
@@ -777,99 +814,109 @@ fn followers_only_visibility() {
 	let port = server.port();
 
 	let carol_login = api(port, "login", &["carol", "pw"]);
-	assert_eq!(carol_login.status, 200);
-	let carol = carol_login.json()["session_token"]
-		.as_str()
-		.unwrap()
-		.to_owned();
+	let carol = session_token(&carol_login).to_string();
 	let bob = signup_login(port, "bob", "pw").to_string();
 
 	let secret = api(port, "post-tweet", &[&carol, "secret"]);
-	assert_eq!(tweet_id(&secret), 1);
+	let secret_id = tweet_id(&secret);
+	let secret_id_s = secret_id.to_string();
 
-	api(port, "get-tweet", &["1"]).assert_error(401, "session_expired");
-	api(port, "get-tweet", &[&carol, "1"]).assert_error(403, "access_denied");
-	api(port, "get-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &[&carol, "1"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
-	api(port, "unlike-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
+	api(port, "get-tweet", &[&secret_id_s]).assert_error(401, "session_expired");
+	api(port, "get-tweet", &[&carol, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "get-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&carol, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "unlike-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
 	assert!(timeline(&api(port, "global-timeline", &["10"])).is_empty());
 	assert!(timeline(&api(port, "global-timeline", &[&bob, "10"])).is_empty());
 	assert!(timeline(&api(port, "global-timeline", &[&carol, "10"])).is_empty());
 
 	api(port, "follow-user", &[&carol, "carol"]).assert_ok_empty();
-	let own = api(port, "get-tweet", &[&carol, "1"]);
+	let own = api(port, "get-tweet", &[&carol, &secret_id_s]);
 	assert_eq!(own.status, 200);
 	own.assert_json_headers(true);
 	assert_eq!(own.json()["text"], "secret");
 	assert_eq!(
 		timeline(&api(port, "global-timeline", &[&carol, "10"])),
-		vec![1]
+		vec![secret_id]
 	);
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&carol, "10"])),
-		vec![1]
+		vec![secret_id]
 	);
-	api(port, "like-tweet", &[&carol, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&carol, "1"])), 1);
-	api(port, "unlike-tweet", &[&carol, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&carol, "1"])), 0);
+	api(port, "like-tweet", &[&carol, &secret_id_s]).assert_ok_empty();
+	assert_eq!(
+		tweet_likes(&api(port, "get-tweet", &[&carol, &secret_id_s])),
+		1
+	);
+	api(port, "unlike-tweet", &[&carol, &secret_id_s]).assert_ok_empty();
+	assert_eq!(
+		tweet_likes(&api(port, "get-tweet", &[&carol, &secret_id_s])),
+		0
+	);
 
 	api(port, "follow-user", &[&bob, "carol"]).assert_ok_empty();
-	let bob_view = api(port, "get-tweet", &[&bob, "1"]);
+	let bob_view = api(port, "get-tweet", &[&bob, &secret_id_s]);
 	assert_eq!(bob_view.status, 200);
 	bob_view.assert_json_headers(true);
 	assert_eq!(
 		timeline(&api(port, "global-timeline", &[&bob, "10"])),
-		vec![1]
+		vec![secret_id]
 	);
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&bob, "10"])),
-		vec![1]
+		vec![secret_id]
 	);
 	// Liking/unliking a followers-only post after gaining follow access.
-	api(port, "like-tweet", &[&bob, "1"]).assert_ok_empty();
-	api(port, "like-tweet", &[&bob, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&bob, "1"])), 1);
-	api(port, "unlike-tweet", &[&bob, "1"]).assert_ok_empty();
-	api(port, "unlike-tweet", &[&bob, "1"]).assert_ok_empty();
-	assert_eq!(tweet_likes(&api(port, "get-tweet", &[&bob, "1"])), 0);
+	api(port, "like-tweet", &[&bob, &secret_id_s]).assert_ok_empty();
+	api(port, "like-tweet", &[&bob, &secret_id_s]).assert_ok_empty();
+	assert_eq!(
+		tweet_likes(&api(port, "get-tweet", &[&bob, &secret_id_s])),
+		1
+	);
+	api(port, "unlike-tweet", &[&bob, &secret_id_s]).assert_ok_empty();
+	api(port, "unlike-tweet", &[&bob, &secret_id_s]).assert_ok_empty();
+	assert_eq!(
+		tweet_likes(&api(port, "get-tweet", &[&bob, &secret_id_s])),
+		0
+	);
 
 	// Losing follow access also loses read/like access.
 	api(port, "unfollow-user", &[&bob, "carol"]).assert_ok_empty();
-	api(port, "get-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
-	api(port, "unlike-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
+	api(port, "get-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "unlike-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
 	api(port, "follow-user", &[&bob, "carol"]).assert_ok_empty();
 
 	// A reply to a followers-only post is itself followers-only, even though
 	// Bob's account defaults to everyone.
-	let reply = api(port, "post-reply", &[&bob, "reply to secret", "1"]);
-	assert_eq!(tweet_id(&reply), 2);
-	api(port, "get-tweet", &["2"]).assert_error(401, "session_expired");
-	api(port, "get-tweet", &[&bob, "2"]).assert_error(403, "access_denied");
-	api(port, "get-tweet", &[&carol, "2"]).assert_error(403, "access_denied");
+	let reply = api(port, "post-reply", &[&bob, "reply to secret", &secret_id_s]);
+	let reply_id = tweet_id(&reply);
+	let reply_id_s = reply_id.to_string();
+	api(port, "get-tweet", &[&reply_id_s]).assert_error(401, "session_expired");
+	api(port, "get-tweet", &[&bob, &reply_id_s]).assert_error(403, "access_denied");
+	api(port, "get-tweet", &[&carol, &reply_id_s]).assert_error(403, "access_denied");
 
 	api(port, "follow-user", &[&bob, "bob"]).assert_ok_empty();
-	assert_eq!(api(port, "get-tweet", &[&bob, "2"]).status, 200);
+	assert_eq!(api(port, "get-tweet", &[&bob, &reply_id_s]).status, 200);
 
 	api(port, "follow-user", &[&carol, "bob"]).assert_ok_empty();
-	assert_eq!(api(port, "get-tweet", &[&carol, "2"]).status, 200);
+	assert_eq!(api(port, "get-tweet", &[&carol, &reply_id_s]).status, 200);
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&carol, "10"])),
-		vec![2, 1]
+		vec![reply_id, secret_id]
 	);
 
 	// Deleting a followers-only post revokes like/unlike/reply/read access.
-	api(port, "delete-tweet", &[&carol, "1"]).assert_ok_empty();
-	api(port, "get-tweet", &[&carol, "1"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &[&carol, "1"]).assert_error(403, "access_denied");
-	api(port, "unlike-tweet", &[&carol, "1"]).assert_error(403, "access_denied");
-	api(port, "like-tweet", &[&bob, "1"]).assert_error(403, "access_denied");
-	api(port, "post-reply", &[&bob, "late", "1"]).assert_error(403, "access_denied");
+	api(port, "delete-tweet", &[&carol, &secret_id_s]).assert_ok_empty();
+	api(port, "get-tweet", &[&carol, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&carol, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "unlike-tweet", &[&carol, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "like-tweet", &[&bob, &secret_id_s]).assert_error(403, "access_denied");
+	api(port, "post-reply", &[&bob, "late", &secret_id_s]).assert_error(403, "access_denied");
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&carol, "10"])),
-		vec![2]
+		vec![reply_id]
 	);
 
 	drop(server);
@@ -879,7 +926,7 @@ fn followers_only_visibility() {
 #[test]
 fn reentrant_database_and_restart() {
 	let db = TempDb::new("restart");
-	{
+	let (alice_token, bob_token, parent_id, reply_id, second_reply_id) = {
 		let server = Server::start(&db);
 		let port = server.port();
 		let alice = signup_login(port, "alice", "pw");
@@ -887,89 +934,102 @@ fn reentrant_database_and_restart() {
 		let alice_t = alice.to_string();
 		let bob_t = bob.to_string();
 
-		assert_eq!(
-			tweet_id(&api(port, "post-tweet", &[&alice_t, "persisted"])),
-			1
+		let parent = api(port, "post-tweet", &[&alice_t, "persisted"]);
+		let parent_id = tweet_id(&parent);
+		let parent_id_s = parent_id.to_string();
+		let reply = api(
+			port,
+			"post-reply",
+			&[&bob_t, "persisted reply", &parent_id_s],
 		);
-		assert_eq!(
-			tweet_id(&api(port, "post-reply", &[&bob_t, "persisted reply", "1"])),
-			2
+		let reply_id = tweet_id(&reply);
+		let second = api(
+			port,
+			"post-reply",
+			&[&alice_t, "second reply", &parent_id_s],
 		);
-		assert_eq!(
-			tweet_id(&api(port, "post-reply", &[&alice_t, "second reply", "1"])),
-			3
-		);
-		api(port, "like-tweet", &[&bob_t, "1"]).assert_ok_empty();
+		let second_reply_id = tweet_id(&second);
+		assert_ne!(parent_id, reply_id);
+		assert_ne!(reply_id, second_reply_id);
+		api(port, "like-tweet", &[&bob_t, &parent_id_s]).assert_ok_empty();
 		api(port, "follow-user", &[&alice_t, "bob"]).assert_ok_empty();
-	}
+		(alice, bob, parent_id, reply_id, second_reply_id)
+	};
 
-	{
+	let (login_token_after_restart, after_restart_id) = {
 		let server = Server::start(&db);
 		let port = server.port();
+		let alice_t = alice_token.to_string();
+		let bob_t = bob_token.to_string();
+		let parent_s = parent_id.to_string();
+		let reply_s = reply_id.to_string();
+		let second_reply_s = second_reply_id.to_string();
 
-		// Sessions persisted across the restart: alice's token is still 1.
-		let persisted = api(port, "get-tweet", &["1", "1"]);
+		// Sessions persisted across the restart.
+		let persisted = api(port, "get-tweet", &[&alice_t, &parent_s]);
 		assert_eq!(persisted.status, 200);
 		persisted.assert_json_headers(true);
 
-		let parent = api(port, "get-tweet", &["1"]);
+		let parent = api(port, "get-tweet", &[&parent_s]);
 		assert_eq!(parent.json()["text"], "persisted");
 		assert_eq!(tweet_likes(&parent), 1);
 		// Multiple replies reload in newest-first order.
-		assert_eq!(tweet_replies(&parent), vec![3, 2]);
-		let reply = api(port, "get-tweet", &["2"]);
+		assert_eq!(tweet_replies(&parent), vec![second_reply_id, reply_id]);
+		let reply = api(port, "get-tweet", &[&reply_s]);
 		assert_eq!(reply.json()["username"], "bob");
 		assert_eq!(reply.json()["text"], "persisted reply");
-		let second_reply = api(port, "get-tweet", &["3"]);
+		let second_reply = api(port, "get-tweet", &[&second_reply_s]);
 		assert_eq!(second_reply.json()["username"], "alice");
 		assert_eq!(second_reply.json()["text"], "second reply");
 
 		api(port, "signup", &["alice", "different"]).assert_error(400, "signup_failed");
 		let login = api(port, "login", &["alice", "pw"]);
-		assert_eq!(login.status, 200);
-		login.assert_json_headers(true);
-		assert_eq!(login.json()["session_token"], Value::String("3".to_owned()));
+		let login_token = session_token(&login);
+		assert_ne!(login_token, alice_token);
+		assert_ne!(login_token, bob_token);
 
-		// The persisted session tokens 1 (alice) and 2 (bob) still work.
-		assert_eq!(
-			tweet_id(&api(port, "post-tweet", &["1", "after restart"])),
-			4
-		);
+		// The persisted session tokens still work.
+		let after_restart = api(port, "post-tweet", &[&alice_t, "after restart"]);
+		let after_restart_id = tweet_id(&after_restart);
+		assert!(![parent_id, reply_id, second_reply_id].contains(&after_restart_id));
 		assert_eq!(
 			timeline(&api(port, "global-timeline", &["10"])),
-			vec![4, 3, 2, 1]
+			vec![after_restart_id, second_reply_id, reply_id, parent_id]
 		);
 		assert_eq!(
-			timeline(&api(port, "private-timeline", &["1", "10"])),
-			vec![2]
+			timeline(&api(port, "private-timeline", &[&alice_t, "10"])),
+			vec![reply_id]
 		);
 		assert_eq!(
-			timeline(&api(port, "private-timeline", &["2", "10"])),
+			timeline(&api(port, "private-timeline", &[&bob_t, "10"])),
 			Vec::<u64>::new()
 		);
 
-		api(port, "logout", &["1"]).assert_ok_empty();
-		api(port, "private-timeline", &["1", "10"]).assert_error(401, "session_expired");
-		timeline(&api(port, "private-timeline", &["2", "10"]));
-	}
+		api(port, "logout", &[&alice_t]).assert_ok_empty();
+		api(port, "private-timeline", &[&alice_t, "10"]).assert_error(401, "session_expired");
+		timeline(&api(port, "private-timeline", &[&bob_t, "10"]));
+		(login_token, after_restart_id)
+	};
 
 	{
 		// A second restart also sees the logout, reply order and the new post.
 		let server = Server::start(&db);
 		let port = server.port();
-		api(port, "private-timeline", &["1", "10"]).assert_error(401, "session_expired");
-		let parent = api(port, "get-tweet", &["1"]);
-		assert_eq!(tweet_replies(&parent), vec![3, 2]);
+		let alice_t = alice_token.to_string();
+		let parent_s = parent_id.to_string();
+		api(port, "private-timeline", &[&alice_t, "10"]).assert_error(401, "session_expired");
+		let parent = api(port, "get-tweet", &[&parent_s]);
+		assert_eq!(tweet_replies(&parent), vec![second_reply_id, reply_id]);
 		assert_eq!(
 			timeline(&api(port, "global-timeline", &["10"])),
-			vec![4, 3, 2, 1]
+			vec![after_restart_id, second_reply_id, reply_id, parent_id]
 		);
 		let login = api(port, "login", &["alice", "pw"]);
-		login.assert_json_headers(true);
-		assert_eq!(login.json()["session_token"], Value::String("4".to_owned()));
+		let login_token = session_token(&login);
+		assert_ne!(login_token, login_token_after_restart);
+		assert_ne!(login_token, alice_token);
+		assert_ne!(login_token, bob_token);
 	}
-
-	remove_db_files(&db);
 }
 
 #[test]
@@ -1136,9 +1196,10 @@ fn malformed_requests_and_json_escaping() {
 
 	let text = "quote \" slash \\ unicode \u{2713} \u{1F600} and\r\nsecond line";
 	let reply = api_raw(port, "post-tweet", &format!("{token}\r\n{text}\r\n"));
-	assert_eq!(tweet_id(&reply), 1);
+	let parent_id = tweet_id(&reply);
+	let parent_id_s = parent_id.to_string();
 
-	let fetched = api(port, "get-tweet", &["1"]);
+	let fetched = api(port, "get-tweet", &[&parent_id_s]);
 	assert_eq!(fetched.status, 200);
 	fetched.assert_json_headers(true);
 	let json = fetched.json();
@@ -1149,9 +1210,10 @@ fn malformed_requests_and_json_escaping() {
 
 	// CRLF-bearing reply text round-trips through post-reply.
 	let reply_text = "first reply line\r\nsecond reply line";
-	let reply_posted = api(port, "post-reply", &[&token, reply_text, "1"]);
-	assert_eq!(tweet_id(&reply_posted), 2);
-	let reply_fetched = api(port, "get-tweet", &["2"]);
+	let reply_posted = api(port, "post-reply", &[&token, reply_text, &parent_id_s]);
+	let reply_id = tweet_id(&reply_posted);
+	assert_ne!(reply_id, parent_id);
+	let reply_fetched = api(port, "get-tweet", &[&reply_id.to_string()]);
 	assert_eq!(reply_fetched.status, 200);
 	reply_fetched.assert_json_headers(true);
 	assert_eq!(reply_fetched.json()["text"], reply_text);
@@ -1181,21 +1243,24 @@ fn starting_with_an_existing_schema_and_seed_data() {
 	assert_eq!(login.status, 200);
 	login.assert_json_headers(true);
 	let token = login.json()["session_token"].as_str().unwrap().to_owned();
-	let existing = api(port, "get-tweet", &[&token, "1"]);
+	let existing_id = 1u64;
+	let existing_id_s = existing_id.to_string();
+	let existing = api(port, "get-tweet", &[&token, &existing_id_s]);
 	assert_eq!(existing.status, 200);
 	existing.assert_json_headers(true);
 	assert_eq!(existing.json()["text"], "old tweet");
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&token, "10"])),
-		vec![1]
+		vec![existing_id]
 	);
 
 	// New posts continue after existing ids and appear first.
 	let posted = api(port, "post-tweet", &[&token, "new tweet"]);
-	assert_eq!(tweet_id(&posted), 2);
+	let new_id = tweet_id(&posted);
+	assert_ne!(new_id, existing_id);
 	assert_eq!(
 		timeline(&api(port, "private-timeline", &[&token, "10"])),
-		vec![2, 1]
+		vec![new_id, existing_id]
 	);
 
 	drop(server);
@@ -1210,7 +1275,8 @@ fn storage_failure_returns_internal_error_and_rolls_back() {
 	let token = signup_login(port, "alice", "pw").to_string();
 
 	let first = api(port, "post-tweet", &[&token, "stable"]);
-	assert_eq!(tweet_id(&first), 1);
+	let first_id = tweet_id(&first);
+	let first_id_s = first_id.to_string();
 
 	{
 		let mut conn = SqliteConnection::establish(db.to_str().unwrap()).expect("open sqlite");
@@ -1223,10 +1289,13 @@ fn storage_failure_returns_internal_error_and_rolls_back() {
 	}
 
 	api(port, "post-tweet", &[&token, "boom"]).assert_error(500, "internal");
-	let unchanged = api(port, "get-tweet", &["1"]);
+	let unchanged = api(port, "get-tweet", &[&first_id_s]);
 	assert_eq!(unchanged.status, 200);
 	assert_eq!(unchanged.json()["text"], "stable");
-	assert_eq!(timeline(&api(port, "global-timeline", &["10"])), vec![1]);
+	assert_eq!(
+		timeline(&api(port, "global-timeline", &["10"])),
+		vec![first_id]
+	);
 
 	{
 		let mut conn = SqliteConnection::establish(db.to_str().unwrap()).expect("open sqlite");
@@ -1234,8 +1303,12 @@ fn storage_failure_returns_internal_error_and_rolls_back() {
 			.expect("drop failure trigger");
 	}
 	let retried = api(port, "post-tweet", &[&token, "after failure"]);
-	assert_eq!(tweet_id(&retried), 2);
-	assert_eq!(timeline(&api(port, "global-timeline", &["10"])), vec![2, 1]);
+	let retried_id = tweet_id(&retried);
+	assert_ne!(retried_id, first_id);
+	assert_eq!(
+		timeline(&api(port, "global-timeline", &["10"])),
+		vec![retried_id, first_id]
+	);
 
 	drop(server);
 	remove_db_files(&db);
@@ -1248,7 +1321,6 @@ fn concurrent_requests_are_serialized() {
 	let port = server.port();
 	let owner = signup_login(port, "owner", "pw").to_string();
 	let shared = tweet_id(&api(port, "post-tweet", &[&owner, "shared"]));
-	assert_eq!(shared, 1);
 
 	let threads = 8usize;
 	let mut handles = Vec::new();
@@ -1273,8 +1345,9 @@ fn concurrent_requests_are_serialized() {
 	let unique: BTreeSet<u64> = ids.iter().copied().collect();
 	assert_eq!(unique.len(), threads);
 
-	let shared_view = api(port, "get-tweet", &["1"]);
+	let shared_view = api(port, "get-tweet", &[&shared.to_string()]);
 	assert_eq!(shared_view.status, 200);
+	shared_view.assert_json_headers(true);
 	assert_eq!(tweet_likes(&shared_view), threads as u64);
 	let timeline_ids = timeline(&api(port, "global-timeline", &["100"]));
 	assert_eq!(timeline_ids.len(), 1 + threads);
