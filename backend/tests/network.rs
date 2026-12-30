@@ -304,6 +304,25 @@ fn seed_self_follow(db_path: &Path, username: &str) {
 		.expect("seed the self-follow");
 }
 
+/// Seeds a `World.follows` row: `follows follower followee ≡ true`, directly
+/// via the database — the same single-writer pattern as [`seed_self_follow`],
+/// called before the test's first HTTP request.
+///
+/// A seeded follows row is spec-compliant: `Step.follow-user`
+/// (`spec/Twitter.agda:653`) requires only a valid session for the follower,
+/// and no existence check on the followee, so a row between two registered
+/// accounts is a legal `World` state.
+fn seed_follow(db_path: &Path, follower: &str, followee: &str) {
+	let mut conn = establish(db_path).expect("establish the database for seeding");
+	diesel::insert_into(follows::table)
+		.values((
+			follows::follower.eq(follower),
+			follows::followee.eq(followee),
+		))
+		.execute(&mut conn)
+		.expect("seed the follow");
+}
+
 /// `POST /api/private-timeline` over the network: a fresh world answers the
 /// empty timeline `{"timeline": []}`; after publishing a tweet through
 /// `POST /api/post-tweet`, the personal timeline lists the new post's id
@@ -363,5 +382,84 @@ fn private_timeline_over_http() {
 		resp.body_str(),
 		"{\"error\": \"session_expired\"}",
 		"the expired-session response"
+	);
+}
+
+/// Multi-user timeline visibility over the network: account A follows account
+/// B but **not** account C, all three publish a tweet over `POST /api/post-tweet`,
+/// and A's `POST /api/private-timeline` lists only B's post id — C's post is
+/// filtered out because A does not follow C, and A's own post is filtered out
+/// too because no self-follow row exists (`register` creates no follows row;
+/// `follows-post-author` requires the row even for one's own posts).
+///
+/// Three accounts are seeded (the scenario needs C to hold an account and
+/// session as well, to publish), each via [`seed_session`] — `establish` +
+/// `users::register` plus a `sessions` row — before the first HTTP request,
+/// because SQLite is single-writer. The single `follows` row (alice → bob) is
+/// inserted directly via [`seed_follow`], the same pattern as
+/// [`seed_self_follow`].
+///
+/// Spec content: `follows-post-author` (`spec/Twitter.agda:364`) lists a post
+/// only when the session user follows its author, and the
+/// `get-personal-timeline` pipeline (`spec/Twitter.agda:555`) applies it over
+/// `World.newest-first`. The outcomes are already proved by
+/// `ImplProofs.private-timeline-valid-session-result-is-pipeline` (the pipeline
+/// over the seeded world) and
+/// `ImplProofs.private-timeline-returned-maps-to-timeline` (the
+/// `{"timeline": …}` rendering of `show-tweets`'s bare ids), and the post-tweet
+/// outcomes by `ImplProofs.post-tweet-created-maps-to-tweet-id` — so no new
+/// proof or property is needed.
+#[test]
+fn multi_user_timeline_visibility_over_http() {
+	let server = Server::start();
+	// Seed the three accounts with active sessions (A = alice sid 1, B = bob
+	// sid 2, C = carol sid 3) before the first HTTP request — SQLite is
+	// single-writer, so seeding precedes every write.
+	seed_session(server.db_path(), "alice", 1, true);
+	seed_session(server.db_path(), "bob", 2, true);
+	seed_session(server.db_path(), "carol", 3, true);
+	// One follows row: alice follows bob, but not carol (and no self-follow,
+	// so alice's own post is unreadable to her timeline too).
+	seed_follow(server.db_path(), "alice", "bob");
+
+	// Publish one tweet from each account over `POST /api/post-tweet`: a valid
+	// session creates the post and reports its id
+	// (`ImplProofs.post-tweet-created-maps-to-tweet-id`), and the fresh
+	// database hands out the pids 1, 2, 3 in publish order
+	// (`Step.successful-post` prepends each pid to `World.newest-first`).
+	let posters = [("1", "from-a"), ("2", "from-b"), ("3", "from-c")];
+	for (token, text) in posters {
+		let resp = server.post(
+			"/api/post-tweet",
+			POST_TWEET_CONTENT_TYPE,
+			&format!("{token}\n{text}\n"),
+		);
+		assert_eq!(resp.status_code(), 200, "a valid session creates the post");
+		assert_eq!(resp.header("content-type"), Some("application/json"));
+		assert_eq!(
+			resp.body_str(),
+			format!("{{\"tweet_id\": \"{token}\"}}"),
+			"the created post's id is reported (fresh db ⇒ successive pids)"
+		);
+	}
+
+	// A's personal timeline: `filterᵇ (follows-post-author before alice)` keeps
+	// only the posts whose author alice follows — bob's post (pid 2) is listed,
+	// carol's post (pid 3) is filtered out (no follows row), and alice's own
+	// post (pid 1) is filtered out as well (no self-follow row). The exact
+	// body pins the whole `get-personal-timeline` pipeline at once
+	// (`ImplProofs.private-timeline-valid-session-result-is-pipeline`,
+	// `ImplProofs.private-timeline-returned-maps-to-timeline`).
+	let resp = server.post("/api/private-timeline", POST_TWEET_CONTENT_TYPE, "1\n10\n");
+	assert_eq!(
+		resp.status_code(),
+		200,
+		"a valid session returns the personal timeline"
+	);
+	assert_eq!(resp.header("content-type"), Some("application/json"));
+	assert_eq!(
+		resp.body_str(),
+		"{\"timeline\": [2]}",
+		"the followed author's post is listed; the unfollowed and own posts are filtered out"
 	);
 }
