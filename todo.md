@@ -1,6 +1,5 @@
 # Tasks
 
-- [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/private-timeline` (missing/invalid token or length line): assert the 400 response with its JSON error body and that the database is unchanged, using the existing `Server` harness and `seed_session` helper.
 - [ ] Implement the `delete` domain function in `backend/src/posts.rs` and the `POST /api/delete-tweet` route in `backend/src/api.rs` per `spec/Twitter.agda` (delete Step rules) and `spec/Interface.agda:74-83,350`: a valid-session author deleting an existing post flips its `status` to `deleted` making it unreadable; an unused/revoked session returns 401 `{"error": "session_expired"}`; a missing post or non-author is denied with the world unchanged. Add unit tests and QuickCheck property tests covering each rule.
 - [ ] Add postulate-free Agda proofs in `backend/ImplProofs.agda` for the delete-tweet steps: valid-session author deletion succeeds with status `deleted` and all other posts, accounts, sessions, and the follows relation unchanged; missing post and non-author deletions are denied with the world unchanged; invalid/revoked session yields expired — matching the delete property tests.
 - [ ] Add an HTTP integration test in `backend/tests/network.rs` exercising `POST /api/delete-tweet`: with a valid session the post's `status` flips to `deleted` and the post is no longer readable, and with an unused/revoked session the response is 401 `{"error": "session_expired"}`.
@@ -47,6 +46,7 @@
 - [ ] Add HTTP integration tests in `backend/tests/` (following the existing test-harness style in `backend/tests/network.rs`) verifying that `GET /classic` redirects to `/classic/`, and that `GET /classic/`, `GET /classic/app.js`, and `GET /classic/style.css` serve the classic frontend's HTML/JS/CSS with the correct content types and bodies.
 - [ ] Prove `Step.successful-unlike` and its denied cases (missing/unreadable post) in `backend/ImplProofs.agda` per `spec/Twitter.agda:619-645` (session user removed from the post's likes when present; all other posts/accounts/sessions/follows/newest-first unchanged), add matching QuickCheck property tests, and verify a postulate-free Agda typecheck in the Nix devShell
 - [ ] In the Nix devShell, run the Agda typecheck without postulates, `cargo fmt`, `cargo test`, and `cargo clippy --all-targets -- -D warnings`, and fix any failures.
+- [ ] In `backend/tests/network.rs`, add an HTTP integration test for a malformed request body to `POST /api/private-timeline` (missing/invalid token or length line): assert the 400 response with its JSON error body and that the database is unchanged, using the existing `Server` harness and `seed_session` helper.
 
 - [x] Diesel schema and migrations for the spec's entities
 - [x] Users: SQLite schema, model, CRUD, and unit tests
