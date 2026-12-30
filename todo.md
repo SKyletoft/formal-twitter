@@ -1,7 +1,6 @@
 # Tasks
 
 - [ ] In `backend/ImplProofs.agda`, add a postulate-free lemma proving that deleting a nonexistent post is denied with the world completely unchanged: from hypotheses `ValidSession before sid acc user` and `World.post-at before pid ≡ nothing`, conclude `Step before (delete sid pid) before denied` (the resulting world is `before`, so every `World` component is unchanged), by applying `Step.failed-delete-non-existant-post` (`spec/Twitter.agda:449-453`); verify the Agda typecheck passes without postulates in the Nix devShell.
-- [ ] Add an HTTP integration test in `backend/tests/network.rs` exercising `POST /api/delete-tweet`: with a valid session the post's `status` flips to `deleted` and the post is no longer readable, and with an unused/revoked session the response is 401 `{"error": "session_expired"}`.
 - [ ] List timelines: personal and global timeline endpoints, unit tests and Agda proofs
 - [ ] Follows: follow/unfollow models, follower/following queries, plus tests
 - [ ] Write network integration tests against a running server
@@ -150,3 +149,4 @@
 - [ ] Prove in `backend/ImplProofs.agda` that deleting a post with a valid session held by its author succeeds: result status is `deleted`, the post flips to `deleted`, and all other posts, accounts, sessions, and the follows relation are unchanged (matching the author-delete property test in the backend tests).
 - [ ] Prove in `backend/ImplProofs.agda` that deleting with an invalid or revoked session yields an expired-session result (matching the invalid/revoked-session delete property tests), with all Agda typechecking postulate-free.
 - [ ] In `backend/ImplProofs.agda`, add a postulate-free lemma proving that deleting someone else's post is denied with the world completely unchanged: from hypotheses `ValidSession before sid acc user`, `World.post-at before pid ≡ just post`, and `Post.author post ≢ user`, conclude `Step before (delete sid pid) before denied` (the resulting world is `before`, so every `World` component is unchanged), by applying `Step.failed-delete-not-author` (`spec/Twitter.agda:455-460`); verify the Agda typecheck passes without postulates in the Nix devShell.
+- [ ] Add an HTTP integration test in `backend/tests/network.rs` exercising `POST /api/delete-tweet`: with a valid session the post's `status` flips to `deleted` and the post is no longer readable, and with an unused/revoked session the response is 401 `{"error": "session_expired"}`.
