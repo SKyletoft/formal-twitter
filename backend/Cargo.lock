@@ -355,6 +355,7 @@ dependencies = [
  "quickcheck",
  "quickcheck_macros",
  "rocket",
+ "serde_json",
 ]
 
 [[package]]
