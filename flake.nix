@@ -2,22 +2,25 @@
 	inputs = {
 		nixpkgs.url     = "github:nixos/nixpkgs/nixpkgs-unstable";
 		flake-utils.url = "github:numtide/flake-utils";
+		crane.url       = "github:ipetkov/crane";
 	};
 
-	outputs = { self, nixpkgs, flake-utils }:
+	outputs = { self, nixpkgs, flake-utils, crane }:
 		flake-utils.lib.eachDefaultSystem (system:
 			let
 				pkgs = import nixpkgs { inherit system; };
+
+				craneLib = crane.mkLib pkgs;
 
 				custom-agda = pkgs.agda.withPackages (p: with p; [
 					standard-library
 				]);
 
-				formal-twitter = pkgs.rustPlatform.buildRustPackage rec {
+				formal-twitter = craneLib.buildPackage rec {
 					pname = "formal-twitter";
 					version = "0.1.0";
 					src = ./backend;
-					cargoLock.lockFile = ./backend/Cargo.lock;
+					cargoLock = ./backend/Cargo.lock;
 					nativeBuildInputs = [ pkgs.pkg-config ];
 					buildInputs = [ pkgs.sqlite ];
 					# Integration tests look for `../frontend` relative to the
@@ -29,6 +32,7 @@
 					postInstall = ''
 						mkdir -p $out
 						cp -r ${./frontend} $out/frontend
+						chmod -R u+w $out/frontend
 					'';
 					meta.mainProgram = "formal-twitter";
 				};
@@ -53,6 +57,8 @@
 					buildPhase = ''
 						runHook preBuild
 						export HOME="$TMPDIR"
+						export LC_ALL=C.UTF-8
+						export LANG=C.UTF-8
 						cd backend
 						agda ImplProofs.agda
 						runHook postBuild
