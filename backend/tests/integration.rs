@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 use formal_twitter::model::{Account, Post, PostStatus, SessionStatus, Visibility, World};
 use formal_twitter::store;
 
+/// Response headers as `(name, value)` pairs.
+type Headers = Vec<(String, String)>;
+
+/// A parsed HTTP response: status, headers and body.
+type ParsedResponse = (u16, Headers, String);
+
 /// The server binary cargo built for this package.
 fn binary_path() -> String {
 	for name in [
@@ -95,7 +101,7 @@ impl Server {
 			if Instant::now() > deadline {
 				panic!("server did not become ready in time");
 			}
-			if let Ok((200, _)) = self.try_request("GET", "/api/health", "") {
+			if let Ok((200, _, _)) = self.try_request("GET", "/api/health", "") {
 				return;
 			}
 			std::thread::sleep(Duration::from_millis(50));
@@ -104,10 +110,16 @@ impl Server {
 
 	/// Perform an HTTP/1.1 request, returning `(status, body)`.
 	fn request(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+		let (status, _, body) = self.try_request(method, path, body).unwrap();
+		(status, body)
+	}
+
+	/// As [`Server::request`], but also returning the response headers.
+	fn request_headers(&self, method: &str, path: &str, body: &str) -> ParsedResponse {
 		self.try_request(method, path, body).unwrap()
 	}
 
-	fn try_request(&self, method: &str, path: &str, body: &str) -> std::io::Result<(u16, String)> {
+	fn try_request(&self, method: &str, path: &str, body: &str) -> std::io::Result<ParsedResponse> {
 		let mut stream = TcpStream::connect(("127.0.0.1", self.port))?;
 		stream.set_read_timeout(Some(Duration::from_secs(10)))?;
 		let request = format!(
@@ -128,6 +140,7 @@ impl Server {
 			.parse()
 			.map_err(std::io::Error::other)?;
 
+		let mut headers = Vec::new();
 		let mut content_length = 0usize;
 		loop {
 			let mut line = String::new();
@@ -137,10 +150,13 @@ impl Server {
 			if line == "\r\n" || line == "\n" {
 				break;
 			}
-			if let Some((name, value)) = line.split_once(':')
-				&& name.trim().eq_ignore_ascii_case("content-length")
-			{
-				content_length = value.trim().parse().unwrap_or(0);
+			if let Some((name, value)) = line.split_once(':') {
+				let name = name.trim().to_string();
+				let value = value.trim().to_string();
+				if name.eq_ignore_ascii_case("content-length") {
+					content_length = value.parse().unwrap_or(0);
+				}
+				headers.push((name, value));
 			}
 		}
 
@@ -148,7 +164,7 @@ impl Server {
 		if content_length > 0 {
 			reader.read_exact(&mut buf)?;
 		}
-		Ok((status, String::from_utf8_lossy(&buf).into_owned()))
+		Ok((status, headers, String::from_utf8_lossy(&buf).into_owned()))
 	}
 }
 
@@ -209,6 +225,14 @@ fn frame(lines: &[&str]) -> String {
 		s.push_str("\r\n");
 	}
 	s
+}
+
+/// Look up a response header by name (case-insensitive).
+fn header(headers: &[(String, String)], name: &str) -> Option<String> {
+	headers
+		.iter()
+		.find(|(n, _)| n.eq_ignore_ascii_case(name))
+		.map(|(_, v)| v.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -384,16 +408,24 @@ fn invalid_and_revoked_sessions_expire() {
 fn restart_reloads_persisted_state() {
 	let db_path = unique_db_path();
 	let tweet_id;
+	let token;
 	{
 		let s = Server::start_with_db(db_path.clone());
 		s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+		s.request("POST", "/api/signup", &frame(&["bob", "pw"]));
 		let (_, body) = s.request("POST", "/api/login", &frame(&["alice", "pw"]));
-		let token = field_string(&body, "session_token");
+		token = field_string(&body, "session_token");
+		let (_, body) = s.request("POST", "/api/login", &frame(&["bob", "pw"]));
+		let bob = field_string(&body, "session_token");
 		let (_, body) = s.request("POST", "/api/post-tweet", &frame(&[&token, "persisted"]));
 		tweet_id = field_string(&body, "tweet_id");
+		// bob follows alice and likes her post.
+		s.request("POST", "/api/follow-user", &frame(&[&bob, "alice"]));
+		s.request("POST", "/api/like-tweet", &frame(&[&bob, &tweet_id]));
 		// s is dropped here, killing the server.
 	}
-	// A fresh server on the same database sees the earlier post (reentrancy).
+	// A fresh server on the same database sees the earlier post, its like,
+	// bob's follow, and alice's live session (reentrancy).
 	let s = Server::start_with_db(db_path.clone());
 	let (_, body) = s.request("POST", "/api/global-timeline", &frame(&["10"]));
 	assert_eq!(
@@ -402,6 +434,26 @@ fn restart_reloads_persisted_state() {
 	);
 	let (_, body) = s.request("POST", "/api/get-tweet", &frame(&[&tweet_id]));
 	assert_eq!(field_string(&body, "text"), "persisted");
+	assert_eq!(field_number(&body, "likes"), 1);
+
+	// The follow survived: a fresh bob session still sees alice's post on his
+	// personal timeline.
+	let (_, body) = s.request("POST", "/api/login", &frame(&["bob", "pw"]));
+	let bob2 = field_string(&body, "session_token");
+	let (_, body) = s.request("POST", "/api/private-timeline", &frame(&[&bob2, "10"]));
+	assert_eq!(
+		field_ids(&body, "timeline"),
+		vec![tweet_id.parse::<u64>().unwrap()]
+	);
+
+	// alice's pre-restart session is still active, and the post counter
+	// continues where it left off.
+	let (_, body) = s.request(
+		"POST",
+		"/api/post-tweet",
+		&frame(&[&token, "after restart"]),
+	);
+	assert_eq!(field_string(&body, "tweet_id"), "2");
 }
 
 #[test]
@@ -497,4 +549,189 @@ fn personal_timeline_only_lists_followed_authors() {
 	// alice follows nobody, so her personal timeline stays empty despite her post.
 	let (_, body) = s.request("POST", "/api/private-timeline", &frame(&[&alice, "10"]));
 	assert_eq!(field_ids(&body, "timeline"), Vec::<u64>::new());
+}
+
+#[test]
+fn unfollow_removes_from_personal_timeline() {
+	let s = Server::start();
+	s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+	s.request("POST", "/api/signup", &frame(&["bob", "pw"]));
+	let (_, body) = s.request("POST", "/api/login", &frame(&["alice", "pw"]));
+	let alice = field_string(&body, "session_token");
+	let (_, body) = s.request("POST", "/api/login", &frame(&["bob", "pw"]));
+	let bob = field_string(&body, "session_token");
+
+	let (_, body) = s.request("POST", "/api/post-tweet", &frame(&[&alice, "from alice"]));
+	let alice_pid = field_string(&body, "tweet_id");
+
+	// bob follows alice: her post is on his personal timeline.
+	assert_eq!(
+		s.request("POST", "/api/follow-user", &frame(&[&bob, "alice"])),
+		(200, String::new())
+	);
+	let (_, body) = s.request("POST", "/api/private-timeline", &frame(&[&bob, "10"]));
+	assert_eq!(
+		field_ids(&body, "timeline"),
+		vec![alice_pid.parse::<u64>().unwrap()]
+	);
+
+	// bob unfollows alice: the post drops off the personal timeline.
+	assert_eq!(
+		s.request("POST", "/api/unfollow-user", &frame(&[&bob, "alice"])),
+		(200, String::new())
+	);
+	let (_, body) = s.request("POST", "/api/private-timeline", &frame(&[&bob, "10"]));
+	assert_eq!(field_ids(&body, "timeline"), Vec::<u64>::new());
+}
+
+#[test]
+fn malformed_requests_are_bad_request() {
+	let s = Server::start();
+	s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+
+	// Wrong line count for the endpoint.
+	let (status, body) = s.request("POST", "/api/signup", &frame(&["alice"]));
+	assert_eq!(status, 400);
+	assert_eq!(field_string(&body, "error"), "bad_request");
+
+	// Empty body.
+	let (status, body) = s.request("POST", "/api/post-tweet", "");
+	assert_eq!(status, 400);
+	assert_eq!(field_string(&body, "error"), "bad_request");
+
+	// Non-numeric session id.
+	let (status, body) = s.request("POST", "/api/post-tweet", &frame(&["nope", "hi"]));
+	assert_eq!(status, 400);
+	assert_eq!(field_string(&body, "error"), "bad_request");
+
+	// Non-numeric tweet id.
+	let (status, body) = s.request("POST", "/api/get-tweet", &frame(&["1", "nope"]));
+	assert_eq!(status, 400);
+	assert_eq!(field_string(&body, "error"), "bad_request");
+}
+
+#[test]
+fn reply_to_unreadable_parent_is_denied() {
+	let s = Server::start();
+	s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+	s.request("POST", "/api/signup", &frame(&["bob", "pw"]));
+	let (_, body) = s.request("POST", "/api/login", &frame(&["alice", "pw"]));
+	let alice = field_string(&body, "session_token");
+	let (_, body) = s.request("POST", "/api/login", &frame(&["bob", "pw"]));
+	let bob = field_string(&body, "session_token");
+
+	// A missing parent is denied (spec `failed-reply`).
+	let (status, body) = s.request("POST", "/api/post-reply", &frame(&[&alice, "hi", "999"]));
+	assert_eq!(status, 403);
+	assert_eq!(field_string(&body, "error"), "access_denied");
+
+	// A deleted parent is denied.
+	let (_, body) = s.request("POST", "/api/post-tweet", &frame(&[&bob, "doomed"]));
+	let pid = field_string(&body, "tweet_id");
+	assert_eq!(
+		s.request("POST", "/api/delete-tweet", &frame(&[&bob, &pid])),
+		(200, String::new())
+	);
+	let (status, body) = s.request("POST", "/api/post-reply", &frame(&[&alice, "hi", &pid]));
+	assert_eq!(status, 403);
+	assert_eq!(field_string(&body, "error"), "access_denied");
+
+	// A followers-only parent the session cannot read is denied; that case
+	// cannot be created over HTTP (accounts default to `everyone`), so it is
+	// covered by the property test `reply_denied_when_parent_unreadable`.
+}
+
+#[test]
+fn replies_and_timelines_are_newest_first_and_truncated() {
+	let s = Server::start();
+	s.request("POST", "/api/signup", &frame(&["alice", "pw"]));
+	let (_, body) = s.request("POST", "/api/login", &frame(&["alice", "pw"]));
+	let alice = field_string(&body, "session_token");
+
+	// A parent with two replies: the newer reply is listed first.
+	let (_, body) = s.request("POST", "/api/post-tweet", &frame(&[&alice, "parent"]));
+	let parent = field_string(&body, "tweet_id");
+	let (_, body) = s.request(
+		"POST",
+		"/api/post-reply",
+		&frame(&[&alice, "first", &parent]),
+	);
+	let r1 = field_string(&body, "tweet_id");
+	let (_, body) = s.request(
+		"POST",
+		"/api/post-reply",
+		&frame(&[&alice, "second", &parent]),
+	);
+	let r2 = field_string(&body, "tweet_id");
+
+	let (_, body) = s.request("POST", "/api/get-tweet", &frame(&[&parent]));
+	assert_eq!(
+		field_ids(&body, "replies"),
+		vec![r2.parse::<u64>().unwrap(), r1.parse::<u64>().unwrap()]
+	);
+
+	// The global timeline is newest-first and truncated to the requested n.
+	let (_, body) = s.request("POST", "/api/global-timeline", &frame(&["1"]));
+	assert_eq!(
+		field_ids(&body, "timeline"),
+		vec![r2.parse::<u64>().unwrap()]
+	);
+	let (_, body) = s.request("POST", "/api/global-timeline", &frame(&["10"]));
+	assert_eq!(
+		field_ids(&body, "timeline"),
+		vec![
+			r2.parse::<u64>().unwrap(),
+			r1.parse::<u64>().unwrap(),
+			parent.parse::<u64>().unwrap()
+		]
+	);
+}
+
+#[test]
+fn spec_response_headers() {
+	let s = Server::start();
+
+	// `ok`: 200, Date, Content-Length: 0, empty body (spec `to-response ok`).
+	let (status, headers, body) =
+		s.request_headers("POST", "/api/signup", &frame(&["alice", "pw"]));
+	assert_eq!(status, 200);
+	assert_eq!(body, "");
+	assert!(header(&headers, "date").is_some());
+	assert_eq!(header(&headers, "content-length").as_deref(), Some("0"));
+
+	// `session-token`: Date, Cache-Control: no-store, Content-Type.
+	let (_, headers, _) = s.request_headers("POST", "/api/login", &frame(&["alice", "pw"]));
+	assert!(header(&headers, "date").is_some());
+	assert_eq!(
+		header(&headers, "cache-control").as_deref(),
+		Some("no-store")
+	);
+	assert_eq!(
+		header(&headers, "content-type").as_deref(),
+		Some("application/json")
+	);
+
+	// `tweet-id`: Date and Content-Type, but no Cache-Control.
+	let (_, headers, _) = s.request_headers("POST", "/api/post-tweet", &frame(&["1", "hi"]));
+	assert!(header(&headers, "date").is_some());
+	assert_eq!(
+		header(&headers, "content-type").as_deref(),
+		Some("application/json")
+	);
+	assert!(header(&headers, "cache-control").is_none());
+
+	// `timeline`: Cache-Control: no-store.
+	let (_, headers, _) = s.request_headers("POST", "/api/global-timeline", &frame(&["10"]));
+	assert_eq!(
+		header(&headers, "cache-control").as_deref(),
+		Some("no-store")
+	);
+
+	// Error responses carry Date and Content-Type.
+	let (_, headers, _) = s.request_headers("POST", "/api/login", &frame(&["alice", "wrong"]));
+	assert!(header(&headers, "date").is_some());
+	assert_eq!(
+		header(&headers, "content-type").as_deref(),
+		Some("application/json")
+	);
 }
