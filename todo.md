@@ -1,7 +1,6 @@
 # Tasks
 
 - [ ] Add RED HTTP integration tests for `POST /api/signup` in the Rust formal-twitter backend (`backend/tests/`, subprocess harness `backend/tests/harness/mod.rs`): per `spec/Interface.agda:191-194` (`to-request (signup username passwd)`), assert that a fresh username/password returns 200 `{"session_token": "…"}` (`issued-session`, Interface.agda:268-277) and that a duplicate/invalid signup returns 400 `{"error": "signup_failed"}` (`signup-failed`, Interface.agda:287-290); seed a second account via the harness for the duplicate case; the route is not mounted in `backend/src/main.rs`, so tests fail (404) until the implementation phase — tests only, no production code.
-- [ ] Check `backend/ImplProofs.agda` for the existing proofs `ImplProofs.login-issued-session-maps-to-session-token` and `ImplProofs.login-failed-maps-to-login-error` to confirm the expected responses are already pinned and no new Agda proof is needed
 - [ ] Add a RED integration test in `backend/tests/network.rs`: `POST /api/login` with a known username (seeded/registered via existing means) and the correct password must return a session token; it must fail with 404 while the route is unmounted
 - [ ] Add a RED integration test in `backend/tests/network.rs`: `POST /api/login` with a known username and a wrong password must return HTTP 401 with body `{"error": "login_failed"}`; it must fail with 404 while the route is unmounted
 - [ ] In the Nix devShell, run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and the test suite to confirm the new tests compile cleanly and fail only with 404 (RED), leaving all other tests unchanged
@@ -138,6 +137,7 @@
 - [x] Integration test: published tweets and timelines are fully persisted and still served correctly after restarting the server against the same database
 - [x] Read `spec/Interface.agda:181-190` (`Step.login` / `Step.failed-login-2`) to confirm expected `POST /api/login` behavior: known username + correct password returns a session token; wrong password returns 401 with body `{"error": "login_failed"}
 - [x] Inspect `backend/tests/network.rs` header and existing tests plus the subprocess harness `backend/tests/harness/mod.rs` to learn the established RED test pattern (how routes are exercised against the spawned server and how 404-vs-expected-status assertions are written)
+- [x] Check `backend/ImplProofs.agda` for the existing proofs `ImplProofs.login-issued-session-maps-to-session-token` and `ImplProofs.login-failed-maps-to-login-error` to confirm the expected responses are already pinned and no new Agda proof is needed
 
 ## Needs spec fix
 
