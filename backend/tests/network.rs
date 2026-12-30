@@ -38,6 +38,12 @@
 //! `ImplProofs.published-post-survives-restart` (a reentrant startup on the
 //! same database preserves the stored `World`). The matching QuickCheck
 //! properties are in `tests/properties.rs`.
+//!
+//! The malformed-body test ([`malformed_post_tweet_body_over_http`]) pins the
+//! route's implementation-boundary 400 `{"error": "bad_request"}`: a body
+//! that is not a well-formed `show tk ∷ txt ∷ []` pair has no spec outcome
+//! (the API is "entirely unvalidated on purpose", `Interface.agda:33`), so
+//! like the static-asset tests it needs no proof.
 
 mod harness;
 
@@ -201,6 +207,50 @@ fn expired_session_over_http() {
 		post_count(server.db_path()),
 		0,
 		"the expired path writes nothing"
+	);
+}
+
+/// A malformed request body over the network — no token line (`""`), a
+/// non-numeric token (`"abc\nhello\n"`), an empty token line (`"\nhello\n"`),
+/// or no text line at all (`"1"`) — is an implementation-boundary condition:
+/// the API is "entirely unvalidated on purpose" (`Interface.agda:33`) and
+/// `Interface.Response` has no malformed-input constructor (its `to-request`
+/// always emits a well-formed `show tk ∷ txt ∷ []` body, `Interface.agda:58-62`).
+/// The route answers 400 `{"error": "bad_request"}` and writes nothing — even
+/// with a valid session seeded, so the parse gate runs before session
+/// resolution (`src/api.rs`: `parse_post_tweet_body`, `post_tweet`; the
+/// counterpart in-process unit test is `route_malformed_body_returns_400`).
+/// Note an empty *text* after a valid token (`"1\n\n"`) is well-formed and
+/// legal, so it is not in this list.
+///
+/// No new proof or property test: the malformed body has no spec outcome —
+/// request parsing is deliberately not modeled (`ImplProofs.agda`'s
+/// wire-layer note) — so there is nothing to prove about it, the same
+/// rationale as the static-asset smoke tests above.
+#[test]
+fn malformed_post_tweet_body_over_http() {
+	let server = Server::start();
+	seed_session(server.db_path(), "alice", 1, true);
+
+	for body in ["", "abc\nhello\n", "\nhello\n", "1"] {
+		let resp = server.post("/api/post-tweet", POST_TWEET_CONTENT_TYPE, body);
+		assert_eq!(
+			resp.status_code(),
+			400,
+			"body {body:?} is not a well-formed post-tweet body"
+		);
+		assert_eq!(resp.header("content-type"), Some("application/json"));
+		assert_eq!(
+			resp.body_str(),
+			"{\"error\": \"bad_request\"}",
+			"the malformed-body response"
+		);
+	}
+
+	assert_eq!(
+		post_count(server.db_path()),
+		0,
+		"the malformed bodies write nothing"
 	);
 }
 
