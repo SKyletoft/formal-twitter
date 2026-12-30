@@ -1138,12 +1138,22 @@ fn frontend_static_files() {
 	let classic_css = get(port, "/classic/style.css");
 	assert_eq!(classic_css.status, 200);
 	assert_eq!(
+		classic_css.header("content-type"),
+		Some("text/css; charset=utf-8")
+	);
+	assert_eq!(
 		classic_css.text(),
 		std::fs::read_to_string(root.join("classic/style.css")).unwrap()
 	);
 
 	let classic_js = get(port, "/classic/app.js");
 	assert_eq!(classic_js.status, 200);
+	assert!(
+		classic_js
+			.header("content-type")
+			.unwrap()
+			.contains("javascript")
+	);
 	assert_eq!(
 		classic_js.text(),
 		std::fs::read_to_string(root.join("classic/app.js")).unwrap()

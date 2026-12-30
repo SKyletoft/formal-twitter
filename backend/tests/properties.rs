@@ -1781,9 +1781,9 @@ fn prop_apply_like_success(
 	private_post: bool,
 	likes: Vec<String>,
 ) -> bool {
-	// Mirrors ImplProofs.step-like-success, like-list-member,
-	// like-list-preserves-other, like-list-idempotent and
-	// like-list-no-duplicates.
+	// Mirrors ImplProofs.step-like-success, step-like-unchanged,
+	// like-list-member, like-list-preserves-other, like-list-idempotent
+	// and like-list-no-duplicates.
 	let likes = dedup(likes);
 	let mut world = World::default();
 	world.accounts.insert(username.clone(), account(true));
@@ -1903,9 +1903,9 @@ fn prop_apply_unlike_success(
 	private_post: bool,
 	likes: Vec<String>,
 ) -> bool {
-	// Mirrors ImplProofs.step-unlike-success, unlike-list-not-member,
-	// unlike-list-preserves-other, unlike-list-idempotent and
-	// unlike-list-no-duplicates.
+	// Mirrors ImplProofs.step-unlike-success, step-unlike-unchanged,
+	// unlike-list-not-member, unlike-list-preserves-other,
+	// unlike-list-idempotent and unlike-list-no-duplicates.
 	let likes = dedup(likes);
 	let mut world = World::default();
 	world.accounts.insert(username.clone(), account(true));
@@ -2020,8 +2020,10 @@ fn prop_apply_unlike_expired(text: String, revoked: bool) -> bool {
 
 #[quickcheck]
 fn prop_apply_time_passes(username: String, flag: bool) -> bool {
-	// Mirrors ImplProofs.step-time-passes-revokes, time-passes-active,
-	// time-passes-unused and time-passes-revoked.
+	// Mirrors ImplProofs.step-time-passes-revokes,
+	// step-time-passes-unchanged, time-passes-active, time-passes-unused
+	// and time-passes-revoked.  (The spec's "everything else unchanged"
+	// clause is an implication chain rather than a conjunction.)
 	let mut world = World::default();
 	world.accounts.insert(username.clone(), account(flag));
 	world.accounts.insert(other_name(&username), account(!flag));

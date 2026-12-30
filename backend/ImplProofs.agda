@@ -1137,6 +1137,34 @@ step-unlike-success
   acc , user , p , p' , vs , cr , before-post , after-post , member
     , author-eq , text-eq , vis-eq , status-eq , replies-eq , parent-eq
 
+step-like-unchanged :
+  ∀ {before after sid pid other-pids} →
+  Step before (like sid pid) after success →
+  pid ≢ other-pids →
+  (World.account-at before ≡ World.account-at after)
+  ∧ (World.session-at before ≡ World.session-at after)
+  ∧ (World.post-at before other-pids ≡ World.post-at after other-pids)
+  ∧ (World.follows before ≡ World.follows after)
+  ∧ (World.newest-first before ≡ World.newest-first after)
+step-like-unchanged
+    (like-post vs cr before-post after-post member author-eq text-eq vis-eq
+      status-eq replies-eq parent-eq likes-preserve unchanged) ne =
+  unchanged ne
+
+step-unlike-unchanged :
+  ∀ {before after sid pid other-pids} →
+  Step before (unlike sid pid) after success →
+  pid ≢ other-pids →
+  (World.post-at before other-pids ≡ World.post-at after other-pids)
+  ∧ (World.account-at before ≡ World.account-at after)
+  ∧ (World.session-at before ≡ World.session-at after)
+  ∧ (World.follows before ≡ World.follows after)
+  ∧ (World.newest-first before ≡ World.newest-first after)
+step-unlike-unchanged
+    (unlike-post vs cr before-post after-post member author-eq text-eq vis-eq
+      status-eq replies-eq parent-eq likes-preserve unchanged) ne =
+  unchanged ne
+
 step-like-denied :
   ∀ {before sid pid} →
   Step before (like sid pid) before denied →
@@ -1156,6 +1184,17 @@ step-time-passes-revokes :
   World.session-at after sid ≡ revoked
 step-time-passes-revokes (session-timeout revoke unchanged) before-active =
   revoke before-active
+
+step-time-passes-unchanged :
+  ∀ {before after} →
+  Step before time-passes after success →
+  (∀ {sid} →
+    World.session-at before sid ≡ World.session-at after sid →
+    World.account-at before ≡ World.account-at after →
+    World.post-at before ≡ World.post-at after →
+    World.follows before ≡ World.follows after →
+    World.newest-first before ≡ World.newest-first after)
+step-time-passes-unchanged (session-timeout revoke unchanged) = unchanged
 
 time-passes-status : SessionStatus → SessionStatus
 time-passes-status unused       = unused
