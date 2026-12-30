@@ -760,6 +760,14 @@ fn frontend_static_files() {
 		std::fs::read_to_string(root.join("classic/index.html")).unwrap()
 	);
 
+	let classic_slash = get(port, "/classic/");
+	assert_eq!(classic_slash.status, 200);
+	assert_eq!(classic_slash.text(), classic.text());
+
+	let classic_index = get(port, "/classic/index.html");
+	assert_eq!(classic_index.status, 200);
+	assert_eq!(classic_index.text(), classic.text());
+
 	let classic_css = get(port, "/classic/style.css");
 	assert_eq!(classic_css.status, 200);
 	assert_eq!(
@@ -773,6 +781,9 @@ fn frontend_static_files() {
 		classic_js.text(),
 		std::fs::read_to_string(root.join("classic/app.js")).unwrap()
 	);
+
+	let classic_missing = get(port, "/classic/nope.txt");
+	assert_eq!(classic_missing.status, 404);
 
 	let health = get(port, "/health");
 	assert_eq!(health.status, 200);

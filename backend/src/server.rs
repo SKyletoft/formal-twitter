@@ -199,14 +199,15 @@ fn classic_index(state: &State<ApiState>) -> WireResponse {
 	serve_file(state, "classic/index.html", "text/html; charset=utf-8")
 }
 
-#[get("/classic/style.css")]
-fn classic_css(state: &State<ApiState>) -> WireResponse {
-	serve_file(state, "classic/style.css", "text/css; charset=utf-8")
-}
-
-#[get("/classic/app.js")]
-fn classic_js(state: &State<ApiState>) -> WireResponse {
-	serve_file(state, "classic/app.js", "text/javascript; charset=utf-8")
+#[get("/classic/<path..>")]
+fn classic_asset(path: PathBuf, state: &State<ApiState>) -> WireResponse {
+	let relative = path.to_string_lossy();
+	match relative.trim_start_matches('/') {
+		"" | "index.html" => serve_file(state, "classic/index.html", "text/html; charset=utf-8"),
+		"style.css" => serve_file(state, "classic/style.css", "text/css; charset=utf-8"),
+		"app.js" => serve_file(state, "classic/app.js", "text/javascript; charset=utf-8"),
+		_ => not_found(),
+	}
 }
 
 #[get("/health")]
@@ -221,8 +222,7 @@ pub fn routes() -> Vec<rocket::Route> {
 		modern_css,
 		modern_js,
 		classic_index,
-		classic_css,
-		classic_js,
+		classic_asset,
 		health
 	]
 }
