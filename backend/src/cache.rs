@@ -20,7 +20,8 @@
 //!
 //! The mechanics (lookup, expiry, count bound, oldest-first eviction) are
 //! proved in `backend/ImplProofs.agda` section 14 and checked with QuickCheck
-//! in `backend/tests/properties.rs`.
+//! in `backend/tests/properties.rs`, including a differential property that
+//! runs random op sequences against a reference transcription of the §14 model.
 use std::collections::BTreeMap;
 
 /// Milliseconds since the Unix epoch; the cache's time unit.

@@ -181,6 +181,41 @@ impl Arbitrary for ArbCommand {
 	}
 }
 
+/// One operation of a differential cache test: an insert (carrying its own
+/// timestamp, which may move the clock backwards) or a clear.
+#[derive(Clone, Debug)]
+enum CacheOp {
+	Insert { key: String, at: u64, value: u64 },
+	Clear,
+}
+
+/// A random op sequence, bounded so expiry and eviction stay frequent.
+fn gen_cache_ops(g: &mut Gen) -> Vec<CacheOp> {
+	let n = 1 + u8::arbitrary(g) % 40;
+	(0..n)
+		.map(|_| {
+			if arb_bool(g) {
+				CacheOp::Insert {
+					key: format!("k{}", u8::arbitrary(g) % 8),
+					at: (u32::arbitrary(g) % 200) as u64,
+					value: (u32::arbitrary(g) % 200) as u64,
+				}
+			} else {
+				CacheOp::Clear
+			}
+		})
+		.collect()
+}
+
+#[derive(Clone, Debug)]
+struct ArbCacheOps(Vec<CacheOp>);
+
+impl Arbitrary for ArbCacheOps {
+	fn arbitrary(g: &mut Gen) -> Self {
+		ArbCacheOps(gen_cache_ops(g))
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Reference characterisations, derived from the Agda theorems below.
 // ---------------------------------------------------------------------------
@@ -895,6 +930,13 @@ fn logout_and_time_passes_revoke_sessions(w: ArbWorld) -> bool {
 
 // ---------------------------------------------------------------------------
 // Cache properties (backend/src/cache.rs ↔ ImplProofs.agda section 14).
+//
+// The properties below mirror the individual §14 theorems one by one.  The
+// last one (`cache_matches_reference_model`) is a differential property: it
+// runs random op sequences against both the real `Cache` and a naive
+// reference transcription of the §14 list model, comparing observable
+// behaviour after every operation — an implementation-level equivalence check
+// on top of §14, not a new semantic claim (no new `∀` in Agda).
 // ---------------------------------------------------------------------------
 
 /// `Cache::get` on an empty cache misses every key ↔ `ImplProofs.get-empty`
@@ -980,4 +1022,128 @@ fn cache_clear_empties(key: String, v: u64) -> bool {
 	c.insert(key.clone(), 0, v);
 	c.clear();
 	c.is_empty() && c.get(&key, 0).is_none()
+}
+
+/// One entry of the reference cache: `ImplProofs`'s `mk-entry` record
+/// (`key`, `at`, `value`), fixed to `String` keys and `u64` values.
+#[derive(Clone, Debug)]
+struct RefEntry {
+	key: String,
+	at: u64,
+	value: u64,
+}
+
+/// A naive transcription of the §14 list model (`Cache V = List (CacheEntry V)`
+/// as a list of entries, oldest inserted first), kept as a `Vec`.  Test-only
+/// reference for the differential property below; not part of the crate.
+#[derive(Clone, Debug)]
+struct RefCache {
+	entries: Vec<RefEntry>, // oldest first
+	max: usize,
+	ttl: u64,
+}
+
+impl RefCache {
+	/// `ImplProofs.get` via `find`/`fresh`: the first entry with this key;
+	/// `Some(value)` iff `now ∸ at ≤ ttl` (truncated subtraction, as in Rust),
+	/// else `None` — `get-after-insert` for the fresh case, `get-stale`/
+	/// `get-miss` for the stale/absent cases.  Unlike the pure model, an
+	/// expired entry is dropped, mirroring `Cache::get`: the drop only removes
+	/// entries that would be misses anyway (`get-stale`), so `get` results
+	/// still match the model, and it keeps this cache's `len` in sync with the
+	/// Rust cache while the differential property probes both after every op.
+	fn get(&mut self, key: &str, now: u64) -> Option<u64> {
+		match self.entries.iter().position(|e| e.key == key) {
+			None => None,
+			Some(i) if now.saturating_sub(self.entries[i].at) <= self.ttl => {
+				Some(self.entries[i].value)
+			}
+			Some(i) => {
+				self.entries.remove(i);
+				None
+			}
+		}
+	}
+
+	/// `ImplProofs.insert` = `evict max (remove k c ++ (mk-entry k t v ∷ []))`:
+	/// drop any old entry for `k` (`remove`), append the new one at the tail
+	/// (newest position), then drop the oldest (head) entries while over the
+	/// bound (`evict`).  With `max == 0` the reference pushes and evicts
+	/// everything, which `ImplProofs.insert-zero`/`evict-zero` show is
+	/// observationally identical to the Rust early return: both hold nothing.
+	fn insert(&mut self, key: &str, at: u64, value: u64) {
+		self.entries.retain(|e| e.key != key);
+		self.entries.push(RefEntry {
+			key: key.to_string(),
+			at,
+			value,
+		});
+		while self.entries.len() > self.max {
+			self.entries.remove(0);
+		}
+	}
+
+	/// `ImplProofs`'s `[]`: every entry dropped.
+	fn clear(&mut self) {
+		self.entries.clear();
+	}
+
+	/// `ImplProofs.length`.
+	fn len(&self) -> usize {
+		self.entries.len()
+	}
+}
+
+/// Differential property: random op sequences run against both the real
+/// `Cache` and the naive reference transcription of the §14 model above,
+/// comparing observable behaviour after every operation.  The Agda backing is
+/// §14 as a whole — `get-miss`/`get-after-insert`/`get-stale` (get results),
+/// `length-bounded`/`evict-head`/`find-insert`/`find-remove` (order, bound,
+/// replacement) — conjoined over the op sequence, so this is a
+/// cross-implementation equivalence check, not a new semantic claim.  The
+/// `hits`/`misses` counters are not model semantics (the integration tests
+/// observe them over HTTP), so they are not compared.
+///
+/// Protocol: each `Insert` sets `now = at` (random `at` values naturally
+/// exercise a backwards clock, where `now ∸ at` saturates to 0); `Clear`
+/// leaves `now` alone.  After each op, first compare `len` — before probing,
+/// while both caches still hold identical entries, since the previous round's
+/// probes dropped expired entries identically — then probe every pool key
+/// plus one never-inserted ghost key, which also keeps both caches in sync.
+#[quickcheck]
+fn cache_matches_reference_model(max: u8, ttl: u32, ops: ArbCacheOps) -> bool {
+	let max = (max % 12) as usize;
+	let ttl = (ttl % 50) as u64;
+	let mut cache = Cache::<String, u64>::new(max, ttl);
+	let mut reference = RefCache {
+		entries: Vec::new(),
+		max,
+		ttl,
+	};
+	let mut now: u64 = 0;
+	for op in &ops.0 {
+		match op {
+			CacheOp::Insert { key, at, value } => {
+				cache.insert(key.clone(), *at, *value);
+				reference.insert(key, *at, *value);
+				now = *at;
+			}
+			CacheOp::Clear => {
+				cache.clear();
+				reference.clear();
+			}
+		}
+		if cache.len() != reference.len() {
+			return false;
+		}
+		let keys = (0..8)
+			.map(|i| format!("k{i}"))
+			.chain(std::iter::once(String::from("ghost")));
+		for key in keys {
+			if cache.get(&key, now) != reference.get(&key, now) {
+				return false;
+			}
+		}
+	}
+	true
 }
