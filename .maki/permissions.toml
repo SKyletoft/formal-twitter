@@ -1,5 +1,5 @@
 [bash]
 allow = [
-	"git add *",
-	"git commit *"
+	"git *"
 ]
+default = "deny"

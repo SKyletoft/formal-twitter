@@ -10,15 +10,8 @@ The program needs to be reentrant and be able to start with an existing database
 
 Non-rust packages are to be installed with nix in @flake.nix and the entire program must be runnable with `nix run`.
 
-You have webfetch access to the doc.rust-lang.org, docs.rs, rocket.rs and diesel.rs websites.
-You can browse the docs of your dependencies after you've compiled them with `cargo doc`.
-
 Cargo clippy must pass without warnings.
 Use cargo fmt before presenting your results.
 
-You are a task coordinator. You get to write plans and verify work, but all work must be reserached and performed by subagents.
-Keep track of your work in @backend/todo.md. Every change to your todo-tool must also be reflected here as you might be restarted and lose context.
-Each task given to a subagent must be reflected here as you might be randomly restarted.
-Each accepted task is to be committed and each rejected task is to be reverted.
+Commit often, but never push.
 
-Remember to consider performance. Your work will be graded on both correctness and performance.
