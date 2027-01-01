@@ -12,7 +12,8 @@ open import Data.Product                             using (∃-syntax; proj₁;
                                                              _×_; Σ; _,_)
 open import Data.String                              using (String)
                                                    renaming (_≟_ to _≟ₛ_)
-open import Data.Unit                                using (tt)
+open import Data.Unit                                using (⊤; tt)
+open import Function                                 using (_∘_; _$_)
 open import Relation.Binary.PropositionalEquality    using (_≡_; _≢_; refl; sym;
                                                              trans; cong; cong₂)
 open import Relation.Nullary                         using (¬_; Dec; yes; no)
@@ -199,3 +200,287 @@ post-status-decidable live    live    = yes refl
 post-status-decidable deleted deleted = yes refl
 post-status-decidable live    deleted = no λ ()
 post-status-decidable deleted live    = no λ ()
+----------------------------------------------------------------------------------
+-- Step inversion theorems (mirror the property groups in backend/src/spec_tests.rs).
+--
+-- Each lemma inverts one `Step` constructor: given a derivation whose command
+-- and result pin the constructor down, the lemma recovers the constructor's
+-- premises. The command/result indices rule out every other constructor, so the
+-- match is exhaustive with a single clause. `failed-access` (result `expired`)
+-- is the only constructor that can fire for a session-less command; for a
+-- command carrying a session id it fires exactly when that session is not
+-- valid — the uniform `expired` outcome the Rust step returns (spec_tests
+-- Action::ExpireAll and the invalid-session cases).
+----------------------------------------------------------------------------------
+
+-- publish: creating a top-level post (spec_tests Action::Publish, no parent).
+publish-post-inversion :
+  ∀ {before after sid txt pid} →
+  Step before (publish sid txt nothing) after (created-post pid) →
+  ∃[ acc ] ∃[ username ] ∃[ post ]
+    (ValidSession before sid acc username ×
+     World.post-at before pid ≡ nothing ×
+     World.post-at after pid ≡ just post ×
+     pid ∷ World.newest-first before ≡ World.newest-first after)
+publish-post-inversion (successful-post vs pin le _) =
+  _ , _ , _ , vs , PostIsNew.was-absent pin , PostIsNew.is-present pin , le
+-- publish: replying to an existing post (spec_tests Action::Publish with a
+-- parent). The reply is created via `new-reply` (so it inherits the parent's
+-- visibility and links to the parent) and the parent exists before and after.
+publish-reply-inversion :
+  ∀ {before after sid txt ppid pid} →
+  Step before (publish sid txt (just ppid)) after (created-post pid) →
+  ∃[ acc ] ∃[ username ] ∃[ post ] ∃[ ppost ] ∃[ ppost' ]
+    (ValidSession before sid acc username ×
+     World.post-at before pid  ≡ nothing ×
+     World.post-at after pid   ≡ just post ×
+     World.post-at before ppid ≡ just ppost ×
+     World.post-at after ppid  ≡ just ppost')
+publish-reply-inversion (successful-reply vs pin le _ _ _ pb pa _ _) =
+  _ , _ , _ , _ , _ , vs , PostIsNew.was-absent pin ,
+  PostIsNew.is-present pin , pb , pa
+
+-- publish: a reply whose parent cannot be read is denied (spec_tests reply-denied).
+publish-reply-denied-inversion :
+  ∀ {before sid txt ppid} →
+  Step before (publish sid txt (just ppid)) before denied →
+  ∃[ acc ] ∃[ user ] (ValidSession before sid acc user × ¬ CanReadPost before sid ppid)
+publish-reply-denied-inversion (failed-reply vs nc) = _ , _ , vs , nc
+
+-- delete: the author deletes their post; only the status flips to deleted and
+-- the rest of the post is unchanged.
+delete-inversion :
+  ∀ {before after pid sid} →
+  Step before (delete sid pid) after success →
+  ∃[ acc ] ∃[ user ] ∃[ post ] ∃[ post' ]
+    (ValidSession before sid acc user ×
+     World.post-at before pid ≡ just post ×
+     World.post-at after pid  ≡ just post' ×
+     Post.author post ≡ user ×
+     Post.status post' ≡ deleted ×
+     Post.text post    ≡ Post.text post' ×
+     Post.likes post   ≡ Post.likes post' ×
+     Post.replies post ≡ Post.replies post')
+delete-inversion (delete-post vs pb pa au _ te li re st _) =
+  _ , _ , _ , _ , vs , pb , pa , au , st , te , li , re
+
+-- delete: a denied delete still had a valid session — the denial is about the
+-- post (either it does not exist, or the caller is not its author).
+delete-denied-inversion :
+  ∀ {before pid sid} →
+  Step before (delete sid pid) before denied →
+  ∃[ acc ] ∃[ user ]
+    (ValidSession before sid acc user ×
+     ((World.post-at before pid ≡ nothing) ⊎
+      (∃[ post ] World.post-at before pid ≡ just post × Post.author post ≢ user)))
+delete-denied-inversion (failed-delete-non-existant-post vs pn) = _ , _ , vs , inj₁ pn
+delete-denied-inversion (failed-delete-not-author     vs pb na) = _ , _ , vs , inj₂ (_ , pb , na)
+
+-- register: a fresh account is created with `everyone` default visibility.
+register-inversion :
+  ∀ {before after username passwd} →
+  Step before (register username passwd) after success →
+  World.account-at before username ≡ nothing ×
+  World.account-at after username ≡ just (account passwd everyone)
+register-inversion (create-account ab aa _) = ab , aa
+
+-- register: an already-taken username fails signup.
+register-failed-inversion :
+  ∀ {before username passwd} →
+  Step before (register username passwd) before signup-failed →
+  World.account-at before username ≢ nothing
+register-failed-inversion (failed-create-account bad) = bad
+
+-- login: a correct password issues a fresh, valid session for the account.
+login-inversion :
+  ∀ {before after username passwd sid} →
+  Step before (authenticate username passwd) after (issued-session sid) →
+  ∃[ user ]
+    (World.session-at before sid ≡ unused ×
+     World.session-at after sid  ≡ active username ×
+     World.account-at before username ≡ just user ×
+     Account.password user ≡ passwd ×
+     ValidSession after sid user username)
+login-inversion (login su sa au pw _ vs) = _ , su , sa , au , pw , vs
+
+-- login: failure is either "no such account" or "wrong password".
+login-failed-inversion :
+  ∀ {before username passwd} →
+  Step before (authenticate username passwd) before login-failed →
+  (World.account-at before username ≡ nothing) ⊎
+  (∃[ user ] World.account-at before username ≡ just user ×
+              Account.password user ≢ passwd)
+login-failed-inversion (failed-login-1 bad) = inj₁ bad
+login-failed-inversion (failed-login-2 {user = user} au pw) = inj₂ (user , au , pw)
+
+-- logout: revoking a token flips an active session to revoked.
+logout-inversion :
+  ∀ {before after sid} →
+  Step before (revoke-token sid) after success →
+  ∃[ user ]
+    (World.session-at before sid ≡ active user ×
+     World.session-at after sid  ≡ revoked)
+logout-inversion (logout sb sa _) = _ , sb , sa
+
+-- like: a readable post gains the session user in its likes.
+like-inversion :
+  ∀ {before after sid pid} →
+  Step before (like sid pid) after success →
+  ∃[ acc ] ∃[ user ] ∃[ post ] ∃[ post' ]
+    (ValidSession before sid acc user ×
+     CanReadPost before sid pid ×
+     World.post-at before pid ≡ just post ×
+     World.post-at after pid  ≡ just post' ×
+     user ∈ Post.likes post')
+like-inversion (like-post vs cr pb pa ul _ _ _ _ _ _ _ _) =
+  _ , _ , _ , _ , vs , cr , pb , pa , ul
+
+-- like: liking an unreadable post is denied (session still valid).
+like-denied-inversion :
+  ∀ {before sid pid} →
+  Step before (like sid pid) before denied →
+  ∃[ acc ] ∃[ user ] (ValidSession before sid acc user × ¬ CanReadPost before sid pid)
+like-denied-inversion (failed-like-post vs nc) = _ , _ , vs , nc
+
+-- unlike: a readable post loses the session user from its likes.
+unlike-inversion :
+  ∀ {before after sid pid} →
+  Step before (unlike sid pid) after success →
+  ∃[ acc ] ∃[ user ] ∃[ post ] ∃[ post' ]
+    (ValidSession before sid acc user ×
+     CanReadPost before sid pid ×
+     World.post-at before pid ≡ just post' ×
+     World.post-at after pid  ≡ just post ×
+     user ∉ Post.likes post)
+unlike-inversion (unlike-post vs cr pb' pa ul _ _ _ _ _ _ _ _) =
+  _ , _ , _ , _ , vs , cr , pb' , pa , ul
+
+-- unlike: unliking an unreadable post is denied (session still valid).
+unlike-denied-inversion :
+  ∀ {before sid pid} →
+  Step before (unlike sid pid) before denied →
+  ∃[ acc ] ∃[ user ] (ValidSession before sid acc user × ¬ CanReadPost before sid pid)
+unlike-denied-inversion (failed-unlike-post vs nc) = _ , _ , vs , nc
+
+-- follow: the follower relation gains the pair; everything else is unchanged.
+follow-inversion :
+  ∀ {before after sid followee} →
+  Step before (follow sid followee) after success →
+  ∃[ acc ] ∃[ follower ]
+    (ValidSession before sid acc follower ×
+     World.follows after ≡ add-follower (World.follows before) follower followee ×
+     World.account-at before   ≡ World.account-at after ×
+     World.session-at before   ≡ World.session-at after ×
+     World.post-at before      ≡ World.post-at after ×
+     World.newest-first before ≡ World.newest-first after)
+follow-inversion (follow-user vs fa ac se po nf) = _ , _ , vs , fa , ac , se , po , nf
+
+-- unfollow: the follower relation loses the pair; everything else is unchanged.
+unfollow-inversion :
+  ∀ {before after sid followee} →
+  Step before (unfollow sid followee) after success →
+  ∃[ acc ] ∃[ follower ]
+    (ValidSession before sid acc follower ×
+     World.follows after ≡ remove-follower (World.follows before) follower followee ×
+     World.account-at before   ≡ World.account-at after ×
+     World.session-at before   ≡ World.session-at after ×
+     World.post-at before      ≡ World.post-at after ×
+     World.newest-first before ≡ World.newest-first after)
+unfollow-inversion (unfollow-user vs fa ac se po nf) = _ , _ , vs , fa , ac , se , po , nf
+
+-- read-post (logged in): the returned post's author/text/likes/replies match.
+read-post-inversion :
+  ∀ {before pid sid author txt likes replies} →
+  Step before (read-post (just sid) pid) before (returned-post author txt likes replies) →
+  ∃[ post ]
+    (CanReadPost before sid pid ×
+     World.post-at before pid ≡ just post ×
+     Post.author post ≡ author ×
+     Post.text post ≡ txt ×
+     length (Post.likes post) ≡ likes ×
+     Post.replies post ≡ replies)
+read-post-inversion (read-post-logged-in cr pb au te li re) = _ , cr , pb , au , te , li , re
+
+-- read-post (anonymous): the only non-expiry outcome returns an everyone+live
+-- post; otherwise the command expires (failed-access can fire for any command).
+read-post-anon-inversion :
+  ∀ {before pid r} →
+  Step before (read-post nothing pid) before r →
+  (r ≡ expired) ⊎
+  (∃[ post ] World.post-at before pid ≡ just post ×
+             Post.visibility post ≡ everyone ×
+             Post.status post ≡ live)
+read-post-anon-inversion (read-post-anonymously pb vi st) = inj₂ (_ , pb , vi , st)
+read-post-anon-inversion (failed-access _) = inj₁ refl
+
+-- read-post (logged in) denied: the session was still valid; the denial is
+-- about the post (absent, private-and-unfollowed, or deleted), not the session.
+read-denied-inversion :
+  ∀ {before pid sid} →
+  Step before (read-post (just sid) pid) before denied →
+  ∃[ acc ] ∃[ user ] ValidSession before sid acc user
+read-denied-inversion (cant-read-post-public        vs _     ) = _ , _ , vs
+read-denied-inversion (cant-read-post-private       vs _ _ _ _) = _ , _ , vs
+read-denied-inversion (cant-read-post-private-deleted vs _ _  ) = _ , _ , vs
+
+-- personal timeline: with a valid session the result is the caller's readable,
+-- followed-author posts, newest-first, capped at n (spec_tests Action::
+-- PersonalTimeline). Stated forward — applying the spec constructor yields
+-- exactly this filtered prefix (the inversion is blocked by Agda's eta handling
+-- of the `World.newest-first` projection inside the composition).
+personal-timeline-result :
+  ∀ {before n sid acc user} →
+  ValidSession before sid acc user →
+  Step before (read-personal-timeline sid n) before
+    (returned-timeline ∘ take n
+     ∘ filterᵇ (follows-post-author before user)
+     ∘ filter (can-read-post before sid)
+     ∘ World.newest-first $ before)
+personal-timeline-result vs = get-personal-timeline vs
+
+-- private global timeline: with a valid session, readable posts newest-first,
+-- capped at n.
+private-global-timeline-result :
+  ∀ {before n sid acc user} →
+  ValidSession before sid acc user →
+  Step before (read-global-timeline (just sid) n) before
+    (returned-timeline ∘ take n
+     ∘ filter (can-read-post before sid)
+     ∘ World.newest-first $ before)
+private-global-timeline-result vs = get-private-global-timeline vs
+
+-- public global timeline: no session needed; public posts newest-first, capped
+-- at n.
+public-global-timeline-result :
+  ∀ {before n} →
+  Step before (read-global-timeline nothing n) before
+    (returned-timeline ∘ take n
+     ∘ filter (is-post-public before)
+     ∘ World.newest-first $ before)
+public-global-timeline-result = get-public-global-timeline
+
+-- time-passes: every active session is revoked; everything else is unchanged.
+time-passes-inversion :
+  ∀ {before after} →
+  Step before time-passes after success →
+  (∀ {sid user} →
+     World.session-at before sid ≡ active user →
+     World.session-at after sid  ≡ revoked) ×
+  (∀ {sid} →
+     World.session-at before sid ≡ World.session-at after sid →
+     World.account-at before     ≡ World.account-at after →
+     World.post-at before        ≡ World.post-at after →
+     World.follows before        ≡ World.follows after →
+     World.newest-first before   ≡ World.newest-first after)
+time-passes-inversion (session-timeout rev un) = rev , un
+
+-- failed-access: the only route to `expired`. A command whose extracted session
+-- id is not valid in `before` expires without touching the world — the uniform
+-- outcome the Rust step produces for every stale/revoked token.
+expired-inversion :
+  ∀ {before cmd} →
+  Step before cmd before expired →
+  ∀ {sid} →
+  extract-sid cmd ≡ just sid →
+  ¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username)
+expired-inversion (failed-access bad) eq = bad eq
