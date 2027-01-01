@@ -1,0 +1,675 @@
+//! Spec-level property tests.
+//!
+//! Random scenarios of [`Command`]s run against a real database, with the
+//! expected [`Outcome`] of every step computed by an independent model of
+//! the transitions in `spec/Twitter.agda`. This exercises the `∀` of the
+//! spec's `data Step` constructors over randomly generated worlds:
+//! successful and failed publishes, replies, deletes, reads under both
+//! visibilities, timelines, likes, follows, logins, logouts, session
+//! expiry and account registration collisions.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use quickcheck::{Arbitrary, Gen, QuickCheck};
+
+use diesel::prelude::*;
+
+use crate::ids::{PostId, SessionId};
+use crate::logic::{hash_password, AppState};
+use crate::model::{Command, Outcome};
+use crate::schema::{accounts, sessions};
+
+const USERS: [&str; 4] = ["alice", "bob", "carol", "dave"];
+const PASSES: [&str; 2] = ["p1", "p2"];
+
+/// A session id that was never issued, for commands from users without a
+/// token: the implementation must answer `expired` (failed-access).
+const NO_TOKEN: SessionId = SessionId(0);
+
+/// A post id that was never created, for replies to parents the model does
+/// not have: the implementation must answer `denied` (failed-reply).
+const GHOST_PID: PostId = PostId(u128::MAX);
+
+fn sid_of(token: &Option<String>) -> SessionId {
+    token
+        .as_ref()
+        .map(|t| SessionId(t.parse().unwrap()))
+        .unwrap_or(NO_TOKEN)
+}
+
+/// One generated step of a scenario.
+#[derive(Clone, Debug)]
+enum Action {
+    Register { user: String, pass: String },
+    /// A seeded account with followers-only default visibility, standing in
+    /// for an existing database written by an earlier run.
+    SeedFollowersOnly { user: String, pass: String },
+    Login { user: String, pass: String },
+    Logout { user: String },
+    Publish { user: String, text: String, parent: Option<u32> },
+    Delete { user: String, idx: u32 },
+    Like { user: String, idx: u32 },
+    Unlike { user: String, idx: u32 },
+    Follow { user: String, target: String },
+    Unfollow { user: String, target: String },
+    Read { user: Option<String>, idx: u32 },
+    PersonalTimeline { user: String, n: u64 },
+    GlobalTimeline { user: Option<String>, n: u64 },
+    TimePasses,
+    /// Expire every session behind the server's back (as another process or
+    /// the passage of time would), then drop the caches that could be stale.
+    ExpireAll,
+}
+
+impl Arbitrary for Action {
+    fn arbitrary(g: &mut Gen) -> Self {
+        let user = USERS[usize::arbitrary(g) % USERS.len()].to_string();
+        let target = USERS[usize::arbitrary(g) % USERS.len()].to_string();
+        let pass = PASSES[usize::arbitrary(g) % PASSES.len()].to_string();
+        let idx = u32::arbitrary(g) % 6;
+        let n = u64::arbitrary(g) % 8;
+        match u8::arbitrary(g) % 16 {
+            0 => Action::Register { user, pass },
+            1 => Action::SeedFollowersOnly { user, pass },
+            2 => Action::Login {
+                user,
+                pass: if bool::arbitrary(g) {
+                    pass
+                } else {
+                    "wrong".to_string()
+                },
+            },
+            3 => Action::Logout { user },
+            4 => Action::Publish {
+                user,
+                text: format!("t{}", usize::arbitrary(g) % 5),
+                parent: None,
+            },
+            5 => Action::Publish {
+                user,
+                text: format!("t{}", usize::arbitrary(g) % 5),
+                parent: Some(idx),
+            },
+            6 => Action::Delete { user, idx },
+            7 => Action::Like { user, idx },
+            8 => Action::Unlike { user, idx },
+            9 => Action::Follow { user, target },
+            10 => Action::Unfollow { user, target },
+            11 => Action::Read {
+                user: Some(user),
+                idx,
+            },
+            12 => Action::Read { user: None, idx },
+            13 => Action::PersonalTimeline { user, n },
+            14 => Action::GlobalTimeline {
+                user: if bool::arbitrary(g) {
+                    Some(user)
+                } else {
+                    None
+                },
+                n,
+            },
+            _ => {
+                if bool::arbitrary(g) {
+                    Action::TimePasses
+                } else {
+                    Action::ExpireAll
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// the independent model
+// ----------------------------------------------------------------------
+
+struct UserModel {
+    pass: String,
+    /// The last issued token. Kept even after logout/expiry so that
+    /// commands can still be *sent* with it and observed to expire.
+    token: Option<String>,
+    /// Whether the current token is valid right now.
+    session_alive: bool,
+    followers_only_default: bool,
+}
+
+struct ModelPost {
+    author: String,
+    text: String,
+    followers_only: bool,
+    deleted: bool,
+    likes: HashSet<String>,
+    /// Newest first, mirroring the spec's `pid ∷ preplies`.
+    replies: Vec<usize>,
+    pid: Option<PostId>,
+}
+
+struct Model {
+    users: HashMap<String, UserModel>,
+    follows: HashSet<(String, String)>,
+    posts: Vec<ModelPost>,
+}
+
+impl Model {
+    fn new() -> Self {
+        Model {
+            users: HashMap::new(),
+            follows: HashSet::new(),
+            posts: Vec::new(),
+        }
+    }
+
+    fn token_valid(&self, user: &str) -> bool {
+        self.users
+            .get(user)
+            .map(|u| u.session_alive)
+            .unwrap_or(false)
+    }
+
+    fn token(&self, user: &str) -> Option<String> {
+        self.users.get(user).and_then(|u| u.token.clone())
+    }
+
+    fn follows(&self, a: &str, b: &str) -> bool {
+        self.follows.contains(&(a.to_string(), b.to_string()))
+    }
+
+    /// `CanReadPost` for a logged-in user.
+    fn can_read(&self, user: &str, post: &ModelPost) -> bool {
+        !post.deleted && (!post.followers_only || self.follows(user, &post.author))
+    }
+
+    /// `is-post-public`: readable anonymously.
+    fn is_public(&self, post: &ModelPost) -> bool {
+        !post.deleted && !post.followers_only
+    }
+
+    fn post(&self, idx: usize) -> Option<&ModelPost> {
+        self.posts.get(idx)
+    }
+
+    fn returned(&self, idx: usize) -> Outcome {
+        let p = &self.posts[idx];
+        Outcome::ReturnedPost {
+            author: p.author.clone(),
+            text: p.text.clone(),
+            likes: p.likes.len(),
+            replies: p.replies.iter().filter_map(|i| self.posts[*i].pid).collect(),
+        }
+    }
+
+    /// `take n ∘ filter ∘ newest-first` over the post list. The posts vec
+    /// is creation order, so `.rev()` already yields newest-first.
+    fn timeline(&self, readable: impl Fn(&ModelPost) -> bool, n: u64) -> Vec<PostId> {
+        self.posts
+            .iter()
+            .rev()
+            .filter(|p| readable(p))
+            .filter_map(|p| p.pid)
+            .take(n as usize)
+            .collect()
+    }
+}
+
+// ----------------------------------------------------------------------
+// running a scenario
+// ----------------------------------------------------------------------
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn fresh_state() -> AppState {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "formal-twitter-spec-{}-{}",
+        std::process::id(),
+        n
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("spec.sqlite");
+    AppState::new(&path, 2, Duration::from_secs(3600))
+}
+
+fn seed_followers_only(state: &AppState, user: &str, pass: &str) {
+    let mut conn = state.db.conn();
+    let _ = diesel::insert_into(accounts::table)
+        .values((
+            accounts::username.eq(user),
+            accounts::password.eq(hash_password(pass)),
+            accounts::default_visibility.eq(1),
+        ))
+        .execute(&mut *conn);
+}
+
+fn expire_all(state: &AppState) {
+    let mut conn = state.db.conn();
+    let _ = diesel::update(sessions::table)
+        .set(sessions::expires_at.eq(0))
+        .execute(&mut *conn);
+    // The caches may hold sessions that were live a moment ago; drop them
+    // so the expiry is observed, the way a fresh process would.
+    state.cache.lock().unwrap().sessions.clear();
+}
+
+/// Apply one action to both the model and the implementation, comparing
+/// every outcome against the spec.
+fn apply(state: &AppState, m: &mut Model, action: &Action) -> Result<(), String> {
+    match action {
+        Action::Register { user, pass } => {
+            let expected = if m.users.contains_key(user) {
+                Outcome::SignupFailed
+            } else {
+                m.users.insert(
+                    user.to_string(),
+                    UserModel {
+                        pass: pass.clone(),
+                        token: None,
+                        session_alive: false,
+                        followers_only_default: false,
+                    },
+                );
+                Outcome::Success
+            };
+            let out = state.step(&Command::Register(user.clone(), pass.clone()));
+            check(&out, &expected, &format!("register {}", user))?;
+            Ok(())
+        }
+        Action::SeedFollowersOnly { user, pass } => {
+            if !m.users.contains_key(user) {
+                m.users.insert(
+                    user.to_string(),
+                    UserModel {
+                        pass: pass.clone(),
+                        token: None,
+                        session_alive: false,
+                        followers_only_default: true,
+                    },
+                );
+                seed_followers_only(state, user, pass);
+            }
+            Ok(())
+        }
+        Action::Login { user, pass } => {
+            let creds_ok = m
+                .users
+                .get(user)
+                .map(|u| u.pass == *pass)
+                .unwrap_or(false);
+            let out = state.step(&Command::Authenticate(user.clone(), pass.clone()));
+            if creds_ok {
+                match out {
+                    Outcome::IssuedSession(sid) => {
+                        let u = m.users.get_mut(user).unwrap();
+                        u.token = Some(sid.to_string());
+                        u.session_alive = true;
+                        Ok(())
+                    }
+                    other => Err(format!("login {}: {:?} != issued-session", user, other)),
+                }
+            } else {
+                check(&out, &Outcome::LoginFailed, &format!("login {}", user))?;
+                Ok(())
+            }
+        }
+        Action::Logout { user } => {
+            let expected = if m.token_valid(user) {
+                Outcome::Success
+            } else {
+                Outcome::Expired
+            };
+            let out = state.step(&Command::RevokeToken(sid_of(&m.token(user))));
+            if m.token_valid(user) {
+                m.users.get_mut(user).unwrap().session_alive = false;
+            }
+            check(&out, &expected, &format!("logout {}", user))?;
+            Ok(())
+        }
+        Action::Publish { user, text, parent } => {
+            let sid = sid_of(&m.token(user));
+            if !m.token_valid(user) {
+                let out = state.step(&Command::Publish(sid, text.clone(), None));
+                check(&out, &Outcome::Expired, &format!("publish {}", user))?;
+                return Ok(());
+            }
+            let parent_pid = match parent {
+                None => None,
+                Some(i) => m
+                    .post(*i as usize)
+                    .and_then(|p| p.pid)
+                    .or(Some(GHOST_PID)),
+            };
+            let expected_denied = match parent {
+                None => false,
+                Some(i) => match m.post(*i as usize) {
+                    None => true,
+                    Some(p) => !m.can_read(user, p),
+                },
+            };
+            let out = state.step(&Command::Publish(sid, text.clone(), parent_pid));
+            if expected_denied {
+                check(&out, &Outcome::Denied, &format!("publish reply {}", user))?;
+                return Ok(());
+            }
+            match out {
+                Outcome::CreatedPost(pid) => {
+                    let followers_only = m.users.get(user).unwrap().followers_only_default;
+                    let idx = m.posts.len();
+                    m.posts.push(ModelPost {
+                        author: user.to_string(),
+                        text: text.clone(),
+                        followers_only,
+                        deleted: false,
+                        likes: HashSet::new(),
+                        replies: Vec::new(),
+                        pid: Some(pid),
+                    });
+                    if let Some(pi) = parent {
+                        m.posts[*pi as usize].replies.insert(0, idx);
+                    }
+                    Ok(())
+                }
+                other => Err(format!("publish {}: {:?} != created-post", user, other)),
+            }
+        }
+        Action::Delete { user, idx } => {
+            let sid = sid_of(&m.token(user));
+            if !m.token_valid(user) {
+                let out = state.step(&Command::Delete(sid, PostId(0)));
+                check(&out, &Outcome::Expired, &format!("delete {}", user))?;
+                return Ok(());
+            }
+            let expected = match m.post(*idx as usize) {
+                None => Outcome::Denied,
+                Some(p) if p.author != *user => Outcome::Denied,
+                Some(_) => Outcome::Success,
+            };
+            let pid = m.post(*idx as usize).and_then(|p| p.pid).unwrap_or(PostId(0));
+            let out = state.step(&Command::Delete(sid, pid));
+            check(&out, &expected, &format!("delete {}", user))?;
+            if expected == Outcome::Success {
+                m.posts[*idx as usize].deleted = true;
+            }
+            Ok(())
+        }
+        Action::Like { user, idx } | Action::Unlike { user, idx } => {
+            let liked = matches!(action, Action::Like { .. });
+            let sid = sid_of(&m.token(user));
+            if !m.token_valid(user) {
+                let out = state.step(&Command::Like(sid, PostId(0)));
+                check(&out, &Outcome::Expired, &format!("like {}", user))?;
+                return Ok(());
+            }
+            let expected = match m.post(*idx as usize) {
+                None => Outcome::Denied,
+                Some(p) if !m.can_read(user, p) => Outcome::Denied,
+                Some(_) => Outcome::Success,
+            };
+            let pid = m.post(*idx as usize).and_then(|p| p.pid).unwrap_or(PostId(0));
+            let cmd = if liked {
+                Command::Like(sid, pid)
+            } else {
+                Command::Unlike(sid, pid)
+            };
+            let out = state.step(&cmd);
+            check(&out, &expected, &format!("like {}", user))?;
+            if expected == Outcome::Success {
+                let likes = &mut m.posts[*idx as usize].likes;
+                if liked {
+                    likes.insert(user.to_string());
+                } else {
+                    likes.remove(user);
+                }
+            }
+            Ok(())
+        }
+        Action::Follow { user, target } | Action::Unfollow { user, target } => {
+            let follow = matches!(action, Action::Follow { .. });
+            let sid = sid_of(&m.token(user));
+            if !m.token_valid(user) {
+                let out = state.step(&Command::Follow(sid, target.clone()));
+                check(&out, &Outcome::Expired, &format!("follow {}", user))?;
+                return Ok(());
+            }
+            let cmd = if follow {
+                Command::Follow(sid, target.clone())
+            } else {
+                Command::Unfollow(sid, target.clone())
+            };
+            let out = state.step(&cmd);
+            check(&out, &Outcome::Success, &format!("follow {}", user))?;
+            if follow {
+                m.follows.insert((user.to_string(), target.clone()));
+            } else {
+                m.follows.remove(&(user.to_string(), target.clone()));
+            }
+            Ok(())
+        }
+        Action::Read { user, idx } => {
+            let expected = match user {
+                None => match m.post(*idx as usize) {
+                    None => Outcome::Denied,
+                    Some(_) if m.is_public(m.post(*idx as usize).unwrap()) => {
+                        m.returned(*idx as usize)
+                    }
+                    Some(_) => Outcome::Denied,
+                },
+                Some(u) => {
+                    if !m.token_valid(u) {
+                        Outcome::Expired
+                    } else {
+                        match m.post(*idx as usize) {
+                            None => Outcome::Denied,
+                            Some(_) if m.can_read(u, m.post(*idx as usize).unwrap()) => {
+                                m.returned(*idx as usize)
+                            }
+                            Some(_) => Outcome::Denied,
+                        }
+                    }
+                }
+            };
+            // A named user always sends `just sid` (even a dead token, so
+            // the implementation observes the expiry); anonymous sends none.
+            let sid = match user {
+                Some(u) => sid_of(&m.token(u)),
+                None => NO_TOKEN,
+            };
+            let pid = m.post(*idx as usize).and_then(|p| p.pid).unwrap_or(PostId(0));
+            let cmd = match user {
+                Some(_) => Command::ReadPost(Some(sid), pid),
+                None => Command::ReadPost(None, pid),
+            };
+            let out = state.step(&cmd);
+            check(&out, &expected, &format!("read {:?} {}", user, idx))?;
+            Ok(())
+        }
+        Action::PersonalTimeline { user, n } => {
+            let sid = sid_of(&m.token(user));
+            if !m.token_valid(user) {
+                let out = state.step(&Command::ReadPersonalTimeline(sid, *n));
+                check(&out, &Outcome::Expired, &format!("personal {}", user))?;
+                return Ok(());
+            }
+            let expected = m.timeline(|p| !p.deleted && m.follows(user, &p.author), *n);
+            let out = state.step(&Command::ReadPersonalTimeline(sid, *n));
+            match out {
+                Outcome::ReturnedTimeline(got) if got == expected => Ok(()),
+                other => Err(format!(
+                    "personal timeline {}: {:?} != {:?}",
+                    user, other, expected
+                )),
+            }
+        }
+        Action::GlobalTimeline { user, n } => {
+            let sid = match user {
+                Some(u) => sid_of(&m.token(u)),
+                None => NO_TOKEN,
+            };
+            if let Some(u) = user {
+                if !m.token_valid(u) {
+                    let out = state.step(&Command::ReadGlobalTimeline(Some(sid), *n));
+                    check(&out, &Outcome::Expired, &format!("global {}", u))?;
+                    return Ok(());
+                }
+            }
+            let expected = match user {
+                None => m.timeline(|p| m.is_public(p), *n),
+                Some(u) => m.timeline(
+                    |p| !p.deleted && (!p.followers_only || m.follows(u, &p.author)),
+                    *n,
+                ),
+            };
+            let cmd = match user {
+                Some(u) => Command::ReadGlobalTimeline(Some(sid_of(&m.token(u))), *n),
+                None => Command::ReadGlobalTimeline(None, *n),
+            };
+            let out = state.step(&cmd);
+            match out {
+                Outcome::ReturnedTimeline(got) if got == expected => Ok(()),
+                other => Err(format!(
+                    "global timeline {:?}: {:?} != {:?}",
+                    user, other, expected
+                )),
+            }
+        }
+        Action::TimePasses => {
+            let out = state.step(&Command::TimePasses);
+            check(&out, &Outcome::Success, "time-passes")?;
+            Ok(())
+        }
+        Action::ExpireAll => {
+            expire_all(state);
+            for u in m.users.values_mut() {
+                u.session_alive = false;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check(actual: &Outcome, expected: &Outcome, what: &str) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!("{}: {:?} != {:?}", what, actual, expected))
+    }
+}
+
+fn run_scenario(actions: Vec<Action>) -> bool {
+    let state = fresh_state();
+    let mut model = Model::new();
+    for action in actions.into_iter().take(30) {
+        if let Err(msg) = apply(&state, &mut model, &action) {
+            eprintln!("scenario failed: {}", msg);
+            return false;
+        }
+    }
+    true
+}
+
+/// Property: every randomly generated scenario of commands matches the
+/// spec's transitions, step for step.
+fn prop_scenario(actions: Vec<Action>) -> bool {
+    run_scenario(actions)
+}
+
+/// Property: a fixed script covering the happy path end to end — register,
+/// login, publish, reply, follow, like, timelines, delete, logout — always
+/// succeeds exactly where the spec says it should.
+fn prop_script() -> bool {
+    let actions = vec![
+        Action::Register {
+            user: "alice".into(),
+            pass: "p1".into(),
+        },
+        Action::Register {
+            user: "alice".into(),
+            pass: "p1".into(),
+        },
+        Action::Register {
+            user: "bob".into(),
+            pass: "p2".into(),
+        },
+        Action::Login {
+            user: "alice".into(),
+            pass: "wrong".into(),
+        },
+        Action::Login {
+            user: "alice".into(),
+            pass: "p1".into(),
+        },
+        Action::Login {
+            user: "bob".into(),
+            pass: "p2".into(),
+        },
+        Action::Publish {
+            user: "alice".into(),
+            text: "hello".into(),
+            parent: None,
+        },
+        Action::Publish {
+            user: "alice".into(),
+            text: "reply".into(),
+            parent: Some(0),
+        },
+        Action::Read { user: None, idx: 0 },
+        Action::Read {
+            user: Some("bob".into()),
+            idx: 1,
+        },
+        Action::Like {
+            user: "bob".into(),
+            idx: 0,
+        },
+        Action::GlobalTimeline { user: None, n: 10 },
+        Action::PersonalTimeline {
+            user: "bob".into(),
+            n: 10,
+        },
+        Action::Follow {
+            user: "bob".into(),
+            target: "alice".into(),
+        },
+        Action::PersonalTimeline {
+            user: "bob".into(),
+            n: 10,
+        },
+        Action::Delete {
+            user: "bob".into(),
+            idx: 0,
+        },
+        Action::Delete {
+            user: "alice".into(),
+            idx: 0,
+        },
+        Action::Read { user: None, idx: 0 },
+        Action::Logout {
+            user: "alice".into(),
+        },
+        Action::Publish {
+            user: "alice".into(),
+            text: "late".into(),
+            parent: None,
+        },
+        Action::TimePasses,
+    ];
+    run_scenario(actions)
+}
+
+#[test]
+fn qc_scenario() {
+    QuickCheck::new()
+        .tests(200)
+        .max_tests(400)
+        .quicktest(prop_scenario as fn(Vec<Action>) -> bool)
+        .unwrap();
+}
+
+#[test]
+fn qc_script() {
+    QuickCheck::new()
+        .tests(200)
+        .quicktest(prop_script as fn() -> bool)
+        .unwrap();
+}

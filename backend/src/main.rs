@@ -10,6 +10,8 @@ mod ids;
 mod logic;
 mod model;
 mod schema;
+#[cfg(test)]
+mod spec_tests;
 
 use std::time::Duration;
 

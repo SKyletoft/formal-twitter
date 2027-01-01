@@ -101,6 +101,13 @@ where
 		self.remove_at(key);
 	}
 
+	/// Drop every entry (used to simulate state changing behind our back,
+	/// e.g. sessions expiring in another process).
+	pub fn clear(&mut self) {
+		self.entries.clear();
+		self.lru.clear();
+	}
+
 	fn remove_at(&mut self, key: &K) {
 		if let Some(entry) = self.entries.remove(key) {
 			self.lru.remove(&entry.last_used);

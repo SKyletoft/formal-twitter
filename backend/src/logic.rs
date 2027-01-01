@@ -92,7 +92,7 @@ fn now_millis() -> i64 {
 /// additionally hash with sha256 before storing and comparing, so the raw
 /// secret never reaches the database. Equality — and therefore every spec
 /// transition — is preserved because hashing is deterministic.
-fn hash_password(pw: &str) -> String {
+pub(crate) fn hash_password(pw: &str) -> String {
 	let mut hasher = Sha256::new();
 	hasher.update(pw.as_bytes());
 	format!("{:x}", hasher.finalize())
