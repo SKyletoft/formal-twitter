@@ -101,8 +101,9 @@ where
 		self.remove_at(key);
 	}
 
-	/// Drop every entry (used to simulate state changing behind our back,
-	/// e.g. sessions expiring in another process).
+	/// Drop every entry. Only tests need this: it simulates state changing
+	/// behind the server's back (e.g. sessions expiring in another process).
+	#[cfg(test)]
 	pub fn clear(&mut self) {
 		self.entries.clear();
 		self.lru.clear();
