@@ -1,10 +1,9 @@
 open import Agda.Builtin.List
-open import Agda.Builtin.Sigma
-
 
 open import Data.Unit                             using (⊤)
 open import Level                                 using (_⊔_)
 open import Relation.Nullary.Negation.Core        using (¬_)
+open import Data.Product                          using (Σ; _,_; _×_)
 
 module Helpers where
 
@@ -18,10 +17,7 @@ data _∈_ (x : a) : List a → Set where
 _∉_ : (x : a) → List a → Set
 x ∉ y = ¬ (x ∈ y)
 
-infixr 2 _×_ _∧_
-_×_ : ∀ {ℓ₁ ℓ₂} → Set ℓ₁ → Set ℓ₂ → Set (ℓ₁ ⊔ ℓ₂)
-a × b = Σ a (λ _ → b)
-
+infixr 2 _∧_
 _∧_ = _×_
 
 uniq : List a → Set
