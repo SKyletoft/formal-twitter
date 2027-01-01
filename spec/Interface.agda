@@ -1,11 +1,12 @@
 module Interface where
 
-open import Agda.Builtin.Nat
-open import Agda.Builtin.Maybe
 open import Agda.Builtin.List
+open import Agda.Builtin.Maybe
+open import Agda.Builtin.Nat
 open import Agda.Builtin.String
 
-open import Data.Nat.Properties                   using () renaming (_≟_ to _≟ₙ_)
+open import Data.Nat.Properties                   using ()
+                                                  renaming (_≟_ to _≟ₙ_)
 open import Function                              using (_∘_; _$_)
 open import Relation.Binary.PropositionalEquality using (_≡_; cong)
 open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)

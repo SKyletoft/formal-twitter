@@ -1,8 +1,7 @@
 open import Agda.Builtin.List
 
-open import Data.Unit                             using (⊤)
-open import Data.Product                          using (Σ; _,_; _×_)
-open import Data.List.Membership.Propositional    using (_∈_; _∉_)
+open import Data.List.Membership.Propositional using (_∈_; _∉_)
+open import Data.Product                       using (Σ; _,_; _×_)
 
 module Helpers where
 
@@ -14,6 +13,6 @@ _∧_ = _×_
 CreateNew : Set → Set
 CreateNew element =
   (us : List element) →
-  Σ ((List element) × element) (λ { (us' , sid) → sid ∉ us ∧
-                                                  sid ∈ us' ∧
-                                                  (∀ {s} → s ∈ us → s ∈ us') })
+  Σ ((List element) × element) (λ { (us' , sid) → sid ∉ us
+                                                  ∧ sid ∈ us'
+                                                  ∧ (∀ {s} → s ∈ us → s ∈ us') })

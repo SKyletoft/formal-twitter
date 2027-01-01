@@ -2,18 +2,19 @@ open import Agda.Builtin.List
 open import Agda.Builtin.Maybe
 open import Agda.Builtin.Sigma
 
-
-open import Data.Empty                            using (⊥-elim)
-open import Data.List.Membership.Propositional    using (_∈_; _∉_; _─_)
-open import Data.List.Relation.Unary.Any          using (here; there)
-open import Data.Unit                             using (tt)
-open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
-open import Relation.Nullary.Negation.Core        using (¬_)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym; trans; subst)
-open import Data.Product                          using (∃-syntax)
+open import Data.Empty                                               using (⊥-elim)
+open import Data.List.Membership.Propositional                       using (_∈_; _∉_; _─_)
+open import Data.List.Relation.Unary.All                             using (lookup)
+open import Data.List.Relation.Unary.All.Properties                  using (─⁺)
+open import Data.List.Relation.Unary.Any                             using (here; there)
 import Data.List.Relation.Unary.Unique.Propositional as U
 open import Data.List.Relation.Unary.Unique.Propositional            using (Unique)
 open import Data.List.Relation.Unary.Unique.Propositional.Properties using (Unique[x∷xs]⇒x∉xs)
+open import Data.Product                                             using (∃-syntax)
+open import Relation.Binary.PropositionalEquality                    using (_≡_; _≢_; refl; sym;
+                                                                            trans; subst)
+open import Relation.Nullary.Decidable.Core                          using (Dec; yes; no)
+open import Relation.Nullary.Negation.Core                           using (¬_)
 
 open import Helpers
 

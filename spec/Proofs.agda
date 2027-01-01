@@ -4,24 +4,22 @@ open import Agda.Builtin.Maybe
 open import Agda.Builtin.Sigma
 open import Agda.Builtin.String
 
-open import Data.Empty                            using (⊥-elim)
-open import Data.List.Membership.Propositional    using (_∈_; _∉_; _─_)
+open import Data.Empty                                         using (⊥-elim)
+open import Data.List.Membership.Propositional                 using (_∈_; _∉_; _─_)
 open import Data.List.Membership.Propositional.Properties.Core using (∉[])
-open import Data.List.Relation.Unary.Any          using (here; there; tail)
-open import Data.Product                          using (∃-syntax)
-open import Data.String                           using (_≟_)
-open import Data.List.Membership.DecPropositional (_≟_) using (_∈?_)
-open import Data.Unit                             using (tt)
-open import Function                              using (_∘_; _$_; const)
-open import Relation.Binary.Definitions           using (DecidableEquality)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; cong;
-                                                         sym; trans; subst)
-open import Relation.Nullary.Decidable.Core       using (yes; no)
-open import Relation.Nullary.Negation.Core        using (¬_)
 open import Data.List.Relation.Unary.All.Properties            using (¬Any⇒All¬)
 open import Data.List.Relation.Unary.Any                       using (here; there; tail)
 import      Data.List.Relation.Unary.Unique.Propositional as U
 open import Data.List.Relation.Unary.Unique.Propositional      using (Unique)
+open import Data.Product                                       using (∃-syntax)
+open import Data.String                                        using (_≟_)
+open import Data.List.Membership.DecPropositional (_≟_)        using (_∈?_)
+open import Function                                           using (_∘_; _$_; const)
+open import Relation.Binary.Definitions                        using (DecidableEquality)
+open import Relation.Binary.PropositionalEquality              using (_≡_; _≢_; refl; cong;
+                                                                      sym; trans; subst)
+open import Relation.Nullary.Decidable.Core                    using (yes; no)
+open import Relation.Nullary.Negation.Core                     using (¬_)
 
 open import Helpers
 open import Lemmas
@@ -34,24 +32,31 @@ module Proofs
   (_≟ₛᵢ_ : DecidableEquality SessionId)
   where
 open import Twitter SessionId PostId _≟ₚ_ _≟ₛᵢ_
-
 open import Add PostId _≟ₚ_ Post
   using    ()
-  renaming (add to add-post; add-same to add-post-same; add-at to add-post-at;
-            add-no to add-post-no; add-inj to add-post-inj; add-used to add-post-used;
-            add-used-keep to add-post-used-keep; add-posts to add-post-posts;
-            add-prop to add-post-prop; add-prop² to add-post-prop²;
-            add-present to add-post-present; add-witness to add-post-witness)
-
+  renaming (add            to add-post;
+            add-same       to add-post-same;
+            add-at         to add-post-at;
+            add-no         to add-post-no;
+            add-inj        to add-post-inj;
+            add-used       to add-post-used;
+            add-used-keep  to add-post-used-keep;
+            add-posts      to add-post-posts;
+            add-prop       to add-post-prop;
+            add-prop²      to add-post-prop²;
+            add-present    to add-post-present;
+            add-witness    to add-post-witness)
 open import Add String _≟_ Account
   using    ()
-  renaming (add to add-account-at; add-same to add-account-same; add-no to add-account-no)
-
+  renaming (add      to add-account-at;
+            add-same to add-account-same;
+            add-no   to add-account-no)
 open import Update SessionId _≟ₛᵢ_ SessionStatus unused
   using    ()
-  renaming (update to add-session-at; update-same to add-session-same;
-            update-no to add-session-no;
-            update-used to add-session-used;
+  renaming (update           to add-session-at;
+            update-same      to add-session-same;
+            update-no        to add-session-no;
+            update-used      to add-session-used;
             update-used-keep to add-session-used-keep)
 
 --------------------------------------------------------------------------------

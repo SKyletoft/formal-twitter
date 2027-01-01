@@ -2,7 +2,6 @@ open import Agda.Builtin.List
 open import Agda.Builtin.Maybe
 open import Agda.Builtin.Sigma
 
-
 open import Data.List.Membership.Propositional    using (_∈_; _∉_)
 open import Data.List.Relation.Unary.Any          using (here; there)
 open import Data.Product                          using (∃-syntax)

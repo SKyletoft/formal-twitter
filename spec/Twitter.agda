@@ -3,18 +3,19 @@ open import Agda.Builtin.Maybe
 open import Agda.Builtin.Nat
 open import Agda.Builtin.Sigma
 
-open import Data.List                             using (List; []; _∷_; length;
-                                                         take; filter; filterᵇ)
-open import Data.List.Membership.Propositional    using (_∈_; _∉_)
-open import Data.Product                          using (∃-syntax)
-open import Data.String                           using (String)
-                                                  renaming (_≟_ to _≟ₛ_)
-open import Function                              using (_∘_; _$_)
-open import Relation.Binary.Definitions           using (DecidableEquality)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; cong;
-                                                         trans; sym)
-open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
-open import Relation.Nullary.Negation.Core        using (¬_)
+open import Data.List                                     using (List; []; _∷_; length;
+                                                                 take; filter; filterᵇ)
+open import Data.List.Membership.Propositional            using (_∈_; _∉_)
+open import Data.List.Relation.Unary.Unique.Propositional using (Unique)
+open import Data.Product                                  using (∃-syntax)
+open import Data.String                                   using (String)
+                                                          renaming (_≟_ to _≟ₛ_)
+open import Function                                      using (_∘_; _$_)
+open import Relation.Binary.Definitions                   using (DecidableEquality)
+open import Relation.Binary.PropositionalEquality         using (_≡_; _≢_; refl; cong;
+                                                                 trans; sym)
+open import Relation.Nullary.Decidable.Core               using (Dec; yes; no)
+open import Relation.Nullary.Negation.Core                using (¬_)
 
 open import Helpers
 
