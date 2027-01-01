@@ -40,6 +40,7 @@ data PostStatus : Set where
 record Account : Set where
   constructor account
   field
+    -- Already hashed
     password           : String
     default-visibility : Visibility
 
