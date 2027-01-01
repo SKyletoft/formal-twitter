@@ -11,6 +11,9 @@ open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
 open import Relation.Nullary.Negation.Core        using (¬_)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym; trans; subst)
 open import Data.Product                          using (∃-syntax)
+import Data.List.Relation.Unary.Unique.Propositional as U
+open import Data.List.Relation.Unary.Unique.Propositional            using (Unique)
+open import Data.List.Relation.Unary.Unique.Propositional.Properties using (Unique[x∷xs]⇒x∉xs)
 
 open import Helpers
 
@@ -28,11 +31,6 @@ nothing≢just : ∀ {x : a} → nothing ≢ just x ; nothing≢just {_} ()
 ∉-prepend ne ne′ m∈ with m∈
 ... | here refl = ne refl
 ... | there m∈′ = ne′ m∈′
-
-uniq-cons : (x : a) (xs : List a) → x ∉ xs → uniq xs → uniq (x ∷ xs)
-uniq-cons x xs x∉xs u = x∉xs , u
-
-uniq-≡[] : (xs : List a) → xs ≡ [] → uniq xs ; uniq-≡[] xs refl = tt
 
 Dec-elim : ∀ {a b} {A : Set a} {B : Set b} →
   Dec A → (A → B) → (¬ A → B) → B
@@ -81,14 +79,14 @@ remove-transport :
 remove-transport ne = ∈-splice , ∉-splice ne
 
 remove-loses : ∀ {user : a} {pl : List a} (p : user ∈ pl) →
-               uniq pl → user ∉ (pl ─ p)
-remove-loses (here refl) (y∉ys , u) = y∉ys
-remove-loses (there p′) (y∉ys , u-ys) m∈ with m∈
-... | here refl         = y∉ys p′
-... | there m∈′         = remove-loses p′ u-ys m∈′
+               Unique pl → user ∉ (pl ─ p)
+remove-loses (here refl) u = Unique[x∷xs]⇒x∉xs u
+remove-loses (there p′) u m∈ with m∈
+... | here refl         = lookup (U.head u) p′ refl
+... | there m∈′         = remove-loses p′ (U.tail u) m∈′
 
 remove-uniq : ∀ {user : a} {pl : List a} (p : user ∈ pl) →
-              uniq pl → uniq (pl ─ p)
-remove-uniq (here refl) (y∉ys , u-ys) = u-ys
-remove-uniq (there p′) (y∉ys , u-ys) =
-    (λ m∈ → y∉ys (∈-splice {p = p′} m∈)) , remove-uniq p′ u-ys
+              Unique pl → Unique (pl ─ p)
+remove-uniq (here refl) u = U.tail u
+remove-uniq (there p′) u =
+    U._∷_ (─⁺ p′ (U.head u)) (remove-uniq p′ (U.tail u))

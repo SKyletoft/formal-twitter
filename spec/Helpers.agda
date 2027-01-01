@@ -11,10 +11,6 @@ variable a b : Set
 infixr 2 _∧_
 _∧_ = _×_
 
-uniq : List a → Set
-uniq []       = ⊤
-uniq (x ∷ xs) = (x ∉ xs) × uniq xs
-
 CreateNew : Set → Set
 CreateNew element =
   (us : List element) →

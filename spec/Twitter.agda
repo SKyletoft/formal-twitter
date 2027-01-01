@@ -96,13 +96,13 @@ record World : Set₁ where
     no-duplicate-replies :
       ∀ {pid post} →
       post-at pid ≡ just post →
-      uniq (Post.replies post)
+      Unique (Post.replies post)
     no-duplicate-likes :
       ∀ {pid post} →
       post-at pid ≡ just post →
-      uniq (Post.likes post)
+      Unique (Post.likes post)
     no-duplicate-posts :
-      uniq newest-first
+      Unique newest-first
 
 data Command : Set where
   publish                : SessionId       → String → Maybe PostId → Command

@@ -18,6 +18,10 @@ open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; con
                                                          sym; trans; subst)
 open import Relation.Nullary.Decidable.Core       using (yes; no)
 open import Relation.Nullary.Negation.Core        using (¬_)
+open import Data.List.Relation.Unary.All.Properties            using (¬Any⇒All¬)
+open import Data.List.Relation.Unary.Any                       using (here; there; tail)
+import      Data.List.Relation.Unary.Unique.Propositional as U
+open import Data.List.Relation.Unary.Unique.Propositional      using (Unique)
 
 open import Helpers
 open import Lemmas
@@ -281,9 +285,9 @@ make-new-post
                   only-valid-sessions
                   (add-post-posts only-valid-posts (∉-distinct absent only-valid-posts))
                   (add-post-replies absent refl only-valid-replies)
-                  (add-post-prop p tt no-duplicate-replies)
-                  (add-post-prop p tt no-duplicate-likes)
-                  (uniq-cons pid newest-first pid∉newest no-duplicate-posts)
+                  (add-post-prop p U.[] no-duplicate-replies)
+                  (add-post-prop p U.[] no-duplicate-likes)
+                  (U._∷_ (¬Any⇒All¬ newest-first pid∉newest) no-duplicate-posts)
 
 reply-to : Post → PostId → Post
 reply-to (post author text visibility status likes replies parent) pid' =
@@ -426,21 +430,24 @@ make-new-reply
     is-present : add-post F₁ ppid (reply-to ppost pid) pid ≡ just p
     is-present = trans (add-post-no ppid≢pid) add-post-same
 
-    uniq-of-new-reply : uniq (Post.replies p)
+    uniq-of-new-reply : Unique (Post.replies p)
     uniq-of-new-reply =
-      uniq-≡[] (Post.replies p)
-               (new-reply-replies {username = user} {txt = txt} {user = acc}
-                                  {parent-id = ppid} {ppost = ppost})
+      subst Unique
+        (sym (new-reply-replies {username = user} {txt = txt} {user = acc}
+                                {parent-id = ppid} {ppost = ppost}))
+        U.[]
 
-    uniq-of-reply-to : uniq (Post.replies (reply-to ppost pid))
-    uniq-of-reply-to = uniq-cons pid (Post.replies ppost) pid∉ppost-replies
-                         (no-duplicate-replies pb)
+    uniq-of-reply-to : Unique (Post.replies (reply-to ppost pid))
+    uniq-of-reply-to =
+      U._∷_ (¬Any⇒All¬ (Post.replies ppost) pid∉ppost-replies)
+            (no-duplicate-replies pb)
 
-    uniq-of-new-likes : uniq (Post.likes p)
+    uniq-of-new-likes : Unique (Post.likes p)
     uniq-of-new-likes =
-      uniq-≡[] (Post.likes p)
-               (new-reply-likes {username = user} {txt = txt} {user = acc}
-                                {parent-id = ppid} {ppost = ppost})
+      subst Unique
+        (sym (new-reply-likes {username = user} {txt = txt} {user = acc}
+                              {parent-id = ppid} {ppost = ppost}))
+        U.[]
 
     after : World
     after = world account-at
@@ -464,7 +471,7 @@ make-new-reply
                       no-duplicate-replies)
                   (add-post-prop² p (reply-to ppost pid) uniq-of-new-likes
                       (no-duplicate-likes pb) no-duplicate-likes)
-                  (uniq-cons pid newest-first pid∉newest no-duplicate-posts)
+                  (U._∷_ (¬Any⇒All¬ newest-first pid∉newest) no-duplicate-posts)
 
 add-post-replies-keep :
   ∀ {f : PostId → Maybe Post} {pid : PostId} {ppost ppost′ : Post} →
@@ -618,7 +625,7 @@ post-at-step :
   World.post-at w pid ≡ just ppost →
   Post.replies p′ ≡ Post.replies ppost →
   Post.parent p′ ≡ Post.parent ppost →
-  uniq (Post.likes p′) →
+  Unique (Post.likes p′) →
   World
 post-at-step {w@(world account-at session-at post-at follows newest-first
                        used-post-ids used-session-ids only-used-pids only-used-sids
@@ -639,9 +646,9 @@ post-at-step {w@(world account-at session-at post-at follows newest-first
     (add-post-present only-valid-posts)
     (add-post-replies-keep {f = post-at} {pid = pid} {ppost = ppost} {ppost′ = p′}
         pp≡ rp pp only-valid-replies)
-    (add-post-prop p′ {P = λ w → uniq (Post.replies w)}
-        (subst (λ r → uniq r) (sym rp) (no-duplicate-replies pp≡)) no-duplicate-replies)
-    (add-post-prop p′ {P = λ w → uniq (Post.likes w)} u no-duplicate-likes)
+    (add-post-prop p′ {P = λ w → Unique (Post.replies w)}
+        (subst (λ r → Unique r) (sym rp) (no-duplicate-replies pp≡)) no-duplicate-replies)
+    (add-post-prop p′ {P = λ w → Unique (Post.likes w)} u no-duplicate-likes)
     no-duplicate-posts
 
 unlike-valid :
@@ -987,7 +994,7 @@ like-valid
 
             after : World
             after = post-at-step {w} {pid} (post pa pt pv ps pl pr pp₁) p′ pp≡ refl refl
-                  (uniq-cons user pl user∉ (no-duplicate-likes pp≡))
+                  (U._∷_ (¬Any⇒All¬ pl user∉) (no-duplicate-likes pp≡))
         in after , success , like-post vs cp pp≡ (add-post-same {v = p′}) (here refl)
                 refl refl refl refl refl refl
                 (λ {user′} ne → (λ m∈ → there m∈) , ∉-prepend (λ eq → ne (sym eq)))
