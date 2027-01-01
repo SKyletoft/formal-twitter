@@ -312,8 +312,6 @@ to-response (tweet username txt like-count replies) =
 --                                 INTERFACE                                  --
 --------------------------------------------------------------------------------
 
-open import Helpers
-
 _≟ₜ_ : (l : TweetId) → (r : TweetId) → Dec (l ≡ r)
 (tweet-id l) ≟ₜ (tweet-id r) with l ≟ₙ r
 ... | yes p = yes $ cong tweet-id p

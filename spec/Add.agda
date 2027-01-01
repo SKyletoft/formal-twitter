@@ -3,6 +3,8 @@ open import Agda.Builtin.Maybe
 open import Agda.Builtin.Sigma
 
 
+open import Data.List.Membership.Propositional    using (_∈_; _∉_)
+open import Data.List.Relation.Unary.Any          using (here; there)
 open import Data.Product                          using (∃-syntax)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym; trans; subst)
@@ -64,7 +66,7 @@ add-posts : ∀ {us : List Key} {f : Key → Maybe W} {k : Key} {v : W} →
   ∀ {k′} →
   k′ ∈ k ∷ us →
   ∃[ w ] add f k v k′ ≡ just w
-add-posts {k = k} {v = v} F N here = v , add-same
+add-posts {k = k} {v = v} F N (here refl) = v , add-same
 add-posts {k = k} F N {k′} (there m) =
   let w , eq = F m
   in w , trans (add-no (N m)) eq

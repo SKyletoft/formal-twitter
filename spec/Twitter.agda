@@ -3,18 +3,16 @@ open import Agda.Builtin.Maybe
 open import Agda.Builtin.Nat
 open import Agda.Builtin.Sigma
 
-open import Data.Empty                            using (⊥; ⊥-elim)
 open import Data.List                             using (List; []; _∷_; length;
                                                          take; filter; filterᵇ)
-open import Data.Product                          using (∃-syntax; proj₁; proj₂)
+open import Data.List.Membership.Propositional    using (_∈_; _∉_)
+open import Data.Product                          using (∃-syntax)
 open import Data.String                           using (String)
                                                   renaming (_≟_ to _≟ₛ_)
-open import Data.Unit                             using (⊤; tt)
 open import Function                              using (_∘_; _$_)
-open import Level                                 using (_⊔_)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; cong;
-                                                         cong₂; trans; sym)
+                                                         trans; sym)
 open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
 open import Relation.Nullary.Negation.Core        using (¬_)
 
@@ -214,49 +212,8 @@ new-reply username txt user parent-id (post _ _ everyone _ _ _ _) =
 new-reply username txt user parent-id (post _ _ followers-only _ _ _ _) =
   post username txt followers-only live [] [] (just parent-id)
 
-_≟ᵥ_ : DecidableEquality Visibility
-everyone       ≟ᵥ everyone       = yes refl
-followers-only ≟ᵥ followers-only = yes refl
-everyone       ≟ᵥ followers-only = no λ ()
-followers-only ≟ᵥ everyone       = no λ ()
-
-_≟ₐ_ : DecidableEquality Account
-account password vis ≟ₐ account password₁ vis₁
-  with password ≟ₛ password₁
-     | vis      ≟ᵥ vis₁
-... | yes p | yes v = yes $ cong₂ account p v
-... | yes p | no  v = no $ v ∘ cong Account.default-visibility
-... | no  p | yes v = no $ p ∘ cong Account.password
-... | no  p | no  v = no $ p ∘ cong Account.password
-
-_≟active_ : (s : SessionStatus) (u : String) → Dec (s ≡ active u)
-unused  ≟active _ = no λ ()
-revoked ≟active _ = no λ ()
-active v ≟active u with v ≟ₛ u
-... | yes refl = yes refl
-... | no  v≢u  = no $ v≢u ∘ λ {refl → refl}
-
-_≟just_ : (m : Maybe Account) (acc : Account) → Dec (m ≡ just acc)
-nothing  ≟just _ = no λ ()
-just a   ≟just acc with a ≟ₐ acc
-... | yes refl = yes refl
-... | no a≢acc = no $ a≢acc ∘ λ {refl → refl}
-
 just-injective   : ∀ {x y : a} → just x ≡ just y → x ≡ y ; just-injective refl = refl
 active-injective : ∀ {u v} → active u ≡ active v → u ≡ v ; active-injective refl = refl
-
-is-valid-session :
-  (w : World) →
-  (sid : SessionId) →
-  (acc : Account) →
-  (user : String) →
-  Dec (ValidSession w sid acc user)
-is-valid-session w sid acc user
-  with World.session-at w sid  ≟active user
-     | World.account-at w user ≟just   acc
-... | yes s | yes a = yes $ valid-session s a
-... | yes _ | no a  = no  $ a ∘ ValidSession.account-unchanged
-... | no s  | _     = no  $ s ∘ ValidSession.session-unchanged
 
 can-have-valid-session :
   (w : World) (sid : SessionId) →

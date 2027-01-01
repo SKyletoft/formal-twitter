@@ -5,14 +5,18 @@ open import Agda.Builtin.Sigma
 open import Agda.Builtin.String
 
 open import Data.Empty                            using (⊥-elim)
+open import Data.List.Membership.Propositional    using (_∈_; _∉_; _─_)
+open import Data.List.Membership.Propositional.Properties.Core using (∉[])
+open import Data.List.Relation.Unary.Any          using (here; there; tail)
 open import Data.Product                          using (∃-syntax)
 open import Data.String                           using (_≟_)
+open import Data.List.Membership.DecPropositional (_≟_) using (_∈?_)
 open import Data.Unit                             using (tt)
 open import Function                              using (_∘_; _$_; const)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; cong;
                                                          sym; trans; subst)
-open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
+open import Relation.Nullary.Decidable.Core       using (yes; no)
 open import Relation.Nullary.Negation.Core        using (¬_)
 
 open import Helpers
@@ -42,7 +46,7 @@ open import Add String _≟_ Account
 open import Update SessionId _≟ₛᵢ_ SessionStatus unused
   using    ()
   renaming (update to add-session-at; update-same to add-session-same;
-            update-no to add-session-no; update-no-¬ to add-session-no-¬;
+            update-no to add-session-no;
             update-used to add-session-used;
             update-used-keep to add-session-used-keep)
 
@@ -225,7 +229,7 @@ add-post-replies {f = f} {pid = pid} absent re-empty Fold
     (λ eq →
       let parent-post≡p = add-post-inj peq eq
       in ⊥-elim
-         ∘ ∈[]
+         ∘ ∉[]
          ∘ subst (λ rs → child-pid ∈ rs) re-empty
          ∘ subst (λ pp → child-pid ∈ Post.replies pp) parent-post≡p
          $ child∈)
@@ -289,10 +293,6 @@ parent-of-reply-to :
   ∀ {q : Post} {i : PostId} → Post.parent (reply-to q i) ≡ Post.parent q
 parent-of-reply-to = refl
 
-replies-of-reply-to :
-  ∀ {q : Post} {i : PostId} → Post.replies (reply-to q i) ≡ i ∷ Post.replies q
-replies-of-reply-to = refl
-
 new-reply-parent :
   ∀ {username txt user parent-id ppost} →
   Post.parent (new-reply username txt user parent-id ppost) ≡ just parent-id
@@ -349,7 +349,7 @@ add-post-parent-replies {f} {pid} {ppid} ppost p pid≢ppid fppid fp prnt Fold
           trans prnt (cong just e) ,
           λ ne → pid≢ppid (trans (sym e2) (trans ne (sym e))))
         (λ ne2 →
-          let cpost , ceq , cpar , cne = Fold (∈-not-head ne2 m′) fppid
+          let cpost , ceq , cpar , cne = Fold (tail ne2 m′) fppid
           in cpost , trans (add-post-no (λ eₙ → cne (sym eₙ))) ceq
                  , trans cpar (cong just e)
                  , λ ne → cne (trans ne (sym e))))
@@ -665,10 +665,10 @@ unlike-valid
 ... | nothing                           | no ¬cp = w , denied , failed-unlike-post vs ¬cp
 ... | just (post pa pt pv ps pl pr pp₁) | no ¬cp = w , denied , failed-unlike-post vs ¬cp
 ... | just (post pa pt pv ps pl pr pp₁) | yes cp
-  with ∈-decidable user pl
+  with user ∈? pl
 ... | yes user∈ =
         let p′ : Post
-            p′ = post pa pt pv ps (remove-like user pl user∈) pr pp₁
+            p′ = post pa pt pv ps (pl ─ user∈) pr pp₁
 
             after : World
             after = post-at-step {w} {pid} (post pa pt pv ps pl pr pp₁) p′ pp≡ refl refl
@@ -975,7 +975,7 @@ like-valid
     ⊥-elim (nothing≢just (trans (sym pp≡) eq₁))
 ... | nothing | no ¬cp = w , denied , failed-like-post vs ¬cp
 ... | just (post pa pt pv ps pl pr pp₁) | no ¬cp = w , denied , failed-like-post vs ¬cp
-... | just (post pa pt pv ps pl pr pp₁) | yes cp with ∈-decidable user pl
+... | just (post pa pt pv ps pl pr pp₁) | yes cp with user ∈? pl
 ...   | yes user∈ =
         w , _ , like-post vs cp pp≡ pp≡ user∈
                 refl refl refl refl refl refl
@@ -988,7 +988,7 @@ like-valid
             after : World
             after = post-at-step {w} {pid} (post pa pt pv ps pl pr pp₁) p′ pp≡ refl refl
                   (uniq-cons user pl user∉ (no-duplicate-likes pp≡))
-        in after , success , like-post vs cp pp≡ (add-post-same {v = p′}) here
+        in after , success , like-post vs cp pp≡ (add-post-same {v = p′}) (here refl)
                 refl refl refl refl refl refl
                 (λ {user′} ne → (λ m∈ → there m∈) , ∉-prepend (λ eq → ne (sym eq)))
                 (λ {other-pids} ne → refl , refl , sym (add-post-no ne) , refl , refl)

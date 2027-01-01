@@ -3,10 +3,12 @@ open import Agda.Builtin.Sigma
 
 
 open import Data.Empty                            using (⊥-elim)
+open import Data.List.Membership.Propositional    using (_∈_; _∉_)
+open import Data.List.Relation.Unary.Any          using (here; there)
 open import Function                              using (_∘_; _$_)
 open import Relation.Binary.Definitions           using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym; trans; subst)
-open import Relation.Nullary.Decidable.Core       using (Dec; yes; no)
+open import Relation.Nullary.Decidable.Core       using (yes; no)
 
 open import Helpers
 open import Lemmas
@@ -27,11 +29,6 @@ update-same : ∀ {f : Key → Value} {k : Key} {v : Value} → update f k v k �
 update-same {k = k} with k ≟ k
 ... | yes _  = refl
 ... | no ne = ⊥-elim (ne refl)
-
-update-at : ∀ {f : Key → Value} {k : Key} {v : Value} {k′ : Key} →
-  k ≡ k′ → update f k v k′ ≡ v
-update-at {f = f} {k = k} {v = v} {k′ = k′} eq =
-  subst (λ z → update f k v z ≡ v) eq update-same
 
 update-no : ∀ {f : Key → Value} {k : Key} {v : Value} {k′ : Key} →
   k ≢ k′ → update f k v k′ ≡ f k′
@@ -54,10 +51,10 @@ update-used : ∀ {us : List Key} {f : Key → Value} {k : Key} (v : Value) →
 update-used {us = us} {f = f} {k = k} v v≢d ∉w fs {k′} = F′ , S′
   where
     ne-tail : k′ ∈ us → k ≢ k′
-    ne-tail m e = ∉w (∈-sym e m)
+    ne-tail m e = ∉w (subst (λ z → z ∈ us) (sym e) m)
 
     F′ : k′ ∈ k ∷ us → update f k v k′ ≢ default
-    F′ here      = λ eq → v≢d (sym (trans (sym eq) update-same))
+    F′ (here refl) = λ eq → v≢d (sym (trans (sym eq) update-same))
     F′ (there m) = λ eq → fst (fs {k′}) m (trans (sym (update-no (ne-tail m))) eq)
 
     S′ : k′ ∉ k ∷ us → update f k v k′ ≡ default
