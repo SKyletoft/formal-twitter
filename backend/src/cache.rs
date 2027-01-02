@@ -195,10 +195,10 @@ mod tests {
 		}
 		// Every key still inside the map must return its last value.
 		for (k, v) in &last {
-			if let Some(got) = map.get(k) {
-				if got != v {
-					return false;
-				}
+			if let Some(got) = map.get(k)
+				&& got != v
+			{
+				return false;
 			}
 		}
 		true
@@ -213,8 +213,8 @@ mod tests {
 		let before = map.len();
 		let mut removed = 0;
 		for (k, _) in &ops {
-			if map.get(&k).is_some() {
-				map.remove(&k);
+			if map.get(k).is_some() {
+				map.remove(k);
 				removed += 1;
 			}
 		}
