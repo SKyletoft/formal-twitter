@@ -17,7 +17,8 @@ open import Data.String                              using (String)
 open import Data.Unit                                using (⊤; tt)
 open import Function                                 using (_∘_; _$_)
 open import Relation.Binary.PropositionalEquality    using (_≡_; _≢_; refl; sym;
-                                                             trans; cong; cong₂)
+                                                             trans; cong; cong₂;
+                                                             subst)
 open import Relation.Nullary                         using (¬_; Dec; yes; no)
 open import Relation.Nullary.Negation                 using (contradiction)
 
@@ -33,11 +34,14 @@ open import Helpers
 --                 script_end_to_end /
 --                 script_reply_to_private_post_is_private
 --                                           → the `Step` inversion theorems
---                 qc_expired_iff_extract_sid → expired-inversion below
+--                 qc_expired_iff_extract_sid → expired-inversion /
+--                                             expired-iff-invalid below
 --                 script_time_passes_revokes_expired_sessions
 --                                           → time-passes-inversion (TTL)
 --                 integration followers_only_visibility_over_the_network
 --                                           → publish-reply-inversion (new-reply)
+--                 integration old_session_survives_relogin
+--                                           → login-preserves-other-sessions
 --   model.rs       qc_extract_sid            → extract-sid lemmas below
 --   model.rs       qc_enum_roundtrip         → visibility lemmas below
 --   ids.rs         qc_ids_unique /
@@ -246,23 +250,31 @@ post-status-decidable deleted live    = no λ ()
 -- and result pin the constructor down, the lemma recovers the constructor's
 -- premises. The command/result indices rule out every other constructor, so the
 -- match is exhaustive with a single clause. `failed-access` (result `expired`)
--- is the only constructor that can fire for a session-less command; for a
--- command carrying a session id it fires exactly when that session is not
--- valid — the uniform `expired` outcome the Rust step returns (spec_tests
--- Action::ExpireAll and the invalid-session cases).
+-- is the only constructor that produces `expired`. Its premise is vacuous when
+-- `extract-sid` is `nothing`, so the spec permits `expired` for session-less
+-- commands too (see read-post-anon-inversion); the implementation refines
+-- that by running those commands' own transitions. For a command carrying a
+-- session id it fires exactly when that session is not valid — the uniform
+-- `expired` outcome the Rust step returns (spec_tests Action::ExpireAll, the
+-- invalid-session cases, and qc_expired_iff_extract_sid).
 ----------------------------------------------------------------------------------
 
 -- publish: creating a top-level post (spec_tests Action::Publish, no parent).
+-- The new post is `new-post username txt acct`: the posting account's default
+-- visibility, live, no parent, no likes or replies. The integration test
+-- restart_preserves_all_persisted_state pins the same default-visibility rule
+-- over HTTP.
 publish-post-inversion :
   ∀ {before after sid txt pid} →
   Step before (publish sid txt nothing) after (created-post pid) →
-  ∃[ acc ] ∃[ username ] ∃[ post ]
+  ∃[ acc ] ∃[ username ] ∃[ acct ] ∃[ post ]
     (ValidSession before sid acc username ×
      World.post-at before pid ≡ nothing ×
      World.post-at after pid ≡ just post ×
+     post ≡ new-post username txt acct ×
      pid ∷ World.newest-first before ≡ World.newest-first after)
-publish-post-inversion (successful-post vs pin le _) =
-  _ , _ , _ , vs , PostIsNew.was-absent pin , PostIsNew.is-present pin , le
+publish-post-inversion (successful-post {user = acct} vs pin le _) =
+  _ , _ , acct , _ , vs , PostIsNew.was-absent pin , PostIsNew.is-present pin , refl , le
 -- publish: replying to an existing post (spec_tests Action::Publish with a
 -- parent, and the fixed script script_reply_to_private_post_is_private).
 -- The reply is created via `new-reply`: its visibility is followers-only
@@ -549,6 +561,34 @@ expired-inversion :
   ¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username)
 expired-inversion (failed-access bad) eq = bad eq
 
+-- The iff for session-carrying commands: when `extract-sid cmd ≡ just sid`,
+-- the command expires exactly when `sid` is not a valid session in `before`
+-- (the converse is `failed-access`). This is the spec counterpart of the
+-- `qc_expired_iff_extract_sid` property on a fresh database. For commands
+-- with `extract-sid ≡ nothing` the `failed-access` premise is vacuously true
+-- (see read-post-anon-inversion and the spec note in spec_tests.rs); the
+-- implementation chooses the command's own transition instead of expiry.
+expired-iff-invalid :
+  ∀ {before cmd sid} →
+  extract-sid cmd ≡ just sid →
+  (Step before cmd before expired →
+     ¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username)) ×
+  (¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username) →
+     Step before cmd before expired)
+expired-iff-invalid {before} {cmd} {sid} eq = forward , backward
+  where
+    forward : Step before cmd before expired →
+      ¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username)
+    forward st = expired-inversion st eq
+
+    backward : ¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username) →
+      Step before cmd before expired
+    backward no-valid = failed-access (λ {sid'} eq' → λ w →
+      no-valid (subst
+        (λ s → ∃[ acc ] ∃[ username ] ValidSession before s acc username)
+        (just-injective (trans (sym eq') eq))
+        w))
+
 ----------------------------------------------------------------------------------
 -- The outcome mapping (mirrors http.rs qc_outcome_to_res): the implementation
 -- transcribes the spec's `to-output` (Interface.agda) — every Result maps to
@@ -630,12 +670,12 @@ login-preserves-other-sessions {_} {_} {_} {_} {_} {other} {pid} {u1} {u2}
 -- abstract models of the Rust internals: the TTL/LRU cache as a most-recently-
 -- used-first list truncated at its capacity, the database as a persisted list
 -- that survives a reentrant open, and the connection pool as a conserved count.
--- The wall-clock TTL itself (cache.rs qc_expiry) and key removal (qc_remove)
--- are empirical behaviours of the Rust map; the spec-level content they protect
--- — that the map stays bounded and that a write is visible at the front — is
--- what is proven here. The eviction *order* (cache.rs qc_lru_order) is modelled
--- by `refresh` below: a read hit must move the entry to the front, so the next
--- eviction spares it.
+-- The wall-clock TTL itself (cache.rs qc_expiry) is empirical behaviour of
+-- the Rust map; the spec-level content it protects — that the map stays
+-- bounded and that a write is visible at the front — is what is proven here.
+-- Key removal (cache.rs qc_remove) is modelled by the `drop-key` lemmas below,
+-- and the eviction *order* (cache.rs qc_lru_order) by `refresh`: a read hit
+-- must move the entry to the front, so the next eviction spares it.
 ----------------------------------------------------------------------------------
 
 -- length (take n xs) ≤ n: the structural reason a bounded cache never exceeds

@@ -684,12 +684,19 @@ fn with_dead_session(cmd: &Command) -> Command {
 	}
 }
 
-/// Property: `failed-access` is the only route to `expired`, and it fires
-/// exactly for commands whose extracted session id is not valid: a command
-/// carrying a never-issued session always expires, and a command carrying
-/// no session never does. This ties `extract_sid` to the behaviour of
-/// `step` on a fresh database (register succeeds, login fails, and nothing
-/// else can produce `expired`).
+/// Property: on a fresh database `expired` is returned exactly for commands
+/// that carry a session id (none can be valid there): a command carrying a
+/// never-issued session always expires, and a command carrying no session
+/// never does. This ties `extract_sid` to the behaviour of `step` (register
+/// succeeds, login fails, anonymous reads/timelines proceed, time-passes
+/// succeeds).
+///
+/// Spec note: `failed-access`'s premise is vacuously true when `extract-sid`
+/// is `nothing`, so the spec also permits `expired` for session-less
+/// commands. The implementation deliberately refines that by running the
+/// command's own transition when there is no session id; this property pins
+/// that choice. `expired-inversion` / `expired-iff-invalid` in ImplProofs.agda
+/// cover the session-carrying direction.
 #[quickcheck]
 fn qc_expired_iff_extract_sid(cmd: Command) -> bool {
 	let (state, dir) = fresh_state();
