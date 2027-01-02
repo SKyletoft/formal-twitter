@@ -521,18 +521,22 @@ impl AppState {
 
 	/// `get-personal-timeline`: `take n` of the newest-first list filtered by
 	/// readability and followed-author — i.e. live posts by followed users.
+	/// The JOIN drives the query from the follower's (small) follow list into
+	/// the posts (author, seq DESC) index: the same set as the spec's
+	/// `filterᵇ∘filter` composition, but a reader following nobody — or only
+	/// ghosts — costs O(follows) instead of scanning the whole posts table.
+	/// `follows` has a (follower, followee) primary key, so the join never
+	/// duplicates a post.
 	fn read_personal_timeline(&self, sid: SessionId, n: u64) -> Outcome {
 		let user = match self.session_user(sid) {
 			Some(u) => u,
 			None => return Outcome::Expired,
 		};
 		let mut conn = self.db.conn();
-		let followed = follows::table
-			.filter(follows::follower.eq(&user))
-			.select(follows::followee);
 		let ids: Vec<String> = posts::table
+			.inner_join(follows::table.on(posts::author.eq(follows::followee)))
+			.filter(follows::follower.eq(&user))
 			.filter(posts::status.eq(PostStatus::Live.to_db()))
-			.filter(posts::author.eq_any(followed))
 			.order(posts::seq.desc())
 			.limit(clamp_limit(n))
 			.select(posts::id)
@@ -541,7 +545,11 @@ impl AppState {
 		Outcome::ReturnedTimeline(ids.into_iter().filter_map(|s| s.parse().ok()).collect())
 	}
 
-	/// `get-private-global-timeline` / `get-public-global-timeline`.
+	/// `get-private-global-timeline` / `get-public-global-timeline`. The OR
+	/// predicate compiles to a SQLite MULTI-INDEX OR over idx_posts_public —
+	/// both branches seek into the index instead of scanning newest-first,
+	/// so latency does not grow with the posts table when readable posts are
+	/// sparse.
 	fn read_global_timeline(&self, msid: Option<SessionId>, n: u64) -> Outcome {
 		let mut conn = self.db.conn();
 		let ids: Vec<String> = match msid {

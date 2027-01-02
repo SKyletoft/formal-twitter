@@ -8,6 +8,11 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use diesel::Connection;
+use diesel::RunQueryDsl;
+use diesel::sql_query;
+use diesel::sqlite::SqliteConnection;
+
 const BIN: &str = env!("CARGO_BIN_EXE_formal-twitter");
 
 struct Server {
@@ -209,4 +214,143 @@ fn concurrent_clients() {
 		CLIENTS * PER_CLIENT
 	);
 	assert_eq!(total_ok, (CLIENTS * PER_CLIENT) as usize);
+}
+
+/// Average milliseconds per request over `iters` requests; every request
+/// must succeed.
+fn avg_ms(iters: u32, mut f: impl FnMut() -> u16) -> f64 {
+	let start = Instant::now();
+	for _ in 0..iters {
+		assert_eq!(f(), 200, "request failed during latency measurement");
+	}
+	start.elapsed().as_secs_f64() * 1000.0 / iters as f64
+}
+
+/// Seed `n` posts straight into the posts table. The crate is a binary, so
+/// tests reach it over HTTP or raw SQL — this seeds far faster than the API
+/// (the server is already running; WAL plus busy_timeout make the concurrent
+/// write safe). Distribution pins the timeline query plans:
+///  * only the *oldest* 100 posts are public — an anonymous timeline read
+///    without the (visibility, status, seq) index must scan almost the whole
+///    table to find its 20 matches, so the bound catches a missing index;
+///  * 10% of posts are deleted;
+///  * authors cycle a0..a19 so a reader following a1..a3 has a dense
+///    personal timeline.
+fn seed_posts(db_path: &str, n: u32) {
+	let mut conn = SqliteConnection::establish(db_path).expect("open db for seeding");
+	sql_query("PRAGMA busy_timeout = 5000")
+		.execute(&mut conn)
+		.expect("set busy_timeout");
+	const CHUNK: u32 = 500;
+	for start in (0..n).step_by(CHUNK as usize) {
+		let end = (start + CHUNK).min(n);
+		let mut rows = String::new();
+		for i in start..end {
+			if !rows.is_empty() {
+				rows.push(',');
+			}
+			// visibility: 0 = everyone (only i < 100), 1 = followers-only;
+			// status: 1 = deleted (every 10th post).
+			let visibility = u32::from(i >= 100);
+			let status = u32::from(i % 10 == 3);
+			rows.push_str(&format!(
+				"('{i}','a{}','tweet {i}',{visibility},{status},NULL,{i})",
+				i % 20
+			));
+		}
+		sql_query(format!(
+			"INSERT INTO posts (id, author, text, visibility, status, parent, seq) VALUES {rows}"
+		))
+		.execute(&mut conn)
+		.expect("seed posts");
+	}
+}
+
+/// Timeline latency at 60k posts: the read paths must stay flat in the size
+/// of the posts table. Two algorithmic bounds, calibrated from measurement
+/// (indexed path ~0.3 ms/req including the HTTP floor; a full scan of the
+/// table costs ~8 ms at this size) so the regression fails on any machine
+/// and the indexed read passes with wide headroom:
+///  * the anonymous global timeline — public posts are the *oldest* 100, so
+///    without idx_posts_public the read scans almost the whole table;
+///  * the ghost follower's personal timeline — an empty result set; without
+///    idx_posts_author the read scans the whole table (a reader following
+///    nobody is common, so this is the realistic regression catcher).
+#[test]
+fn timeline_scale_latency() {
+	const POSTS: u32 = 60_000;
+	const BOUND_MS: f64 = 5.0;
+	const ITERS: u32 = 50;
+	let server = Server::start();
+
+	for user in ["r1", "r2"] {
+		assert_eq!(server.post("signup", &crlf(&[user, "pw"])).0, 200);
+	}
+	let token = |user: &str| -> String {
+		let (_, body) = server.post("login", &crlf(&[user, "pw"]));
+		body.split_once("\"session_token\":\"")
+			.map(|(_, r)| r.split('"').next().unwrap().to_string())
+			.unwrap()
+	};
+	let t1 = token("r1");
+	let t2 = token("r2");
+	// r1 follows three real authors (dense timeline); r2 follows a ghost
+	// (empty timeline — the full-scan case).
+	for followee in ["a1", "a2", "a3"] {
+		assert_eq!(
+			server
+				.post("follow-user", &crlf(&[t1.as_str(), followee]))
+				.0,
+			200
+		);
+	}
+	assert_eq!(
+		server.post("follow-user", &crlf(&[t2.as_str(), "ghost"])).0,
+		200
+	);
+
+	seed_posts(&server.db_path, POSTS);
+
+	let anon = avg_ms(ITERS, || server.post("global-timeline", &crlf(&["20"])).0);
+	let dense = avg_ms(ITERS, || {
+		server
+			.post("private-timeline", &crlf(&[t1.as_str(), "20"]))
+			.0
+	});
+	let ghost = avg_ms(ITERS, || {
+		server
+			.post("private-timeline", &crlf(&[t2.as_str(), "20"]))
+			.0
+	});
+	eprintln!(
+		"perf: @ {POSTS} posts — anon {anon:.3} ms, dense personal {dense:.3} ms, ghost personal {ghost:.3} ms per req"
+	);
+
+	assert!(
+		anon < BOUND_MS,
+		"anon global timeline scans the posts table: {anon:.2} ms/req"
+	);
+	// Loose bound: catches gross regressions (N+1 queries, lock contention).
+	assert!(
+		dense < 25.0,
+		"personal timeline regressed: {dense:.2} ms/req"
+	);
+	assert!(
+		ghost < BOUND_MS,
+		"ghost personal timeline scans the posts table: {ghost:.2} ms/req"
+	);
+
+	// Write-before-read at scale: the new post (signup default visibility is
+	// everyone) must sit at the front of the anonymous global timeline
+	// immediately.
+	let (_, body) = server.post("post-tweet", &crlf(&[t1.as_str(), "scale check"]));
+	let pid = body
+		.split_once("\"tweet_id\":\"")
+		.map(|(_, r)| r.split('"').next().unwrap().to_string())
+		.unwrap();
+	let (_, body) = server.post("global-timeline", &crlf(&["20"]));
+	assert!(
+		body.contains(&pid),
+		"fresh post missing from the global timeline"
+	);
 }

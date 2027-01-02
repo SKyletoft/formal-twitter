@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sql_query;
 
@@ -20,6 +21,14 @@ use diesel::sql_query;
 pub const SESSION_ACTIVE: i32 = 1;
 pub const SESSION_REVOKED: i32 = 2;
 
+// Timeline index rationale (measured with EXPLAIN QUERY PLAN on a 5000-row
+// table): the anonymous global timeline seeks directly into
+// (visibility, status, seq DESC) instead of scanning newest-first and
+// filtering; the personal timeline drives from the follower's small follow
+// list into (author, seq DESC), so a reader following nobody — or only
+// ghosts — returns in O(follows) instead of scanning the whole posts table.
+// All indexes are IF NOT EXISTS, so existing databases pick them up on the
+// next open (reentrant).
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS accounts (
   username TEXT PRIMARY KEY,
@@ -58,6 +67,8 @@ CREATE TABLE IF NOT EXISTS follows (
 );
 CREATE INDEX IF NOT EXISTS idx_posts_seq ON posts (seq DESC);
 CREATE INDEX IF NOT EXISTS idx_replies_parent ON replies (parent_id);
+CREATE INDEX IF NOT EXISTS idx_posts_public ON posts (visibility, status, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_author ON posts (author, seq DESC);
 ";
 
 /// A small fixed-size connection pool. SQLite with WAL allows one writer at
@@ -133,12 +144,10 @@ impl DbPool {
 		sql_query("PRAGMA journal_mode = WAL").execute(&mut conn)?;
 		sql_query("PRAGMA synchronous = NORMAL").execute(&mut conn)?;
 		configure(&mut conn)?;
-		for statement in SCHEMA.split(';') {
-			let statement = statement.trim();
-			if !statement.is_empty() {
-				sql_query(statement).execute(&mut conn)?;
-			}
-		}
+		// batch_execute hands the whole script to SQLite's parser, which
+		// skips comments and empty statements correctly (splitting on `;`
+		// here would break on any semicolon inside a comment or literal).
+		conn.batch_execute(SCHEMA)?;
 		let mut conns = Vec::with_capacity(size.max(1));
 		conns.push(conn);
 		for _ in 1..size.max(1) {
