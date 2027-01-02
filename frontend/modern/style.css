@@ -112,19 +112,23 @@ h1.wordmark a {
 .view-switch-link {
 	display: inline-flex;
 	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 20px;
+	height: 20px;
 	color: var(--muted);
-	font-size: 0.875rem;
-	white-space: nowrap;
-	text-decoration: none;
-	border: 1px solid var(--border);
-	border-radius: 0.375rem;
-	padding: 0.25rem 0.625rem;
+	border-radius: 4px;
 }
 
 .view-switch-link:hover,
 .view-switch-link:focus-visible {
 	color: var(--text);
-	border-color: var(--muted);
+}
+
+.view-switch-link svg {
+	display: block;
+	width: 20px;
+	height: 20px;
 }
 
 .session {
