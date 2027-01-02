@@ -558,7 +558,7 @@ open import Interface
          timeline; session-token; login-error; signup-error; tweet;
          LoginToken; TweetId; _≟ₜ_; _≟ₗ_)
 
-open import Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_ as TwIt
+import Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_ as TwIt
 
 to-output-success : to-output TwIt.success ≡ ok
 to-output-success = refl
@@ -592,6 +592,25 @@ to-output-returned-post :
   to-output (TwIt.returned-post author txt likes replies)
     ≡ tweet author txt likes replies
 to-output-returned-post author txt likes replies = refl
+
+----------------------------------------------------------------------------------
+-- Re-login and old sessions (mirrors the integration test
+-- old_session_survives_relogin): the spec's `login` constructor frames every
+-- other session — `sid ≢ other-sid → session-at before other ≡ after other` —
+-- so issuing a new session leaves existing ones untouched: an old token
+-- survives a re-login. The implementation inserts a new session row and leaves
+-- existing rows alone, so the old token stays usable, exactly as the spec
+-- says.
+----------------------------------------------------------------------------------
+
+login-preserves-other-sessions :
+  ∀ {before after username passwd sid other pid u1 u2} →
+  Step before (authenticate username passwd) after (issued-session sid) →
+  sid ≢ other →
+  World.session-at before other ≡ World.session-at after other
+login-preserves-other-sessions {_} {_} {_} {_} {_} {other} {pid} {u1} {u2}
+  (login _ _ _ _ frame _) neq =
+  proj₁ (frame {other} {pid} {u1} {u2} neq)
 ----------------------------------------------------------------------------------
 -- Bounded-cache, database, and pool model lemmas (mirror cache.rs and db.rs).
 --
@@ -652,7 +671,8 @@ put-at-cons n e cs = refl
 -- arity. A body with fewer or more lines than the endpoint expects is
 -- malformed; extra lines are never silently dropped. `parse-strict` is the
 -- model the test checks the Rust parser against: it accepts exactly the
--- well-formed bodies of the given arity and nothing else.
+-- well-formed bodies of the given arity and nothing else. The integration
+-- test extra_lines_are_rejected checks every endpoint over the wire.
 ----------------------------------------------------------------------------------
 
 parse-strict : Nat → List String → Maybe (List String)

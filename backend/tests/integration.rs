@@ -513,6 +513,29 @@ fn extra_lines_are_rejected() {
 }
 
 #[test]
+fn old_session_survives_relogin() {
+	// The spec's `login` constructor frames every other session: issuing a
+	// new session leaves existing ones untouched, so an old token survives a
+	// re-login (Twitter.agda, mirrored by login-preserves-other-sessions in
+	// ImplProofs.agda). The implementation inserts a new session row and
+	// leaves existing rows alone, so the old token stays usable.
+	let server = Server::start();
+	let (_, _) = server.post("signup", &crlf_body(&["old", "pw"]));
+	let (_, body) = server.post("login", &crlf_body(&["old", "pw"]));
+	let t1 = json_field(&body, "session_token");
+	let (_, body) = server.post("login", &crlf_body(&["old", "pw"]));
+	let t2 = json_field(&body, "session_token");
+	assert_ne!(t1, t2, "each login issues a fresh session");
+
+	// The old token still works...
+	let (status, _) = server.post("post-tweet", &crlf_body(&[&t1, "from the old session"]));
+	assert_eq!(status, 200, "the old session must survive a re-login");
+	// ...and so does the new one.
+	let (status, _) = server.post("post-tweet", &crlf_body(&[&t2, "from the new session"]));
+	assert_eq!(status, 200);
+}
+
+#[test]
 fn restart_reuses_existing_database() {
 	let mut server = Server::start();
 
