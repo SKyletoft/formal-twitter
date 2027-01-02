@@ -72,10 +72,13 @@ mod tests {
 	/// `second == first + 1`; a CSPRNG makes that happen for at most a
 	/// negligible fraction of the 63 pairs drawn here.
 	#[quickcheck]
-	fn qc_ids_not_sequential(_seed: u8) -> bool {
-		const N: usize = 64;
-		let mut ids = Vec::with_capacity(N);
-		for _ in 0..N {
+	fn qc_ids_not_sequential(seed: u8) -> bool {
+		// Vary the run length with the seed: a counter generator would show
+		// consecutive increments at any length, and different lengths exercise
+		// different allocation/draw paths.
+		let n = 64 + usize::from(seed);
+		let mut ids = Vec::with_capacity(n);
+		for _ in 0..n {
 			ids.push(SessionId::new());
 		}
 		let consecutive_increments = ids

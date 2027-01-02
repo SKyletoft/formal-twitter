@@ -200,24 +200,27 @@ mod tests {
 		dir.join("test.sqlite")
 	}
 
-	/// Open a fresh database, write an account, then reopen the same file:
-	/// the schema is kept and the data survives.
-	fn reentrant_roundtrip(path: &Path) -> bool {
+	/// Open a fresh database, write `users + 1` accounts, then reopen the
+	/// same file: the schema is kept and every record survives.
+	fn reentrant_roundtrip(path: &Path, users: u8) -> bool {
+		let n = usize::from(users) + 1;
 		let pool = match DbPool::open(path, 2) {
 			Ok(p) => p,
 			Err(_) => return false,
 		};
 		{
 			let mut conn = pool.conn();
-			let inserted = diesel::insert_into(accounts::table)
-				.values((
-					accounts::username.eq("u"),
-					accounts::password.eq("p"),
-					accounts::default_visibility.eq(0),
-				))
-				.execute(&mut *conn);
-			if inserted.is_err() {
-				return false;
+			for i in 0..n {
+				let inserted = diesel::insert_into(accounts::table)
+					.values((
+						accounts::username.eq(format!("u{i}")),
+						accounts::password.eq("p"),
+						accounts::default_visibility.eq(0),
+					))
+					.execute(&mut *conn);
+				if inserted.is_err() {
+					return false;
+				}
 			}
 		}
 		// Reopen over the existing database: schema is kept, data survives.
@@ -227,7 +230,7 @@ mod tests {
 		};
 		let mut conn = pool2.conn();
 		let count: i64 = accounts::table.count().get_result(&mut *conn).unwrap_or(-1);
-		count == 1
+		count == n as i64
 	}
 
 	/// More threads than connections: every thread gets a connection and
@@ -254,11 +257,13 @@ mod tests {
 	}
 
 	/// Property: opening a fresh database creates the schema, writing works,
-	/// and reopening the same file (reentrancy) preserves the data.
+	/// and reopening the same file (reentrancy) preserves the data. The seed
+	/// varies how many records are written before the reopen, so the runs are
+	/// not identical.
 	#[quickcheck]
-	fn qc_reentrant_open(_seed: u32) -> bool {
+	fn qc_reentrant_open(seed: u32) -> bool {
 		let path = temp_db("reentrant");
-		let result = reentrant_roundtrip(&path);
+		let result = reentrant_roundtrip(&path, (seed % 8) as u8);
 		let _ = std::fs::remove_dir_all(path.parent().expect("temp db has a parent"));
 		result
 	}

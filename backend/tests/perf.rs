@@ -46,9 +46,12 @@ impl Server {
 			port,
 			db_path,
 		};
+		// A bare TCP connect only proves the listener exists; probe with a
+		// real request (as the integration suite does) so the server is
+		// actually serving before the first measurement.
 		let deadline = Instant::now() + Duration::from_secs(20);
 		loop {
-			if TcpStream::connect(("127.0.0.1", server.port)).is_ok() {
+			if probe_ready(server.port) {
 				break;
 			}
 			assert!(Instant::now() < deadline, "server never became ready");
@@ -101,6 +104,26 @@ fn crlf(lines: &[&str]) -> String {
 	let mut s = lines.join("\r\n");
 	s.push_str("\r\n");
 	s
+}
+
+/// One readiness probe: a real HTTP request whose transient IO errors
+/// (reset/refused while the server is coming up) count as "not ready".
+/// Any complete HTTP response proves the server is serving.
+fn probe_ready(port: u16) -> bool {
+	let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+		return false;
+	};
+	let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+	let request = "POST /api/post-tweet HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+	if stream.write_all(request.as_bytes()).is_err() {
+		return false;
+	}
+	let mut raw = Vec::new();
+	if stream.read_to_end(&mut raw).is_err() {
+		return false;
+	}
+	let _ = stream.shutdown(Shutdown::Both);
+	raw.starts_with(b"HTTP/1.1 ")
 }
 
 /// Writes must reach the database before they are served: every timed
