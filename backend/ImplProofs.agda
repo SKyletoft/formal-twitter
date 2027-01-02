@@ -537,6 +537,61 @@ expired-inversion :
   extract-sid cmd ≡ just sid →
   ¬ (∃[ acc ] ∃[ username ] ValidSession before sid acc username)
 expired-inversion (failed-access bad) eq = bad eq
+
+----------------------------------------------------------------------------------
+-- The outcome mapping (mirrors http.rs qc_outcome_to_res): the implementation
+-- transcribes the spec's `to-output` (Interface.agda) — every Result maps to
+-- exactly the documented Response, which `to-response` then renders — and the
+-- test checks the Rust transcription (status codes, bodies, no-store flags)
+-- against this table. Each clause below is exactly the spec's clause.
+--
+-- Interface instantiates Twitter with its own Nat-based ids; ImplProofs stays
+-- parameterised over the server's u128-backed ids. So Interface's own names
+-- (to-output and the Response constructors) are imported unqualified, and its
+-- Twitter instantiation is re-opened under an alias to reach the Result
+-- constructors it feeds to `to-output` — no name collides with the main
+-- parameterisation.
+----------------------------------------------------------------------------------
+
+open import Interface
+  using (to-output; ok; permission-error; outdated-login-token; tweet-id;
+         timeline; session-token; login-error; signup-error; tweet;
+         LoginToken; TweetId; _≟ₜ_; _≟ₗ_)
+
+open import Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_ as TwIt
+
+to-output-success : to-output TwIt.success ≡ ok
+to-output-success = refl
+
+to-output-denied : to-output TwIt.denied ≡ permission-error
+to-output-denied = refl
+
+to-output-expired : to-output TwIt.expired ≡ outdated-login-token
+to-output-expired = refl
+
+to-output-login-failed : to-output TwIt.login-failed ≡ login-error
+to-output-login-failed = refl
+
+to-output-signup-failed : to-output TwIt.signup-failed ≡ signup-error
+to-output-signup-failed = refl
+
+to-output-timeline : ∀ (xs : List TweetId) →
+  to-output (TwIt.returned-timeline xs) ≡ timeline xs
+to-output-timeline xs = refl
+
+to-output-session : ∀ (tk : LoginToken) →
+  to-output (TwIt.issued-session tk) ≡ session-token tk
+to-output-session tk = refl
+
+to-output-post : ∀ (pid : TweetId) →
+  to-output (TwIt.created-post pid) ≡ tweet-id pid
+to-output-post pid = refl
+
+to-output-returned-post :
+  ∀ (author txt : String) (likes : Nat) (replies : List TweetId) →
+  to-output (TwIt.returned-post author txt likes replies)
+    ≡ tweet author txt likes replies
+to-output-returned-post author txt likes replies = refl
 ----------------------------------------------------------------------------------
 -- Bounded-cache, database, and pool model lemmas (mirror cache.rs and db.rs).
 --
