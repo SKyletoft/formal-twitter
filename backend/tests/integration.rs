@@ -36,35 +36,44 @@ impl Server {
 	/// `session_ttl` passes `--session-ttl` so a test can observe session
 	/// expiry without waiting for the default half-hour.
 	fn start_with(port: u16, frontend: &str, session_ttl: Option<u64>) -> Server {
-		let db_path = format!("/tmp/formal-twitter-it-{}.sqlite", port);
-		let db_wal = format!("{db_path}-wal");
-		let db_shm = format!("{db_path}-shm");
-		for p in [&db_path, &db_wal, &db_shm] {
-			let _ = std::fs::remove_file(p);
+		// free_port() has an inherent TOCTOU race — the port can be taken
+		// between dropping the probe listener and the child binding it — so
+		// retry on a fresh port if the server dies before serving.
+		for attempt in 0..3 {
+			let port = if attempt == 0 { port } else { free_port() };
+			let db_path = format!("/tmp/formal-twitter-it-{}.sqlite", port);
+			let db_wal = format!("{db_path}-wal");
+			let db_shm = format!("{db_path}-shm");
+			for p in [&db_path, &db_wal, &db_shm] {
+				let _ = std::fs::remove_file(p);
+			}
+			let mut cmd = Command::new(BIN);
+			cmd.arg("--db")
+				.arg(&db_path)
+				.arg("--port")
+				.arg(port.to_string())
+				// No frontend directory exists by default; the loader skips
+				// missing files, so the API still serves.
+				.arg("--frontend")
+				.arg(frontend)
+				.stdout(Stdio::null())
+				.stderr(Stdio::null());
+			if let Some(ttl) = session_ttl {
+				cmd.arg("--session-ttl").arg(ttl.to_string());
+			}
+			let child = cmd.spawn().expect("spawn server");
+			let mut server = Server {
+				child,
+				port,
+				db_path,
+				frontend: frontend.to_string(),
+			};
+			if server.wait_ready().is_ok() {
+				return server;
+			}
+			server.stop();
 		}
-		let mut cmd = Command::new(BIN);
-		cmd.arg("--db")
-			.arg(&db_path)
-			.arg("--port")
-			.arg(port.to_string())
-			// No frontend directory exists by default; the loader skips
-			// missing files, so the API still serves.
-			.arg("--frontend")
-			.arg(frontend)
-			.stdout(Stdio::null())
-			.stderr(Stdio::null());
-		if let Some(ttl) = session_ttl {
-			cmd.arg("--session-ttl").arg(ttl.to_string());
-		}
-		let child = cmd.spawn().expect("spawn server");
-		let mut server = Server {
-			child,
-			port,
-			db_path,
-			frontend: frontend.to_string(),
-		};
-		server.wait_ready();
-		server
+		panic!("server never became ready on any of the attempted ports");
 	}
 
 	fn restart(&mut self) {
@@ -80,7 +89,8 @@ impl Server {
 			.stderr(Stdio::null())
 			.spawn()
 			.expect("respawn server");
-		self.wait_ready();
+		self.wait_ready()
+			.expect("the respawned server did not become ready");
 	}
 
 	fn stop(&mut self) {
@@ -88,15 +98,20 @@ impl Server {
 		let _ = self.child.wait();
 	}
 
-	fn wait_ready(&mut self) {
+	/// Wait until the server is actually serving. A bare TCP connect only
+	/// proves the listener exists, so probe with a real request. Returns
+	/// `Err` if the server dies before serving (e.g. the port was taken in
+	/// the `free_port` race), so the caller can retry on a fresh port.
+	fn wait_ready(&mut self) -> Result<(), ()> {
 		let deadline = std::time::Instant::now() + Duration::from_secs(20);
 		loop {
-			// A raw TCP connect only proves the listener exists; probe with
-			// a real request so the server is actually serving.
 			if let Ok((status, _, _)) = self.try_post("post-tweet", "")
 				&& status != 0
 			{
-				return;
+				return Ok(());
+			}
+			if self.child.try_wait().ok().flatten().is_some() {
+				return Err(());
 			}
 			assert!(
 				std::time::Instant::now() < deadline,

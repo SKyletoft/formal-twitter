@@ -23,41 +23,51 @@ struct Server {
 
 impl Server {
 	fn start() -> Server {
-		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-		let port = listener.local_addr().unwrap().port();
-		drop(listener);
-		let db_path = format!("/tmp/formal-twitter-perf-{}.sqlite", port);
-		for suffix in ["", "-wal", "-shm"] {
-			let _ = std::fs::remove_file(format!("{db_path}{suffix}"));
-		}
-		let child = Command::new(BIN)
-			.arg("--db")
-			.arg(&db_path)
-			.arg("--port")
-			.arg(port.to_string())
-			.arg("--frontend")
-			.arg("/tmp/formal-twitter-perf-no-frontend")
-			.stdout(Stdio::null())
-			.stderr(Stdio::null())
-			.spawn()
-			.expect("spawn server");
-		let server = Server {
-			child,
-			port,
-			db_path,
-		};
-		// A bare TCP connect only proves the listener exists; probe with a
-		// real request (as the integration suite does) so the server is
-		// actually serving before the first measurement.
-		let deadline = Instant::now() + Duration::from_secs(20);
-		loop {
-			if probe_ready(server.port) {
-				break;
+		// The port probe has an inherent TOCTOU race — the port can be taken
+		// between the probe bind and the child binding it — so retry on a
+		// fresh port if the server dies before serving.
+		for _ in 0..3 {
+			let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+			let port = listener.local_addr().unwrap().port();
+			drop(listener);
+			let db_path = format!("/tmp/formal-twitter-perf-{}.sqlite", port);
+			for suffix in ["", "-wal", "-shm"] {
+				let _ = std::fs::remove_file(format!("{db_path}{suffix}"));
 			}
-			assert!(Instant::now() < deadline, "server never became ready");
-			std::thread::sleep(Duration::from_millis(50));
+			let child = Command::new(BIN)
+				.arg("--db")
+				.arg(&db_path)
+				.arg("--port")
+				.arg(port.to_string())
+				.arg("--frontend")
+				.arg("/tmp/formal-twitter-perf-no-frontend")
+				.stdout(Stdio::null())
+				.stderr(Stdio::null())
+				.spawn()
+				.expect("spawn server");
+			let mut server = Server {
+				child,
+				port,
+				db_path,
+			};
+			// A bare TCP connect only proves the listener exists; probe with
+			// a real request (as the integration suite does) so the server
+			// is actually serving before the first measurement.
+			let deadline = Instant::now() + Duration::from_secs(20);
+			loop {
+				if probe_ready(server.port) {
+					return server;
+				}
+				// The server died before serving: retry on a fresh port
+				// (the Drop impl cleans up the files).
+				if server.child.try_wait().ok().flatten().is_some() {
+					break;
+				}
+				assert!(Instant::now() < deadline, "server never became ready");
+				std::thread::sleep(Duration::from_millis(50));
+			}
 		}
-		server
+		panic!("perf server never became ready on any attempted port");
 	}
 
 	fn post(&self, path: &str, body: &str) -> (u16, String) {
@@ -175,7 +185,9 @@ fn write_then_read_throughput() {
 }
 
 /// A burst of concurrent clients must not deadlock or corrupt state:
-/// the database stays consistent and every request completes.
+/// the database stays consistent and every request completes. Each client
+/// gets its own account, so the burst exercises concurrent writes across
+/// accounts, not just one session row.
 #[test]
 fn concurrent_clients() {
 	const CLIENTS: u32 = 8;
@@ -183,18 +195,22 @@ fn concurrent_clients() {
 	static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 	let server = Server::start();
 
-	assert_eq!(server.post("signup", &crlf(&["burst", "pw"])).0, 200);
-	let (_, body) = server.post("login", &crlf(&["burst", "pw"]));
-	let token = body
-		.split_once("\"session_token\":\"")
-		.map(|(_, r)| r.split('"').next().unwrap().to_string())
-		.unwrap();
+	let tokens: Vec<String> = (0..CLIENTS)
+		.map(|c| {
+			let user = format!("burst{c}");
+			assert_eq!(server.post("signup", &crlf(&[&user, "pw"])).0, 200);
+			let (_, body) = server.post("login", &crlf(&[&user, "pw"]));
+			body.split_once("\"session_token\":\"")
+				.map(|(_, r)| r.split('"').next().unwrap().to_string())
+				.unwrap()
+		})
+		.collect();
 
 	let start = Instant::now();
 	let mut handles = Vec::new();
 	for c in 0..CLIENTS {
 		let port = server.port;
-		let token = token.clone();
+		let token = tokens[c as usize].clone();
 		handles.push(std::thread::spawn(move || {
 			let mut ok = 0;
 			for i in 0..PER_CLIENT {

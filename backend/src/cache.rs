@@ -300,20 +300,22 @@ mod tests {
 
 	/// Property: entries expire after the TTL elapses. A zero TTL means the
 	/// entry is already expired on read; with a real TTL the entry is served
-	/// before its deadline and gone after it.
+	/// before its deadline and gone after it. The seed varies the deadline so
+	/// the runs are not identical.
 	#[quickcheck]
-	fn qc_expiry(_seed: u8) -> bool {
+	fn qc_expiry(seed: u8) -> bool {
 		let mut zero: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_secs(0));
 		zero.put(1, 42);
 		if zero.get(&1).is_some() {
 			return false;
 		}
-		let mut map: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_millis(20));
+		let ttl = Duration::from_millis(20 + u64::from(seed % 16));
+		let mut map: TtlMap<u32, u32> = TtlMap::new(4, ttl);
 		map.put(1, 42);
 		if map.get(&1) != Some(&42) {
 			return false;
 		}
-		std::thread::sleep(Duration::from_millis(30));
+		std::thread::sleep(ttl + Duration::from_millis(10));
 		map.get(&1).is_none()
 	}
 }

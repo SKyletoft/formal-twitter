@@ -138,7 +138,7 @@ fn split_fields(body: &str) -> Vec<String> {
 /// arity. A body with fewer or more lines than the endpoint expects is
 /// malformed; extra lines are never silently dropped.
 fn parse_fields(body: &str, arity: usize) -> Option<Vec<String>> {
-	let lines = split_fields(&body);
+	let lines = split_fields(body);
 	if lines.len() == arity {
 		Some(lines)
 	} else {
@@ -559,7 +559,8 @@ mod tests {
 					"text": text,
 					"username": user,
 				});
-				well_formed(&r, Status::Ok, true) && body(&r) == expected.to_string()
+				let expected_text = expected.to_string();
+				well_formed(&r, Status::Ok, true) && body(&r) == expected_text
 			}
 	}
 }
