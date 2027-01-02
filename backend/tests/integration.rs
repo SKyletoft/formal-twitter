@@ -484,6 +484,35 @@ fn malformed_requests_are_rejected() {
 }
 
 #[test]
+fn extra_lines_are_rejected() {
+	// The wire grammar is exact: `to-request` (Interface.agda) emits precisely
+	// an endpoint's fields and `from-input` consumes them, and parsing is
+	// unvalidated on purpose — so a body with one line too many is malformed
+	// on every endpoint; extra lines are never silently dropped.
+	let server = Server::start();
+	let cases: &[(&str, &[&str])] = &[
+		("post-tweet", &["1", "hi", "extra"]),
+		("post-reply", &["1", "hi", "2", "extra"]),
+		("delete-tweet", &["1", "2", "extra"]),
+		("like-tweet", &["1", "2", "extra"]),
+		("unlike-tweet", &["1", "2", "extra"]),
+		("follow-user", &["1", "bob", "extra"]),
+		("unfollow-user", &["1", "bob", "extra"]),
+		("private-timeline", &["1", "5", "extra"]),
+		("logout", &["1", "extra"]),
+		("login", &["alice", "pw", "extra"]),
+		("signup", &["alice", "pw", "extra"]),
+		("get-tweet", &["1", "2", "extra"]),
+		("global-timeline", &["1", "5", "extra"]),
+	];
+	for (path, lines) in cases {
+		let (status, body) = server.post(path, &crlf_body(lines));
+		assert_eq!(status, 400, "{path} with an extra line: {body}");
+		assert_eq!(body, "{\"error\":\"bad_request\"}", "{path}");
+	}
+}
+
+#[test]
 fn restart_reuses_existing_database() {
 	let mut server = Server::start();
 

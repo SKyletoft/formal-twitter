@@ -47,6 +47,9 @@ open import Helpers
 --                 qc_open_rejects_garbage /
 --                 open_directory_fails       → the open-model lemmas below
 --   logic.rs       qc_hash_password          → the password-hash lemmas below
+--   http.rs        qc_parse_fields           → the parse-strict lemmas below
+--                 qc_parse_id_fields         → the id-encoding lemma above
+--                 qc_outcome_to_res          → the to-output lemmas below
 --
 -- The `CreateNew` contract (from Helpers) is: given the list `us` of used
 -- values, produce a new used list `us'` and a value `sid` that is fresh
@@ -585,6 +588,36 @@ put-at-cons n e cs = refl
 ≟Nat (suc n) (suc m) with ≟Nat n m
 ... | yes eq = yes (cong suc eq)
 ... | no  ne = no λ { refl → ne refl }
+
+----------------------------------------------------------------------------------
+-- The request wire grammar (mirrors http.rs qc_parse_fields): an endpoint's
+-- body is exactly its fields, CRLF-terminated — `to-request` (Interface.agda)
+-- emits precisely those and `from-input` consumes them, and parsing is
+-- "entirely unvalidated on purpose", so the server itself enforces the
+-- arity. A body with fewer or more lines than the endpoint expects is
+-- malformed; extra lines are never silently dropped. `parse-strict` is the
+-- model the test checks the Rust parser against: it accepts exactly the
+-- well-formed bodies of the given arity and nothing else.
+----------------------------------------------------------------------------------
+
+parse-strict : Nat → List String → Maybe (List String)
+parse-strict k xs with ≟Nat (length xs) k
+... | yes _ = just xs
+... | no  _ = nothing
+
+-- A well-formed body (exactly the endpoint's fields) parses to them.
+parse-strict-exact : ∀ k (xs : List String) →
+  length xs ≡ k → parse-strict k xs ≡ just xs
+parse-strict-exact k xs eq with ≟Nat (length xs) k
+... | yes _ = refl
+... | no  ne = ⊥-elim (ne eq)
+
+-- Any other line count — too few or too many — is rejected.
+parse-strict-rejects : ∀ k (xs : List String) →
+  length xs ≢ k → parse-strict k xs ≡ nothing
+parse-strict-rejects k xs ne with ≟Nat (length xs) k
+... | yes eq = ⊥-elim (ne eq)
+... | no  _  = refl
 
 -- Drop the entry with the given key (keys are unique in a cache, so this
 -- drops its single position).

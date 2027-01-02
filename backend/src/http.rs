@@ -121,19 +121,29 @@ pub fn outcome_to_res(outcome: Outcome) -> ApiRes {
 	}
 }
 
-/// Split a request body into its CRLF-separated lines. The spec's
+/// Split a request body into its CRLF-separated fields. The spec's
 /// `unlines-crlf` terminates every line, so a well-formed body ends with
 /// `\r\n`; a body without the trailing terminator is accepted too.
-fn parse_fields(body: &str, min: usize) -> Option<Vec<String>> {
+fn split_fields(body: &str) -> Vec<String> {
 	let mut lines: Vec<String> = body.split("\r\n").map(|s| s.to_string()).collect();
 	if lines.last().map(|l| l.is_empty()).unwrap_or(false) {
 		lines.pop();
 	}
-	if lines.len() < min {
-		return None;
+	lines
+}
+
+/// The wire grammar is exact: `to-request` (Interface.agda) emits precisely
+/// an endpoint's fields and `from-input` consumes them, and parsing is
+/// "entirely unvalidated on purpose" — so the server itself must enforce the
+/// arity. A body with fewer or more lines than the endpoint expects is
+/// malformed; extra lines are never silently dropped.
+fn parse_fields(body: &str, arity: usize) -> Option<Vec<String>> {
+	let lines = split_fields(&body);
+	if lines.len() == arity {
+		Some(lines)
+	} else {
+		None
 	}
-	lines.truncate(min);
-	Some(lines)
 }
 
 fn parse_token(s: &str) -> Option<SessionId> {
@@ -239,11 +249,7 @@ fn unfollow_user(body: String, state: &State<AppState>) -> ApiRes {
 /// One line: anonymous read of a tweet id. Two lines: token + tweet id.
 #[rocket::post("/api/get-tweet", data = "<body>")]
 fn get_tweet(body: String, state: &State<AppState>) -> ApiRes {
-	let lines: Vec<String> = body.split("\r\n").map(|s| s.to_string()).collect();
-	let mut lines = lines;
-	if lines.last().map(|l| l.is_empty()).unwrap_or(false) {
-		lines.pop();
-	}
+	let lines = split_fields(&body);
 	match lines.len() {
 		1 => match parse_post_id(&lines[0]) {
 			Some(pid) => run(state, Command::ReadPost(None, pid)),
@@ -260,10 +266,7 @@ fn get_tweet(body: String, state: &State<AppState>) -> ApiRes {
 /// One line: anonymous global timeline. Two lines: token + length.
 #[rocket::post("/api/global-timeline", data = "<body>")]
 fn global_timeline(body: String, state: &State<AppState>) -> ApiRes {
-	let mut lines: Vec<String> = body.split("\r\n").map(|s| s.to_string()).collect();
-	if lines.last().map(|l| l.is_empty()).unwrap_or(false) {
-		lines.pop();
-	}
+	let lines = split_fields(&body);
 	match lines.len() {
 		1 => match parse_nat(&lines[0]) {
 			Some(n) => run(state, Command::ReadGlobalTimeline(None, n)),
@@ -402,4 +405,161 @@ pub fn api_routes() -> Vec<rocket::Route> {
 		signup,
 		frontend,
 	]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use quickcheck_macros::quickcheck;
+
+	/// A well-formed body: every field CRLF-terminated.
+	fn body_of(fields: &[String]) -> String {
+		let mut s = fields.join("\r\n");
+		if !s.is_empty() {
+			s.push_str("\r\n");
+		}
+		s
+	}
+
+	/// Property: the parser enforces the exact wire arity — a body of exactly
+	/// `n` fields parses to them (with or without the trailing CRLF
+	/// terminator); one field too few or too many is malformed, and extra
+	/// lines are never silently dropped. The CRLF wire format cannot carry
+	/// `\r`/`\n` inside a field, so fields are drawn from a safe alphabet.
+	/// Mirrored by the `parse-strict` lemmas in ImplProofs.agda.
+	#[quickcheck]
+	fn qc_parse_fields(fields: Vec<u32>, extra: Vec<u32>) -> bool {
+		let fields: Vec<String> = fields.iter().map(|v| format!("f{}", v % 1000)).collect();
+		let n = fields.len();
+		let body = body_of(&fields);
+		// A well-formed body parses to exactly its fields, with or without
+		// the trailing terminator.
+		let exact = parse_fields(&body, n) == Some(fields.clone())
+			&& parse_fields(&fields.join("\r\n"), n) == Some(fields.clone());
+		// One field too few (and any arity above the line count) is malformed.
+		let short = (n == 0 || parse_fields(&fields[..n - 1].join("\r\n"), n).is_none())
+			&& parse_fields(&body, n + 1).is_none();
+		// One field too many is malformed.
+		let all = {
+			let mut all = fields.clone();
+			for v in extra.iter().take(3) {
+				all.push(format!("f{}", v % 1000));
+			}
+			all
+		};
+		let long = all.len() <= n || parse_fields(&body_of(&all), n).is_none();
+		exact && short && long
+	}
+
+	/// Property: session ids, post ids and timeline lengths round-trip
+	/// through their decimal wire representation, and clearly invalid fields
+	/// (non-numeric, negative, overflowing) are rejected before `step` sees
+	/// them. The round-trip is what makes the wire encoding injective
+	/// (`parse-inverts-injective` in ImplProofs.agda).
+	#[quickcheck]
+	fn qc_parse_id_fields(sid: u128, pid: u128, n: u64) -> bool {
+		parse_token(&sid.to_string()) == Some(SessionId(sid))
+			&& parse_post_id(&pid.to_string()) == Some(PostId(pid))
+			&& parse_nat(&n.to_string()) == Some(n)
+			&& parse_token("abc").is_none()
+			&& parse_token("").is_none()
+			&& parse_token("-1").is_none()
+			&& parse_token("12abc").is_none()
+			&& parse_token(&format!("{}0", u128::MAX)).is_none()
+			&& parse_post_id(&format!("{}0", u128::MAX)).is_none()
+			&& parse_nat(&format!("{}0", u64::MAX)).is_none()
+	}
+
+	/// Property: every outcome maps to the documented response — status,
+	/// body and no-store flag — exactly as Interface.agda's `to-output` /
+	/// `to-response` prescribe: ok, permission-error, outdated-login-token,
+	/// login-error, signup-error, tweet-id, session-token, timeline, tweet.
+	/// Ids travel as decimal strings, so they round-trip through the JSON.
+	/// Mirrored by the `to-output-*` lemmas in ImplProofs.agda.
+	#[quickcheck]
+	fn qc_outcome_to_res(
+		sid: u128,
+		pid: u128,
+		likes: u64,
+		timeline: Vec<u128>,
+		user: String,
+		text: String,
+	) -> bool {
+		let well_formed = |res: &ApiRes, code: Status, no_store: bool| {
+			res.status == code && res.no_store == no_store
+		};
+		let body = |res: &ApiRes| String::from_utf8_lossy(&res.body).into_owned();
+
+		// ok: 200, empty body, cacheable.
+		let ok = outcome_to_res(Outcome::Success);
+		well_formed(&ok, Status::Ok, false)
+			&& ok.body.is_empty()
+			// permission-error: 403 access_denied.
+			&& {
+				let r = outcome_to_res(Outcome::Denied);
+				well_formed(&r, Status::Forbidden, false)
+					&& body(&r) == "{\"error\":\"access_denied\"}"
+			}
+			// outdated-login-token: 401 session_expired.
+			&& {
+				let r = outcome_to_res(Outcome::Expired);
+				well_formed(&r, Status::Unauthorized, false)
+					&& body(&r) == "{\"error\":\"session_expired\"}"
+			}
+			// login-error: 401 login_failed.
+			&& {
+				let r = outcome_to_res(Outcome::LoginFailed);
+				well_formed(&r, Status::Unauthorized, false)
+					&& body(&r) == "{\"error\":\"login_failed\"}"
+			}
+			// signup-error: 400 signup_failed.
+			&& {
+				let r = outcome_to_res(Outcome::SignupFailed);
+				well_formed(&r, Status::BadRequest, false)
+					&& body(&r) == "{\"error\":\"signup_failed\"}"
+			}
+			// tweet-id: 200, the id as a decimal string, cacheable.
+			&& {
+				let r = outcome_to_res(Outcome::CreatedPost(PostId(pid)));
+				well_formed(&r, Status::Ok, false)
+					&& body(&r) == format!("{{\"tweet_id\":\"{pid}\"}}")
+			}
+			// session-token: 200, no-store.
+			&& {
+				let r = outcome_to_res(Outcome::IssuedSession(SessionId(sid)));
+				well_formed(&r, Status::Ok, true)
+					&& body(&r) == format!("{{\"session_token\":\"{sid}\"}}")
+			}
+			// timeline: 200, ids as decimal strings in order, no-store.
+			&& {
+				let ids: Vec<PostId> = timeline.iter().map(|v| PostId(*v)).collect();
+				let r = outcome_to_res(Outcome::ReturnedTimeline(ids));
+				let expected = timeline
+					.iter()
+					.map(|v| format!("\"{v}\""))
+					.collect::<Vec<String>>()
+					.join(",");
+				well_formed(&r, Status::Ok, true)
+					&& body(&r) == format!("{{\"timeline\":[{expected}]}}")
+			}
+			// tweet: 200 with the fields, likes as a number, replies as ids,
+			// no-store. serde_json sorts the keys, so the expected body is
+			// built the same way.
+			&& {
+				let replies: Vec<PostId> = timeline.iter().map(|v| PostId(*v)).collect();
+				let r = outcome_to_res(Outcome::ReturnedPost {
+					author: user.clone(),
+					text: text.clone(),
+					likes: likes as usize,
+					replies,
+				});
+				let expected = serde_json::json!({
+					"likes": likes,
+					"replies": timeline.iter().map(|v| v.to_string()).collect::<Vec<String>>(),
+					"text": text,
+					"username": user,
+				});
+				well_formed(&r, Status::Ok, true) && body(&r) == expected.to_string()
+			}
+	}
 }
