@@ -16,11 +16,24 @@
 					standard-library
 				]);
 
+				# Build the cargo dependencies once and share them between the
+				# package build (whose check phase runs `cargo test`) and the
+				# lint checks below.
+				cargoArtifacts = craneLib.buildDepsOnly rec {
+					pname = "formal-twitter";
+					version = "0.1.0";
+					src = ./backend;
+					cargoLock = ./backend/Cargo.lock;
+					nativeBuildInputs = [ pkgs.pkg-config ];
+					buildInputs = [ pkgs.sqlite ];
+				};
+
 				formal-twitter = craneLib.buildPackage rec {
 					pname = "formal-twitter";
 					version = "0.1.0";
 					src = ./backend;
 					cargoLock = ./backend/Cargo.lock;
+					inherit cargoArtifacts;
 					nativeBuildInputs = [ pkgs.pkg-config ];
 					buildInputs = [ pkgs.sqlite ];
 					prePatch = ''
@@ -32,6 +45,27 @@
 						chmod -R u+w $out/frontend
 					'';
 					meta.mainProgram = "formal-twitter";
+				};
+
+				# Lint checks: AGENTS.md requires clippy to pass without warnings
+				# and the tree to be rustfmt-clean. Building the package above
+				# already runs `cargo test` (crane's doCheck); these derive the
+				# same cargo environment and run the linters instead.
+				lintClippy = craneLib.cargoClippy rec {
+					pname = "formal-twitter";
+					version = "0.1.0";
+					src = ./backend;
+					cargoLock = ./backend/Cargo.lock;
+					inherit cargoArtifacts;
+					cargoClippyExtraArgs = "--all-targets -- -D warnings";
+					nativeBuildInputs = [ pkgs.pkg-config ];
+					buildInputs = [ pkgs.sqlite ];
+				};
+
+				lintFmt = craneLib.cargoFmt rec {
+					pname = "formal-twitter";
+					version = "0.1.0";
+					src = ./backend;
 				};
 
 				proofsSrc = pkgs.lib.fileset.toSource {
@@ -82,7 +116,10 @@
 				};
 				packages.default = formal-twitter;
 				checks = {
+					# Building the package runs its tests (crane's doCheck).
 					default = formal-twitter;
+					clippy = lintClippy;
+					fmt = lintFmt;
 					proofs = proofsCheck;
 				};
 				apps.default = {
