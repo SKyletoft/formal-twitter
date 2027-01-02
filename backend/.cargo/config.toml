@@ -1,0 +1,6 @@
+# Property-test run counts: the `#[quickcheck]` macro runner reads
+# QUICKCHECK_TESTS at runtime (quickcheck's default is 100). AGENTS.md
+# requires more than 100 runs of every property, so cargo sets 200 for
+# every command it runs (build, test, clippy) in this package.
+[env]
+QUICKCHECK_TESTS = "200"

@@ -173,8 +173,8 @@ impl DbPool {
 mod tests {
 	use super::*;
 	use crate::schema::accounts;
-	use quickcheck::QuickCheck;
-	use std::path::PathBuf;
+	use quickcheck_macros::quickcheck;
+	use std::path::{Path, PathBuf};
 	use std::sync::atomic::{AtomicU32, Ordering};
 
 	static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -191,11 +191,10 @@ mod tests {
 		dir.join("test.sqlite")
 	}
 
-	/// Property: opening a fresh database creates the schema, writing works,
-	/// and reopening the same file (reentrancy) preserves the data.
-	fn prop_reentrant_open(seed: u32) -> bool {
-		let path = temp_db("reentrant");
-		let pool = match DbPool::open(&path, 2) {
+	/// Open a fresh database, write an account, then reopen the same file:
+	/// the schema is kept and the data survives.
+	fn reentrant_roundtrip(path: &Path) -> bool {
+		let pool = match DbPool::open(path, 2) {
 			Ok(p) => p,
 			Err(_) => return false,
 		};
@@ -213,21 +212,19 @@ mod tests {
 			}
 		}
 		// Reopen over the existing database: schema is kept, data survives.
-		let pool2 = match DbPool::open(&path, 2) {
+		let pool2 = match DbPool::open(path, 2) {
 			Ok(p) => p,
 			Err(_) => return false,
 		};
 		let mut conn = pool2.conn();
 		let count: i64 = accounts::table.count().get_result(&mut *conn).unwrap_or(-1);
-		let _ = seed;
 		count == 1
 	}
 
-	/// Property: the pool hands out every connection and returns them all,
-	/// so concurrent users never deadlock or lose connections.
-	fn prop_pool_roundtrip(users: u8) -> bool {
-		let path = temp_db("pool");
-		let pool = match DbPool::open(&path, 3) {
+	/// More threads than connections: every thread gets a connection and
+	/// returns it, so nobody deadlocks or loses one.
+	fn pool_roundtrip(path: &Path, users: u8) -> bool {
+		let pool = match DbPool::open(path, 3) {
 			Ok(p) => p,
 			Err(_) => return false,
 		};
@@ -247,19 +244,23 @@ mod tests {
 		handles.into_iter().all(|h| h.join().unwrap_or(false))
 	}
 
-	#[test]
-	fn qc_reentrant_open() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_reentrant_open as fn(u32) -> bool)
-			.unwrap();
+	/// Property: opening a fresh database creates the schema, writing works,
+	/// and reopening the same file (reentrancy) preserves the data.
+	#[quickcheck]
+	fn qc_reentrant_open(_seed: u32) -> bool {
+		let path = temp_db("reentrant");
+		let result = reentrant_roundtrip(&path);
+		let _ = std::fs::remove_dir_all(path.parent().expect("temp db has a parent"));
+		result
 	}
 
-	#[test]
-	fn qc_pool_roundtrip() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_pool_roundtrip as fn(u8) -> bool)
-			.unwrap();
+	/// Property: the pool hands out every connection and returns them all,
+	/// so concurrent users never deadlock or lose connections.
+	#[quickcheck]
+	fn qc_pool_roundtrip(users: u8) -> bool {
+		let path = temp_db("pool");
+		let result = pool_roundtrip(&path, users);
+		let _ = std::fs::remove_dir_all(path.parent().expect("temp db has a parent"));
+		result
 	}
 }

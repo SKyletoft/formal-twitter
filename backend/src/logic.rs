@@ -656,6 +656,15 @@ impl AppState {
 
 	/// `session-timeout`: revoke every session whose TTL has passed. Cached
 	/// expired entries already read as dead, so no invalidation is needed.
+	///
+	/// The spec's `session-timeout` revokes *every* active session, but its
+	/// World has no clock; this implementation refines session validity with
+	/// a TTL, so a session is valid while active *and* unexpired, and this
+	/// transition revokes exactly the ones that have aged. The spec-level
+	/// content (after a timeout no active session remains valid) is what the
+	/// revocation protects; the TTL ageing is exercised empirically by
+	/// `spec_tests` (AgeSession/ExpireAll) and the integration session-expiry
+	/// test, and reasoned about in `ImplProofs.agda`.
 	fn time_passes(&self) -> Outcome {
 		let mut conn = self.db.conn();
 		let result: Result<usize, diesel::result::Error> = diesel::update(
@@ -669,5 +678,33 @@ impl AppState {
 			Ok(_) => Outcome::Success,
 			Err(_) => Outcome::Success,
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use quickcheck_macros::quickcheck;
+
+	fn is_lower_hex64(s: &str) -> bool {
+		s.len() == 64
+			&& s.bytes()
+				.all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+	}
+
+	/// Property: the stored password hash is a deterministic, injective,
+	/// fixed-width digest. Determinism preserves the spec's password equality
+	/// (equal passwords hash equal); injectivity on the drawn samples keeps
+	/// distinct passwords distinct, so a wrong password can never authenticate
+	/// (`failed-login-2` stays sound). Mirrored by the password-hash lemmas in
+	/// ImplProofs.agda.
+	#[quickcheck]
+	fn qc_hash_password(p: String, q: String) -> bool {
+		let hp = hash_password(&p);
+		let hq = hash_password(&q);
+		is_lower_hex64(&hp)
+			&& is_lower_hex64(&hq)
+			&& hp == hash_password(&p)
+			&& (p == q) == (hp == hq)
 	}
 }

@@ -49,12 +49,13 @@ identifier!(PostId);
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use quickcheck::QuickCheck;
+	use quickcheck_macros::quickcheck;
 	use std::collections::HashSet;
 
 	/// Property: ids drawn from the CSPRNG are unique over many draws.
 	/// Mirrors the Agda-side uniqueness expectation for `CreateNew`.
-	fn prop_unique(session: u16, posts: u16) -> bool {
+	#[quickcheck]
+	fn qc_ids_unique(session: u16, posts: u16) -> bool {
 		let mut sids: HashSet<SessionId> = HashSet::new();
 		let mut pids: HashSet<PostId> = HashSet::new();
 		for _ in 0..session.max(1) {
@@ -70,8 +71,8 @@ mod tests {
 	/// A counter generator would make every consecutive pair satisfy
 	/// `second == first + 1`; a CSPRNG makes that happen for at most a
 	/// negligible fraction of the 63 pairs drawn here.
-	fn prop_not_sequential(seed: u8) -> bool {
-		let _ = seed;
+	#[quickcheck]
+	fn qc_ids_not_sequential(_seed: u8) -> bool {
 		const N: usize = 64;
 		let mut ids = Vec::with_capacity(N);
 		for _ in 0..N {
@@ -84,33 +85,13 @@ mod tests {
 		consecutive_increments == 0
 	}
 
-	/// Property: parsing and display round-trip every u128.
-	fn prop_roundtrip(v: u128) -> bool {
+	/// Property: parsing and display round-trip every u128. The database
+	/// stores ids as decimal TEXT and looks them up by string equality, so
+	/// this round-trip is what makes the encoding injective (see the
+	/// id-encoding lemmas in ImplProofs.agda).
+	#[quickcheck]
+	fn qc_ids_roundtrip(v: u128) -> bool {
 		let id = PostId(v);
 		id.to_string().parse::<PostId>() == Ok(id) && id.0 == v
-	}
-
-	#[test]
-	fn qc_ids_unique() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_unique as fn(u16, u16) -> bool)
-			.unwrap();
-	}
-
-	#[test]
-	fn qc_ids_not_sequential() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_not_sequential as fn(u8) -> bool)
-			.unwrap();
-	}
-
-	#[test]
-	fn qc_ids_roundtrip() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_roundtrip as fn(u128) -> bool)
-			.unwrap();
 	}
 }

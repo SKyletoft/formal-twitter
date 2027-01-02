@@ -9,16 +9,18 @@
 //! expiry and account registration collisions.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use quickcheck::{Arbitrary, Gen, QuickCheck};
+use quickcheck::{Arbitrary, Gen};
+use quickcheck_macros::quickcheck;
 
 use diesel::prelude::*;
 
 use crate::ids::{PostId, SessionId};
 use crate::logic::{AppState, hash_password};
-use crate::model::{Command, Outcome};
+use crate::model::{Command, Outcome, extract_sid};
 use crate::schema::{accounts, sessions};
 
 const USERS: [&str; 4] = ["alice", "bob", "carol", "dave"];
@@ -100,6 +102,13 @@ enum Action {
 	/// Expire every session behind the server's back (as another process or
 	/// the passage of time would), then drop the caches that could be stale.
 	ExpireAll,
+	/// Age the user's live session behind the server's back (as the passage
+	/// of time would): the database deadline moves to the past and the
+	/// cached entry — which may still claim the session live — is dropped,
+	/// the way a cache eviction would. Other users' sessions are untouched.
+	AgeSession {
+		user: String,
+	},
 }
 
 impl Arbitrary for Action {
@@ -109,7 +118,7 @@ impl Arbitrary for Action {
 		let pass = PASSES[usize::arbitrary(g) % PASSES.len()].to_string();
 		let idx = u32::arbitrary(g) % 6;
 		let n = u64::arbitrary(g) % 8;
-		match u8::arbitrary(g) % 16 {
+		match u8::arbitrary(g) % 18 {
 			0 => Action::Register { user, pass },
 			1 => Action::SeedFollowersOnly { user, pass },
 			2 => Action::Login {
@@ -146,6 +155,7 @@ impl Arbitrary for Action {
 				user: if bool::arbitrary(g) { Some(user) } else { None },
 				n,
 			},
+			16 => Action::AgeSession { user },
 			_ => {
 				if bool::arbitrary(g) {
 					Action::TimePasses
@@ -259,13 +269,14 @@ impl Model {
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-fn fresh_state() -> AppState {
+fn fresh_state() -> (AppState, PathBuf) {
 	let n = COUNTER.fetch_add(1, Ordering::Relaxed);
 	let dir =
 		std::env::temp_dir().join(format!("formal-twitter-spec-{}-{}", std::process::id(), n));
 	let _ = std::fs::remove_dir_all(&dir);
 	let path = dir.join("spec.sqlite");
-	AppState::new(&path, 2, Duration::from_secs(3600))
+	let state = AppState::new(&path, 2, Duration::from_secs(3600));
+	(state, dir)
 }
 
 fn seed_followers_only(state: &AppState, user: &str, pass: &str) {
@@ -572,6 +583,13 @@ fn apply(state: &AppState, m: &mut Model, action: &Action) -> Result<(), String>
 			}
 		}
 		Action::TimePasses => {
+			// The spec's `session-timeout` revokes every active session, but
+			// its World has no clock; the implementation refines session
+			// validity with a TTL and revokes what has aged (ageing is checked
+			// at lookup time). Nothing ages within a scenario — the session
+			// TTL is 3600s — so this step revokes nothing and every session
+			// stays valid, exactly as the model says. Ageing itself is
+			// exercised by AgeSession and ExpireAll.
 			let out = state.step(&Command::TimePasses);
 			check(&out, &Outcome::Success, "time-passes")?;
 			Ok(())
@@ -580,6 +598,27 @@ fn apply(state: &AppState, m: &mut Model, action: &Action) -> Result<(), String>
 			expire_all(state);
 			for u in m.users.values_mut() {
 				u.session_alive = false;
+			}
+			Ok(())
+		}
+		Action::AgeSession { user } => {
+			let alive = m
+				.users
+				.get(user)
+				.map(|u| u.session_alive && u.token.is_some())
+				.unwrap_or(false);
+			if alive {
+				let token = m.users.get(user).unwrap().token.clone().unwrap();
+				let sid = SessionId(token.parse().unwrap());
+				let mut conn = state.db.conn();
+				let _ = diesel::update(sessions::table.filter(sessions::token.eq(sid.to_string())))
+					.set(sessions::expires_at.eq(0))
+					.execute(&mut *conn);
+				// Drop the cached entry: until its own TTL evicts it, it may
+				// still claim the session live — the cold-cache view is what
+				// the aged database must now enforce.
+				state.cache.lock().unwrap().sessions.remove(&sid);
+				m.users.get_mut(user).unwrap().session_alive = false;
 			}
 			Ok(())
 		}
@@ -595,27 +634,63 @@ fn check(actual: &Outcome, expected: &Outcome, what: &str) -> Result<(), String>
 }
 
 fn run_scenario(actions: Vec<Action>) -> bool {
-	let state = fresh_state();
+	let (state, dir) = fresh_state();
 	let mut model = Model::new();
+	let mut ok = true;
 	for action in actions.into_iter().take(30) {
 		if let Err(msg) = apply(&state, &mut model, &action) {
 			eprintln!("scenario failed: {}", msg);
-			return false;
+			ok = false;
+			break;
 		}
 	}
-	true
+	let _ = std::fs::remove_dir_all(&dir);
+	ok
 }
 
 /// Property: every randomly generated scenario of commands matches the
 /// spec's transitions, step for step.
-fn prop_scenario(actions: Vec<Action>) -> bool {
+#[quickcheck]
+fn qc_scenario(actions: Vec<Action>) -> bool {
 	run_scenario(actions)
 }
 
-/// Property: a fixed script covering the happy path end to end — register,
-/// login, publish, reply, follow, like, timelines, delete, logout — always
-/// succeeds exactly where the spec says it should.
-fn prop_script() -> bool {
+/// Replace the session id a command carries with one that was never issued.
+fn with_dead_session(cmd: &Command) -> Command {
+	match cmd {
+		Command::Publish(_, txt, parent) => Command::Publish(NO_TOKEN, txt.clone(), *parent),
+		Command::Delete(_, pid) => Command::Delete(NO_TOKEN, *pid),
+		Command::ReadPost(Some(_), pid) => Command::ReadPost(Some(NO_TOKEN), *pid),
+		Command::ReadPost(None, pid) => Command::ReadPost(None, *pid),
+		Command::ReadPersonalTimeline(_, n) => Command::ReadPersonalTimeline(NO_TOKEN, *n),
+		Command::ReadGlobalTimeline(Some(_), n) => Command::ReadGlobalTimeline(Some(NO_TOKEN), *n),
+		Command::ReadGlobalTimeline(None, n) => Command::ReadGlobalTimeline(None, *n),
+		other => other.clone(),
+	}
+}
+
+/// Property: `failed-access` is the only route to `expired`, and it fires
+/// exactly for commands whose extracted session id is not valid: a command
+/// carrying a never-issued session always expires, and a command carrying
+/// no session never does. This ties `extract_sid` to the behaviour of
+/// `step` on a fresh database (register succeeds, login fails, and nothing
+/// else can produce `expired`).
+#[quickcheck]
+fn qc_expired_iff_extract_sid(cmd: Command) -> bool {
+	let (state, dir) = fresh_state();
+	let dead = with_dead_session(&cmd);
+	let out = state.step(&dead);
+	let _ = std::fs::remove_dir_all(&dir);
+	(out == Outcome::Expired) == extract_sid(&dead).is_some()
+}
+
+/// A fixed script covering the happy path end to end — register, login,
+/// publish, reply, follow, like, timelines, delete, logout — succeeds
+/// exactly where the spec says it should. Not a QuickCheck property: the
+/// script is fixed, so it runs once; the random scenario property above
+/// covers the ∀.
+#[test]
+fn script_end_to_end() {
 	let actions = vec![
 		Action::Register {
 			user: "alice".into(),
@@ -692,22 +767,5 @@ fn prop_script() -> bool {
 		},
 		Action::TimePasses,
 	];
-	run_scenario(actions)
-}
-
-#[test]
-fn qc_scenario() {
-	QuickCheck::new()
-		.tests(200)
-		.max_tests(400)
-		.quicktest(prop_scenario as fn(Vec<Action>) -> bool)
-		.unwrap();
-}
-
-#[test]
-fn qc_script() {
-	QuickCheck::new()
-		.tests(200)
-		.quicktest(prop_script as fn() -> bool)
-		.unwrap();
+	assert!(run_scenario(actions), "the fixed script must pass");
 }

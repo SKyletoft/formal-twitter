@@ -135,12 +135,43 @@ pub fn extract_sid(cmd: &Command) -> Option<SessionId> {
 	}
 }
 
+/// Test-only generator for every command shape, shared by this module's
+/// properties and `spec_tests`.
+#[cfg(test)]
+impl quickcheck::Arbitrary for Command {
+	fn arbitrary(g: &mut quickcheck::Gen) -> Self {
+		let sid = SessionId(u128::arbitrary(g));
+		let pid = PostId(u128::arbitrary(g));
+		let txt = String::arbitrary(g);
+		let user = String::arbitrary(g);
+		let n = u64::arbitrary(g);
+		match u8::arbitrary(g) % 16 {
+			0 => Command::Publish(sid, txt, None),
+			1 => Command::Publish(sid, txt, Some(pid)),
+			2 => Command::Delete(sid, pid),
+			3 => Command::ReadPost(None, pid),
+			4 => Command::ReadPost(Some(sid), pid),
+			5 => Command::ReadPersonalTimeline(sid, n),
+			6 => Command::ReadGlobalTimeline(None, n),
+			7 => Command::ReadGlobalTimeline(Some(sid), n),
+			8 => Command::Authenticate(user, txt),
+			9 => Command::RevokeToken(sid),
+			10 => Command::Register(user, txt),
+			11 => Command::Follow(sid, user),
+			12 => Command::Unfollow(sid, user),
+			13 => Command::Like(sid, pid),
+			14 => Command::Unlike(sid, pid),
+			_ => Command::TimePasses,
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use quickcheck::Arbitrary;
 	use quickcheck::Gen;
-	use quickcheck::QuickCheck;
+	use quickcheck_macros::quickcheck;
 
 	impl Arbitrary for Visibility {
 		fn arbitrary(g: &mut Gen) -> Self {
@@ -164,13 +195,17 @@ mod tests {
 
 	/// Property: every Visibility/PostStatus round-trips through the database
 	/// encoding, so the spec's decidable equality is preserved by storage.
-	fn prop_enum_roundtrip(v: Visibility, s: PostStatus) -> bool {
+	#[quickcheck]
+	fn qc_enum_roundtrip(v: Visibility, s: PostStatus) -> bool {
 		Visibility::from_db(v.to_db()) == Some(v) && PostStatus::from_db(s.to_db()) == Some(s)
 	}
 
 	/// Property: extract-sid agrees with the spec's definition on every
-	/// command shape (the spec defines it by casing on the command).
-	fn prop_extract_sid(cmd: Command) -> bool {
+	/// command shape (the spec defines it by casing on the command). The
+	/// behavioural counterpart — that expiry fires exactly for commands
+	/// carrying an invalid session — is `spec_tests::qc_expired_iff_extract_sid`.
+	#[quickcheck]
+	fn qc_extract_sid(cmd: Command) -> bool {
 		let expected = match &cmd {
 			Command::Publish(sid, _, _) => Some(*sid),
 			Command::Delete(sid, _) => Some(*sid),
@@ -187,49 +222,5 @@ mod tests {
 			Command::TimePasses => None,
 		};
 		extract_sid(&cmd) == expected
-	}
-
-	impl Arbitrary for Command {
-		fn arbitrary(g: &mut Gen) -> Self {
-			let sid = SessionId(u128::arbitrary(g));
-			let pid = PostId(u128::arbitrary(g));
-			let txt = String::arbitrary(g);
-			let user = String::arbitrary(g);
-			let n = u64::arbitrary(g);
-			match u8::arbitrary(g) % 16 {
-				0 => Command::Publish(sid, txt, None),
-				1 => Command::Publish(sid, txt, Some(pid)),
-				2 => Command::Delete(sid, pid),
-				3 => Command::ReadPost(None, pid),
-				4 => Command::ReadPost(Some(sid), pid),
-				5 => Command::ReadPersonalTimeline(sid, n),
-				6 => Command::ReadGlobalTimeline(None, n),
-				7 => Command::ReadGlobalTimeline(Some(sid), n),
-				8 => Command::Authenticate(user, txt),
-				9 => Command::RevokeToken(sid),
-				10 => Command::Register(user, txt),
-				11 => Command::Follow(sid, user),
-				12 => Command::Unfollow(sid, user),
-				13 => Command::Like(sid, pid),
-				14 => Command::Unlike(sid, pid),
-				_ => Command::TimePasses,
-			}
-		}
-	}
-
-	#[test]
-	fn qc_enum_roundtrip() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_enum_roundtrip as fn(Visibility, PostStatus) -> bool)
-			.unwrap();
-	}
-
-	#[test]
-	fn qc_extract_sid() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_extract_sid as fn(Command) -> bool)
-			.unwrap();
 	}
 }

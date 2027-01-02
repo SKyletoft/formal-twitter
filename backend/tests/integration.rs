@@ -1,7 +1,9 @@
 //! Network integration tests: spawn the real server binary over a TCP
 //! socket and drive the thirteen `/api` endpoints with the CRLF wire
-//! format of `spec/Interface.agda`, asserting status codes and JSON
-//! bodies. Also covers reentrancy: restarting over an existing database.
+//! format of `spec/Interface.agda`, asserting status codes, JSON bodies
+//! and cache-control headers. Also covers the whitelisted frontend,
+//! session expiry under a short TTL, and reentrancy: restarting over an
+//! existing database.
 //!
 //! The HTTP client is hand-rolled on `std::net::TcpStream` because the
 //! project has no HTTP client dependency (dev-dependencies are
@@ -23,37 +25,43 @@ struct Server {
 	child: Child,
 	port: u16,
 	db_path: String,
+	frontend: String,
 }
 
 impl Server {
 	fn start() -> Server {
-		Self::start_with_port(free_port())
+		Self::start_with(free_port(), "/tmp/formal-twitter-it-no-frontend", None)
 	}
 
-	fn start_with_port(port: u16) -> Server {
+	/// `session_ttl` passes `--session-ttl` so a test can observe session
+	/// expiry without waiting for the default half-hour.
+	fn start_with(port: u16, frontend: &str, session_ttl: Option<u64>) -> Server {
 		let db_path = format!("/tmp/formal-twitter-it-{}.sqlite", port);
 		let db_wal = format!("{db_path}-wal");
 		let db_shm = format!("{db_path}-shm");
 		for p in [&db_path, &db_wal, &db_shm] {
 			let _ = std::fs::remove_file(p);
 		}
-		let child = Command::new(BIN)
-			.arg("--db")
+		let mut cmd = Command::new(BIN);
+		cmd.arg("--db")
 			.arg(&db_path)
 			.arg("--port")
 			.arg(port.to_string())
-			// No frontend directory exists here; the loader skips
+			// No frontend directory exists by default; the loader skips
 			// missing files, so the API still serves.
 			.arg("--frontend")
-			.arg("/tmp/formal-twitter-it-no-frontend")
+			.arg(frontend)
 			.stdout(Stdio::null())
-			.stderr(Stdio::null())
-			.spawn()
-			.expect("spawn server");
+			.stderr(Stdio::null());
+		if let Some(ttl) = session_ttl {
+			cmd.arg("--session-ttl").arg(ttl.to_string());
+		}
+		let child = cmd.spawn().expect("spawn server");
 		let mut server = Server {
 			child,
 			port,
 			db_path,
+			frontend: frontend.to_string(),
 		};
 		server.wait_ready();
 		server
@@ -67,7 +75,7 @@ impl Server {
 			.arg("--port")
 			.arg(self.port.to_string())
 			.arg("--frontend")
-			.arg("/tmp/formal-twitter-it-no-frontend")
+			.arg(&self.frontend)
 			.stdout(Stdio::null())
 			.stderr(Stdio::null())
 			.spawn()
@@ -85,7 +93,7 @@ impl Server {
 		loop {
 			// A raw TCP connect only proves the listener exists; probe with
 			// a real request so the server is actually serving.
-			if let Ok((status, _)) = self.try_post("post-tweet", "")
+			if let Ok((status, _, _)) = self.try_post("post-tweet", "")
 				&& status != 0
 			{
 				return;
@@ -101,7 +109,7 @@ impl Server {
 
 	/// One request attempt; IO errors (reset/refused during a restart, or
 	/// sandbox slowness) are reported so callers can retry.
-	fn try_post(&self, path: &str, body: &str) -> std::io::Result<(u16, String)> {
+	fn try_post(&self, path: &str, body: &str) -> std::io::Result<(u16, String, String)> {
 		let mut stream = TcpStream::connect(("127.0.0.1", self.port))?;
 		stream.set_read_timeout(Some(Duration::from_secs(10)))?;
 		let request = format!(
@@ -117,19 +125,53 @@ impl Server {
 		Ok(parse_response(&String::from_utf8_lossy(&raw)))
 	}
 
+	/// One GET attempt against a non-/api route (the frontend).
+	fn try_get(&self, path: &str) -> std::io::Result<(u16, String, String)> {
+		let mut stream = TcpStream::connect(("127.0.0.1", self.port))?;
+		stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+		let request =
+			format!("GET /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+		stream.write_all(request.as_bytes())?;
+		stream.flush()?;
+		let mut raw = Vec::new();
+		stream.read_to_end(&mut raw)?;
+		let _ = stream.shutdown(Shutdown::Both);
+		Ok(parse_response(&String::from_utf8_lossy(&raw)))
+	}
+
 	/// POST `body` to `/api/<path>`; returns (status code, body text).
 	/// Retries transient IO errors: a restarted server can reset the first
 	/// connections while it comes back up.
 	fn post(&self, path: &str, body: &str) -> (u16, String) {
+		let (status, _, body) = self.post_full(path, body);
+		(status, body)
+	}
+
+	/// POST `body` to `/api/<path>`; returns (status, headers, body).
+	fn post_full(&self, path: &str, body: &str) -> (u16, String, String) {
 		for attempt in 0..10 {
 			match self.try_post(path, body) {
-				Ok((status, body)) if status != 0 => return (status, body),
+				Ok((status, headers, body)) if status != 0 => return (status, headers, body),
 				Ok(_) => {}
 				Err(_) => {}
 			}
 			std::thread::sleep(Duration::from_millis(100 * (attempt + 1)));
 		}
 		panic!("request to /api/{path} never completed");
+	}
+
+	/// GET `/<path>`; returns (status, headers, body), retrying transient IO
+	/// errors like `post`.
+	fn get(&self, path: &str) -> (u16, String, String) {
+		for attempt in 0..10 {
+			match self.try_get(path) {
+				Ok((status, headers, body)) if status != 0 => return (status, headers, body),
+				Ok(_) => {}
+				Err(_) => {}
+			}
+			std::thread::sleep(Duration::from_millis(100 * (attempt + 1)));
+		}
+		panic!("request to /{path} never completed");
 	}
 }
 
@@ -142,8 +184,8 @@ impl Drop for Server {
 	}
 }
 
-/// Minimal HTTP/1.1 response parser: status code + body.
-fn parse_response(raw: &str) -> (u16, String) {
+/// Minimal HTTP/1.1 response parser: status code, header block, body.
+fn parse_response(raw: &str) -> (u16, String, String) {
 	let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
 	let mut status = 0u16;
 	for line in head.lines() {
@@ -160,7 +202,7 @@ fn parse_response(raw: &str) -> (u16, String) {
 	if status == 0 {
 		panic!("unparsed response:\n{raw}");
 	}
-	(status, body.to_string())
+	(status, head.to_string(), body.to_string())
 }
 
 fn free_port() -> u16 {
@@ -466,4 +508,136 @@ fn restart_reuses_existing_database() {
 	// signing up again fails: the account is still in the database
 	let (status, _) = server.post("signup", &crlf_body(&["zoe", "pw"]));
 	assert_eq!(status, 400);
+}
+#[test]
+fn frontend_files_are_served_and_others_are_not() {
+	// A frontend directory the loader recognises: the whitelisted names are
+	// served, everything else — including traversal attempts — is not.
+	let dir = "/tmp/formal-twitter-it-frontend";
+	let _ = std::fs::remove_dir_all(dir);
+	for sub in ["", "/classic", "/modern"] {
+		std::fs::create_dir_all(format!("{dir}{sub}")).unwrap();
+	}
+	std::fs::write(format!("{dir}/index.html"), "<html>root</html>").unwrap();
+	std::fs::write(format!("{dir}/app.js"), "console.log(1);").unwrap();
+	std::fs::write(format!("{dir}/style.css"), "body{}").unwrap();
+	std::fs::write(format!("{dir}/classic/index.html"), "<html>classic</html>").unwrap();
+	std::fs::write(format!("{dir}/classic/app.js"), "console.log(0);").unwrap();
+	std::fs::write(format!("{dir}/classic/style.css"), "body{}").unwrap();
+	std::fs::write(format!("{dir}/modern/index.html"), "<html>modern</html>").unwrap();
+	std::fs::write(format!("{dir}/modern/app.js"), "console.log(2);").unwrap();
+	std::fs::write(format!("{dir}/modern/style.css"), "body{}").unwrap();
+	// Present on disk but not whitelisted: must never be served.
+	std::fs::write(format!("{dir}/secret.txt"), "not served").unwrap();
+
+	let server = Server::start_with(free_port(), dir, None);
+
+	// whitelisted names are served with their content type and body
+	let (status, _headers, body) = server.get("index.html");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>root</html>");
+	let (status, headers, _body) = server.get("app.js");
+	assert_eq!(status, 200);
+	// rocket 0.5 renders ContentType::JavaScript as text/javascript
+	assert!(headers.to_ascii_lowercase().contains("content-type:"));
+	assert!(headers.to_ascii_lowercase().contains("javascript"));
+	let (status, headers, body) = server.get("classic");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>classic</html>");
+	assert!(headers.to_ascii_lowercase().contains("text/html"));
+	let (status, headers, body) = server.get("modern/style.css");
+	assert_eq!(status, 200);
+	assert_eq!(body, "body{}");
+	assert!(headers.to_ascii_lowercase().contains("text/css"));
+
+	// everything outside the whitelist is refused, including traversal
+	// attempts: only the whitelisted names are ever read from disk.
+	for path in [
+		"secret.txt",
+		"../secret.txt",
+		"classic/../../secret.txt",
+		"nope.js",
+	] {
+		let (status, _headers, body) = server.get(path);
+		assert_ne!(status, 200, "GET /{path} must not be served");
+		assert_ne!(body, "not served", "GET /{path} leaked the file");
+	}
+}
+
+#[test]
+fn cache_control_headers_follow_the_spec() {
+	let server = Server::start();
+
+	// signup carries nothing secret: no cache-control
+	let (status, headers, _) = server.post_full("signup", &crlf_body(&["alice", "pw"]));
+	assert_eq!(status, 200);
+	assert!(!headers.to_ascii_lowercase().contains("cache-control"));
+
+	// the issued session token is marked no-store
+	let (status, headers, body) = server.post_full("login", &crlf_body(&["alice", "pw"]));
+	assert_eq!(status, 200);
+	assert!(
+		headers
+			.to_ascii_lowercase()
+			.contains("cache-control: no-store")
+	);
+	let token = json_field(&body, "session_token");
+
+	// a created tweet is not marked no-store
+	let (status, headers, body) = server.post_full("post-tweet", &crlf_body(&[&token, "hi"]));
+	assert_eq!(status, 200);
+	assert!(!headers.to_ascii_lowercase().contains("cache-control"));
+	let pid = json_field(&body, "tweet_id");
+
+	// reading a tweet is marked no-store
+	let (status, headers, _) = server.post_full("get-tweet", &crlf_body(&[&pid]));
+	assert_eq!(status, 200);
+	assert!(
+		headers
+			.to_ascii_lowercase()
+			.contains("cache-control: no-store")
+	);
+
+	// timelines are marked no-store
+	let (status, headers, _) = server.post_full("global-timeline", &crlf_body(&["5"]));
+	assert_eq!(status, 200);
+	assert!(
+		headers
+			.to_ascii_lowercase()
+			.contains("cache-control: no-store")
+	);
+
+	// error responses are not
+	let (status, headers, _) = server.post_full("get-tweet", &crlf_body(&["999999"]));
+	assert_eq!(status, 403);
+	assert!(!headers.to_ascii_lowercase().contains("cache-control"));
+}
+
+#[test]
+fn sessions_expire_after_their_ttl() {
+	// A one-second session TTL: the session is live immediately and gone
+	// after the TTL has passed. Expiry is checked at lookup time, so it is
+	// observed even from a warm cache, without waiting for the background
+	// reaper.
+	let server = Server::start_with(free_port(), "/tmp/formal-twitter-it-no-frontend", Some(1));
+
+	let (_, _) = server.post("signup", &crlf_body(&["ttl", "pw"]));
+	let (_, body) = server.post("login", &crlf_body(&["ttl", "pw"]));
+	let token = json_field(&body, "session_token");
+
+	// live within the TTL
+	let (status, _) = server.post("post-tweet", &crlf_body(&[&token, "in time"]));
+	assert_eq!(status, 200);
+
+	// expired after the TTL has passed
+	std::thread::sleep(Duration::from_millis(1500));
+	let (status, body) = server.post("post-tweet", &crlf_body(&[&token, "too late"]));
+	assert_eq!(status, 401);
+	assert_eq!(body, "{\"error\":\"session_expired\"}");
+
+	// a fresh login works again
+	let (_, body) = server.post("login", &crlf_body(&["ttl", "pw"]));
+	let token2 = json_field(&body, "session_token");
+	let (status, _) = server.post("post-tweet", &crlf_body(&[&token2, "again"]));
+	assert_eq!(status, 200);
 }

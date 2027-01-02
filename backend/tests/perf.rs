@@ -101,7 +101,6 @@ fn crlf(lines: &[&str]) -> String {
 /// Writes must reach the database before they are served: every timed
 /// post-tweet is immediately followed by a read that must succeed.
 #[test]
-#[ignore = "performance test; run with --ignored"]
 fn write_then_read_throughput() {
 	const N: u32 = 200;
 	let server = Server::start();
@@ -150,7 +149,6 @@ fn write_then_read_throughput() {
 /// A burst of concurrent clients must not deadlock or corrupt state:
 /// the database stays consistent and every request completes.
 #[test]
-#[ignore = "performance test; run with --ignored"]
 fn concurrent_clients() {
 	const CLIENTS: u32 = 8;
 	const PER_CLIENT: u32 = 25;
