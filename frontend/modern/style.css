@@ -531,17 +531,29 @@ ul.log li.ok {
 }
 
 @media (max-width: 30rem) {
+	/* On small screens the header flows with the page: keeping it sticky
+	   with the login form in it permanently eats viewport height. */
+	.site-header {
+		position: static;
+	}
+
 	.header-row {
 		flex-direction: column;
 		align-items: stretch;
+		gap: 0.5rem;
+		padding-top: 0.5rem;
 	}
 
 	.session {
+		/* In column direction the desktop flex-basis (18rem) would become
+		   a height, making the header take half the screen. */
+		flex: none;
 		justify-content: flex-start;
 	}
 
 	.auth-form {
 		justify-content: flex-start;
+		gap: 0.4rem;
 	}
 
 	.auth-field input {
@@ -549,7 +561,8 @@ ul.log li.ok {
 	}
 
 	.auth-field {
-		flex: 1 1 8rem;
+		flex: 1 1 5rem;
+		min-width: 0;
 	}
 
 	.tab-hint {
