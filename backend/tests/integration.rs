@@ -531,6 +531,20 @@ fn replies_and_read_permissions() {
 	assert_eq!(json_field(&body, "username"), "dog");
 	assert_eq!(json_field(&body, "text"), "reply!");
 
+	// The returned post carries its parent (`returned-post`'s
+	// `parent : Maybe PostId`): a reply reports it as a decimal-string id,
+	// a top-level post reports null (Interface.agda's `show-parent`).
+	assert!(
+		body.contains(&format!("\"parent\":\"{root}\"")),
+		"reply must report its parent: {body}"
+	);
+	let (status, body) = server.post("get-tweet", &crlf_body(&[&root]));
+	assert_eq!(status, 200);
+	assert!(
+		body.contains("\"parent\":null"),
+		"root must report no parent: {body}"
+	);
+
 	// Deleting a reply keeps it in the parent's reply list (the spec's
 	// delete only changes the child's status) while making the reply
 	// itself unreadable and un-repliable.

@@ -303,6 +303,7 @@ impl AppState {
 			text: core.text.clone(),
 			likes,
 			replies,
+			parent: core.parent,
 		}
 	}
 

@@ -99,6 +99,7 @@ pub fn outcome_to_res(outcome: Outcome) -> ApiRes {
 			text,
 			likes,
 			replies,
+			parent,
 		} => {
 			let mut m = Map::new();
 			m.insert("username".to_string(), Value::String(author));
@@ -115,6 +116,15 @@ pub fn outcome_to_res(outcome: Outcome) -> ApiRes {
 						.map(|p| Value::String(p.to_string()))
 						.collect(),
 				),
+			);
+			// `show-parent` (Interface.agda): null for no parent, the id as
+			// a decimal string otherwise.
+			m.insert(
+				"parent".to_string(),
+				match parent {
+					Some(p) => Value::String(p.to_string()),
+					None => Value::Null,
+				},
 			);
 			json_res(Status::Ok, Value::Object(m), true)
 		}
@@ -490,8 +500,10 @@ mod tests {
 	/// `to-output` / `to-response`: ok, permission-error,
 	/// outdated-login-token, login-error, signup-error, tweet-id,
 	/// session-token, timeline, tweet. Ids travel as decimal strings, so they
-	/// round-trip through the JSON. Mirrored by the `to-output-*` lemmas in
-	/// ImplProofs.agda.
+	/// round-trip through the JSON. The tweet body carries the post's parent
+	/// per `show-parent`: `null` without one, the id as a decimal string with
+	/// one (`parent_seed` alternates the two cases across runs). Mirrored by
+	/// the `to-output-*` and `show-parent-*` lemmas in ImplProofs.agda.
 	#[quickcheck]
 	fn qc_outcome_to_res(
 		sid: u128,
@@ -500,6 +512,7 @@ mod tests {
 		timeline: Vec<u128>,
 		user: String,
 		text: String,
+		parent_seed: u128,
 	) -> bool {
 		let well_formed = |res: &ApiRes, code: Status, no_store: bool, json: bool| {
 			res.status == code
@@ -560,19 +573,26 @@ mod tests {
 				well_formed(&r, Status::Ok, true, true)
 					&& body(&r) == format!("{{\"timeline\":[{expected}]}}")
 			}
-			// tweet: 200 JSON with the fields, likes as a number, replies as
-			// ids, no-store. serde_json sorts the keys, so the expected body
-			// is built the same way.
+			// tweet: 200 JSON with the fields, likes as a number, replies and
+			// parent as ids (parent null without one), no-store. serde_json
+			// sorts the keys, so the expected body is built the same way.
 			&& {
 				let replies: Vec<PostId> = timeline.iter().map(|v| PostId(*v)).collect();
+				let parent = if parent_seed.is_multiple_of(2) {
+					Some(PostId(parent_seed))
+				} else {
+					None
+				};
 				let r = outcome_to_res(Outcome::ReturnedPost {
 					author: user.clone(),
 					text: text.clone(),
 					likes: likes as usize,
 					replies,
+					parent,
 				});
 				let expected = serde_json::json!({
 					"likes": likes,
+					"parent": parent.map(|p| Value::String(p.to_string())).unwrap_or(Value::Null),
 					"replies": timeline.iter().map(|v| v.to_string()).collect::<Vec<String>>(),
 					"text": text,
 					"username": user,

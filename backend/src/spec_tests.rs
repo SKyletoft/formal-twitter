@@ -190,6 +190,8 @@ struct ModelPost {
 	likes: HashSet<String>,
 	/// Newest first, mirroring the spec's `pid ∷ preplies`.
 	replies: Vec<usize>,
+	/// `Post.parent`: the parent post's id, if this is a reply.
+	parent: Option<PostId>,
 	pid: Option<PostId>,
 }
 
@@ -248,6 +250,7 @@ impl Model {
 				.iter()
 				.filter_map(|i| self.posts[*i].pid)
 				.collect(),
+			parent: p.parent,
 		}
 	}
 
@@ -412,6 +415,7 @@ fn apply(state: &AppState, m: &mut Model, action: &Action) -> Result<(), String>
 						deleted: false,
 						likes: HashSet::new(),
 						replies: Vec::new(),
+						parent: parent_pid,
 						pid: Some(pid),
 					});
 					if let Some(pi) = parent {

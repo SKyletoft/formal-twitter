@@ -113,6 +113,7 @@ pub enum Outcome {
 		text: String,
 		likes: usize,
 		replies: Vec<PostId>,
+		parent: Option<PostId>,
 	},
 }
 

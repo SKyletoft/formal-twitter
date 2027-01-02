@@ -42,6 +42,10 @@ open import Helpers
 --                                           → publish-reply-inversion (new-reply)
 --                 integration old_session_survives_relogin
 --                                           → login-preserves-other-sessions
+--                 integration replies_and_read_permissions
+--                                           → read-post-inversion /
+--                                             read-post-anon-inversion (the
+--                                             returned post's parent)
 --   model.rs       qc_extract_sid            → extract-sid lemmas below
 --   model.rs       qc_enum_roundtrip         → visibility lemmas below
 --   ids.rs         qc_ids_unique /
@@ -59,7 +63,8 @@ open import Helpers
 --   logic.rs       qc_hash_password          → the password-hash lemmas below
 --   http.rs        qc_parse_fields           → the parse-strict lemmas below
 --                 qc_parse_id_fields         → the id-encoding lemma above
---                 qc_outcome_to_res          → the to-output lemmas below
+--                 qc_outcome_to_res          → the to-output / show-parent
+--                                             lemmas below
 --
 -- The `CreateNew` contract (from Helpers) is: given the list `us` of used
 -- values, produce a new used list `us'` and a value `sid` that is fresh
@@ -609,6 +614,7 @@ expired-iff-invalid {before} {cmd} {sid} eq = forward , backward
 open import Interface
   using (to-output; ok; permission-error; outdated-login-token; tweet-id;
          timeline; session-token; login-error; signup-error; tweet;
+         show-parent; show; _++_;
          LoginToken; TweetId; _≟ₜ_; _≟ₗ_)
 
 import Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_ as TwIt
@@ -641,10 +647,22 @@ to-output-post : ∀ (pid : TweetId) →
 to-output-post pid = refl
 
 to-output-returned-post :
-  ∀ (author txt : String) (likes : Nat) (replies : List TweetId) →
-  to-output (TwIt.returned-post author txt likes replies)
-    ≡ tweet author txt likes replies
-to-output-returned-post author txt likes replies = refl
+  ∀ (author txt : String) (likes : Nat) (replies : List TweetId)
+    (parent : Maybe TweetId) →
+  to-output (TwIt.returned-post author txt likes replies parent)
+    ≡ tweet author txt likes replies parent
+to-output-returned-post author txt likes replies parent = refl
+
+-- The parent's wire rendering (`show-parent`, Interface.agda), embedded in
+-- the tweet body by `to-response`: null without a parent, the id as a
+-- decimal string with one. These are the two cases the http.rs
+-- qc_outcome_to_res property alternates over (`parent_seed`).
+show-parent-nothing : show-parent nothing ≡ "null"
+show-parent-nothing = refl
+
+show-parent-just : ∀ (t : Nat) →
+  show-parent (just (tweet-id t)) ≡ "\"" ++ show t ++ "\""
+show-parent-just t = refl
 
 ----------------------------------------------------------------------------------
 -- Re-login and old sessions (mirrors the integration test
