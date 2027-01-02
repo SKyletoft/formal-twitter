@@ -273,15 +273,28 @@ impl Model {
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-fn fresh_state() -> (AppState, PathBuf) {
+/// A database directory that removes itself when dropped, so every property
+/// run and test cleans up after itself — including when one panics.
+struct TempDb(PathBuf);
+
+impl Drop for TempDb {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.0);
+	}
+}
+
+fn fresh_state() -> (AppState, TempDb) {
 	let n = COUNTER.fetch_add(1, Ordering::Relaxed);
 	let dir =
 		std::env::temp_dir().join(format!("formal-twitter-spec-{}-{}", std::process::id(), n));
 	let _ = std::fs::remove_dir_all(&dir);
-	let path = dir.join("spec.sqlite");
+	// The guard is bound before the database opens, so even a failed open
+	// leaves nothing behind.
+	let db = TempDb(dir);
+	let path = db.0.join("spec.sqlite");
 	let state =
 		AppState::try_new(&path, 2, Duration::from_secs(3600)).expect("cannot open test db");
-	(state, dir)
+	(state, db)
 }
 
 fn seed_followers_only(state: &AppState, user: &str, pass: &str) {
@@ -647,7 +660,7 @@ fn check(actual: &Outcome, expected: &Outcome, what: &str) -> Result<(), String>
 }
 
 fn run_scenario(actions: Vec<Action>) -> bool {
-	let (state, dir) = fresh_state();
+	let (state, _db) = fresh_state();
 	let mut model = Model::new();
 	let mut ok = true;
 	for action in actions.into_iter().take(30) {
@@ -657,7 +670,6 @@ fn run_scenario(actions: Vec<Action>) -> bool {
 			break;
 		}
 	}
-	let _ = std::fs::remove_dir_all(&dir);
 	ok
 }
 
@@ -703,10 +715,9 @@ fn with_dead_session(cmd: &Command) -> Command {
 /// cover the session-carrying direction.
 #[quickcheck]
 fn qc_expired_iff_extract_sid(cmd: Command) -> bool {
-	let (state, dir) = fresh_state();
+	let (state, _db) = fresh_state();
 	let dead = with_dead_session(&cmd);
 	let out = state.step(&dead);
-	let _ = std::fs::remove_dir_all(&dir);
 	(out == Outcome::Expired) == extract_sid(&dead).is_some()
 }
 
@@ -898,7 +909,7 @@ fn script_reply_to_private_post_is_private() {
 /// Mirrors `time-passes-inversion` in ImplProofs.agda.
 #[test]
 fn script_time_passes_revokes_expired_sessions() {
-	let (state, dir) = fresh_state();
+	let (state, _db) = fresh_state();
 
 	assert_eq!(
 		state.step(&Command::Register("alice".into(), "p1".into())),
@@ -958,5 +969,4 @@ fn script_time_passes_revokes_expired_sessions() {
 	));
 
 	drop(state);
-	let _ = std::fs::remove_dir_all(&dir);
 }

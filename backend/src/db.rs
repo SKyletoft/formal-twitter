@@ -188,16 +188,34 @@ mod tests {
 
 	static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-	fn temp_db(tag: &str) -> PathBuf {
-		let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-		let dir = std::env::temp_dir().join(format!(
-			"formal-twitter-db-{}-{}-{}",
-			tag,
-			std::process::id(),
-			n
-		));
-		let _ = std::fs::remove_dir_all(&dir);
-		dir.join("test.sqlite")
+	/// A database directory that removes itself when dropped, so every
+	/// property run and test cleans up after itself — including when one
+	/// panics or returns early.
+	struct TempDb(PathBuf);
+
+	impl TempDb {
+		fn new(tag: &str) -> TempDb {
+			let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+			let dir = std::env::temp_dir().join(format!(
+				"formal-twitter-db-{}-{}-{}",
+				tag,
+				std::process::id(),
+				n
+			));
+			let _ = std::fs::remove_dir_all(&dir);
+			let _ = std::fs::create_dir_all(&dir);
+			TempDb(dir)
+		}
+
+		fn path(&self) -> PathBuf {
+			self.0.join("test.sqlite")
+		}
+	}
+
+	impl Drop for TempDb {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
 	}
 
 	/// Open a fresh database, write `users + 1` accounts, then reopen the
@@ -262,20 +280,16 @@ mod tests {
 	/// not identical.
 	#[quickcheck]
 	fn qc_reentrant_open(seed: u32) -> bool {
-		let path = temp_db("reentrant");
-		let result = reentrant_roundtrip(&path, (seed % 8) as u8);
-		let _ = std::fs::remove_dir_all(path.parent().expect("temp db has a parent"));
-		result
+		let db = TempDb::new("reentrant");
+		reentrant_roundtrip(&db.path(), (seed % 8) as u8)
 	}
 
 	/// Property: the pool hands out every connection and returns them all,
 	/// so concurrent users never deadlock or lose connections.
 	#[quickcheck]
 	fn qc_pool_roundtrip(users: u8) -> bool {
-		let path = temp_db("pool");
-		let result = pool_roundtrip(&path, users);
-		let _ = std::fs::remove_dir_all(path.parent().expect("temp db has a parent"));
-		result
+		let db = TempDb::new("pool");
+		pool_roundtrip(&db.path(), users)
 	}
 
 	/// Property: a file whose bytes are not a SQLite database is refused:
@@ -285,11 +299,8 @@ mod tests {
 	/// first — and the file is left byte-for-byte untouched.
 	#[quickcheck]
 	fn qc_open_rejects_garbage(tail: Vec<u8>) -> bool {
-		let path = temp_db("garbage");
-		let dir = path.parent().expect("temp db has a parent");
-		if std::fs::create_dir_all(dir).is_err() {
-			return false;
-		}
+		let db = TempDb::new("garbage");
+		let path = db.path();
 		let mut bytes = b"definitely not a sqlite database".to_vec();
 		bytes.extend_from_slice(&tail);
 		if std::fs::write(&path, &bytes).is_err() {
@@ -297,19 +308,18 @@ mod tests {
 		}
 		let refused = DbPool::open(&path, 1).is_err();
 		let untouched = std::fs::read(&path).map(|b| b == bytes).unwrap_or(false);
-		let _ = std::fs::remove_dir_all(dir);
 		refused && untouched
 	}
 
 	/// A directory is not a database either: opening it fails cleanly.
 	#[test]
 	fn open_directory_fails() {
-		let path = temp_db("directory");
+		let db = TempDb::new("directory");
+		let path = db.path();
 		assert!(
 			std::fs::create_dir_all(&path).is_ok(),
 			"create the directory-as-db path"
 		);
 		assert!(DbPool::open(&path, 1).is_err(), "a directory must not open");
-		let _ = std::fs::remove_dir_all(&path);
 	}
 }

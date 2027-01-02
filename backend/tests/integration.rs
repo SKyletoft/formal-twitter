@@ -11,6 +11,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -23,6 +24,39 @@ use diesel::sqlite::SqliteConnection;
 struct CountRow {
 	#[diesel(sql_type = diesel::sql_types::BigInt)]
 	n: i64,
+}
+
+/// A filesystem path that removes itself when dropped: directories are
+/// removed recursively, files are unlinked. Binding one near the top of a
+/// test makes the cleanup happen even when the test panics, so the suite
+/// never leaves artifacts in the temp directory.
+struct TempPath {
+	path: PathBuf,
+	dir: bool,
+}
+
+impl TempPath {
+	fn new_dir(path: impl Into<PathBuf>) -> TempPath {
+		let path = path.into();
+		let _ = std::fs::remove_dir_all(&path);
+		TempPath { path, dir: true }
+	}
+
+	fn new_file(path: impl Into<PathBuf>) -> TempPath {
+		let path = path.into();
+		let _ = std::fs::remove_file(&path);
+		TempPath { path, dir: false }
+	}
+}
+
+impl Drop for TempPath {
+	fn drop(&mut self) {
+		if self.dir {
+			let _ = std::fs::remove_dir_all(&self.path);
+		} else {
+			let _ = std::fs::remove_file(&self.path);
+		}
+	}
 }
 
 const BIN: &str = env!("CARGO_BIN_EXE_formal-twitter");
@@ -865,7 +899,7 @@ fn frontend_files_are_served_and_others_are_not() {
 	// A frontend directory the loader recognises: the whitelisted names are
 	// served, everything else — including traversal attempts — is not.
 	let dir = "/tmp/formal-twitter-it-frontend";
-	let _ = std::fs::remove_dir_all(dir);
+	let _cleanup = TempPath::new_dir(dir);
 	for sub in ["", "/classic", "/modern"] {
 		std::fs::create_dir_all(format!("{dir}{sub}")).unwrap();
 	}
@@ -989,7 +1023,7 @@ fn frontend_flag_is_resolved_relative_to_the_cwd() {
 	// the embedded ones).
 	let port = free_port();
 	let cwd = format!("/tmp/formal-twitter-it-cwd-{port}");
-	let _ = std::fs::remove_dir_all(&cwd);
+	let _cleanup = TempPath::new_dir(&cwd);
 	for sub in ["", "/frontend/modern", "/frontend/classic"] {
 		std::fs::create_dir_all(format!("{cwd}{sub}")).unwrap();
 	}
@@ -1397,6 +1431,7 @@ fn restart_preserves_all_persisted_state() {
 fn invalid_database_file_refuses_to_start() {
 	let port = free_port();
 	let db_path = format!("/tmp/formal-twitter-it-bad-{}.sqlite", port);
+	let _cleanup = TempPath::new_file(&db_path);
 	let garbage = b"this is not a sqlite database".to_vec();
 	std::fs::write(&db_path, &garbage).expect("write garbage db file");
 
@@ -1449,5 +1484,4 @@ fn invalid_database_file_refuses_to_start() {
 		after, garbage,
 		"the invalid database file must not be modified"
 	);
-	let _ = std::fs::remove_file(&db_path);
 }
