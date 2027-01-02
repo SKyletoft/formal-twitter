@@ -19,6 +19,12 @@ use diesel::RunQueryDsl;
 use diesel::sql_query;
 use diesel::sqlite::SqliteConnection;
 
+#[derive(diesel::QueryableByName)]
+struct CountRow {
+	#[diesel(sql_type = diesel::sql_types::BigInt)]
+	n: i64,
+}
+
 const BIN: &str = env!("CARGO_BIN_EXE_formal-twitter");
 
 // ----------------------------------------------------------------------
@@ -293,6 +299,19 @@ fn json_number(body: &str, key: &str) -> u64 {
 		.unwrap_or_else(|_| panic!("{key} not numeric: {body}"))
 }
 
+/// Run a scalar `SELECT COUNT(*) AS n ...` against the server's database
+/// through an independent SQLite connection.
+fn db_count(db_path: &str, sql: &str) -> i64 {
+	let mut conn = SqliteConnection::establish(db_path).expect("open db for assertion");
+	sql_query("PRAGMA busy_timeout = 5000")
+		.execute(&mut conn)
+		.expect("set busy_timeout");
+	sql_query(sql)
+		.get_result::<CountRow>(&mut conn)
+		.unwrap_or_else(|e| panic!("query failed ({e}): {sql}"))
+		.n
+}
+
 // ----------------------------------------------------------------------
 // tests
 // ----------------------------------------------------------------------
@@ -511,6 +530,23 @@ fn replies_and_read_permissions() {
 	assert_eq!(status, 200);
 	assert_eq!(json_field(&body, "username"), "dog");
 	assert_eq!(json_field(&body, "text"), "reply!");
+
+	// Deleting a reply keeps it in the parent's reply list (the spec's
+	// delete only changes the child's status) while making the reply
+	// itself unreadable and un-repliable.
+	let (status, _) = server.post("delete-tweet", &crlf_body(&[&dog, &reply]));
+	assert_eq!(status, 200);
+	let (status, body) = server.post("get-tweet", &crlf_body(&[&root]));
+	assert_eq!(status, 200);
+	assert!(
+		body.contains(&reply),
+		"deleted reply dropped from parent reply list: {body}"
+	);
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&reply]));
+	assert_eq!(status, 403, "deleted reply must be unreadable");
+	let (status, body) = server.post("post-reply", &crlf_body(&[&cat, "nested", &reply]));
+	assert_eq!(status, 403, "replying to a deleted reply must be denied");
+	assert_eq!(body, "{\"error\":\"access_denied\"}");
 }
 
 #[test]
@@ -868,6 +904,257 @@ fn sessions_expire_after_their_ttl() {
 	let (status, _) = server.post("post-tweet", &crlf_body(&[&token2, "again"]));
 	assert_eq!(status, 200);
 }
+/// Everything a write endpoint returns must already be committed to the
+/// database when the HTTP response arrives: an independent SQLite connection
+/// checks the affected row after each write returns.
+#[test]
+fn writes_are_committed_before_each_response() {
+	let server = Server::start();
+
+	// signup -> accounts row with the hashed password and everyone default
+	let (status, _) = server.post("signup", &crlf_body(&["w", "pw"]));
+	assert_eq!(status, 200);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			"SELECT COUNT(*) AS n FROM accounts WHERE username = 'w' AND default_visibility = 0 AND length(password) = 64"
+		),
+		1,
+		"signup row must be committed before the response"
+	);
+
+	// login -> active session row
+	let (_, body) = server.post("login", &crlf_body(&["w", "pw"]));
+	let token = json_field(&body, "session_token");
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!(
+				"SELECT COUNT(*) AS n FROM sessions WHERE token = '{token}' AND username = 'w' AND status = 1"
+			)
+		),
+		1,
+		"session row must be committed before the response"
+	);
+
+	// post-tweet -> live public post row
+	let (_, body) = server.post("post-tweet", &crlf_body(&[&token, "committed"]));
+	let pid = json_field(&body, "tweet_id");
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!(
+				"SELECT COUNT(*) AS n FROM posts WHERE id = '{pid}' AND author = 'w' AND text = 'committed' AND visibility = 0 AND status = 0 AND parent IS NULL"
+			)
+		),
+		1,
+		"post row must be committed before the response"
+	);
+
+	// post-reply -> child post row with parent plus replies link
+	let (_, body) = server.post("post-reply", &crlf_body(&[&token, "kid", &pid]));
+	let reply = json_field(&body, "tweet_id");
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!(
+				"SELECT COUNT(*) AS n FROM posts WHERE id = '{reply}' AND parent = '{pid}' AND author = 'w' AND text = 'kid'"
+			)
+		),
+		1,
+		"reply post row must be committed before the response"
+	);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!(
+				"SELECT COUNT(*) AS n FROM replies WHERE parent_id = '{pid}' AND child_id = '{reply}'"
+			)
+		),
+		1,
+		"reply link must be committed before the response"
+	);
+
+	// like-tweet / unlike-tweet -> likes row appears and disappears
+	assert_eq!(
+		server.post("like-tweet", &crlf_body(&[&token, &pid])).0,
+		200
+	);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!("SELECT COUNT(*) AS n FROM likes WHERE post_id = '{pid}' AND username = 'w'")
+		),
+		1,
+		"like row must be committed before the response"
+	);
+	assert_eq!(
+		server.post("unlike-tweet", &crlf_body(&[&token, &pid])).0,
+		200
+	);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!("SELECT COUNT(*) AS n FROM likes WHERE post_id = '{pid}' AND username = 'w'")
+		),
+		0,
+		"unlike row must be deleted before the response"
+	);
+
+	// follow-user / unfollow-user -> follows row appears and disappears
+	assert_eq!(
+		server.post("follow-user", &crlf_body(&[&token, "bob"])).0,
+		200
+	);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			"SELECT COUNT(*) AS n FROM follows WHERE follower = 'w' AND followee = 'bob'"
+		),
+		1,
+		"follow row must be committed before the response"
+	);
+	assert_eq!(
+		server.post("unfollow-user", &crlf_body(&[&token, "bob"])).0,
+		200
+	);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			"SELECT COUNT(*) AS n FROM follows WHERE follower = 'w' AND followee = 'bob'"
+		),
+		0,
+		"unfollow row must be deleted before the response"
+	);
+
+	// delete-tweet -> the row stays with status = deleted (1)
+	assert_eq!(
+		server.post("delete-tweet", &crlf_body(&[&token, &pid])).0,
+		200
+	);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!("SELECT COUNT(*) AS n FROM posts WHERE id = '{pid}' AND status = 1")
+		),
+		1,
+		"delete must commit the deleted status before the response"
+	);
+
+	// logout -> the session row stays revoked (2), not removed
+	assert_eq!(server.post("logout", &crlf_body(&[&token])).0, 200);
+	assert_eq!(
+		db_count(
+			&server.db_path,
+			&format!("SELECT COUNT(*) AS n FROM sessions WHERE token = '{token}' AND status = 2")
+		),
+		1,
+		"logout must commit the revoked status before the response"
+	);
+}
+
+/// Restarting over an existing database preserves every table, not just
+/// accounts and posts: follows, likes, replies, visibility, deletion and
+/// revoked sessions all survive a cold start.
+#[test]
+fn restart_preserves_all_persisted_state() {
+	let mut server = Server::start();
+
+	for user in ["alice", "bob"] {
+		assert_eq!(server.post("signup", &crlf_body(&[user, "pw"])).0, 200);
+	}
+	// Seed a followers-only default before bob's first login (the public API
+	// cannot change an account's default visibility).
+	server.exec("UPDATE accounts SET default_visibility = 1 WHERE username = 'bob'");
+	let login = |s: &Server, user: &str| -> String {
+		let (status, body) = s.post("login", &crlf_body(&[user, "pw"]));
+		assert_eq!(status, 200, "login {user}");
+		json_field(&body, "session_token")
+	};
+	let alice = login(&server, "alice");
+	let bob = login(&server, "bob");
+	let alice2 = login(&server, "alice");
+
+	// bob's top-level post is followers-only (default visibility).
+	let (_, body) = server.post("post-tweet", &crlf_body(&[&bob, "bob secret"]));
+	let secret = json_field(&body, "tweet_id");
+	// alice's top-level post is public.
+	let (_, body) = server.post("post-tweet", &crlf_body(&[&alice, "root"]));
+	let root = json_field(&body, "tweet_id");
+	// The reply inherits followers-only from bob's default visibility (the
+	// parent is public, so `new-reply` uses the poster's default).
+	let (_, body) = server.post("post-reply", &crlf_body(&[&bob, "bob reply", &root]));
+	let reply = json_field(&body, "tweet_id");
+	// alice follows bob, bob likes the root.
+	assert_eq!(
+		server.post("follow-user", &crlf_body(&[&alice, "bob"])).0,
+		200
+	);
+	assert_eq!(server.post("like-tweet", &crlf_body(&[&bob, &root])).0, 200);
+	// A deleted post must stay deleted after the restart.
+	let (_, body) = server.post("post-tweet", &crlf_body(&[&alice, "temp"]));
+	let temp = json_field(&body, "tweet_id");
+	assert_eq!(
+		server.post("delete-tweet", &crlf_body(&[&alice, &temp])).0,
+		200
+	);
+	// A revoked session must stay revoked after the restart.
+	assert_eq!(server.post("logout", &crlf_body(&[&alice2])).0, 200);
+
+	server.restart();
+
+	// Accounts and their password hashes survived: both live tokens still
+	// work, the revoked one stays expired.
+	let (status, body) = server.post("post-tweet", &crlf_body(&[&alice, "after"]));
+	assert_eq!(status, 200, "alice's session must survive the restart");
+	let after = json_field(&body, "tweet_id");
+	let (status, body) = server.post("post-tweet", &crlf_body(&[&bob, "bob after"]));
+	assert_eq!(status, 200, "bob's session must survive the restart");
+	let bob_after = json_field(&body, "tweet_id");
+	let (status, body) = server.post("post-tweet", &crlf_body(&[&alice2, "revoked"]));
+	assert_eq!(status, 401, "revoked session must stay revoked");
+	assert_eq!(body, "{\"error\":\"session_expired\"}");
+
+	// Follows, likes and replies survived: the public root shows one like and
+	// the reply, and the personal timeline still follows bob.
+	let (status, body) = server.post("get-tweet", &crlf_body(&[&root]));
+	assert_eq!(status, 200);
+	assert_eq!(json_field(&body, "text"), "root");
+	assert_eq!(json_number(&body, "likes"), 1);
+	assert!(body.contains(&reply), "reply lost across restart: {body}");
+	let (_, body) = server.post("private-timeline", &crlf_body(&[&alice, "10"]));
+	assert_eq!(
+		parse_timeline(&body),
+		vec![bob_after.clone(), reply.clone(), secret.clone()],
+		"follow relation lost across restart"
+	);
+
+	// Followers-only visibility and deletion survived.
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&secret]));
+	assert_eq!(status, 403, "followers-only post leaked anonymously");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&alice, &secret]));
+	assert_eq!(status, 200, "follower lost access across restart");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&bob_after]));
+	assert_eq!(status, 403, "bob's default visibility lost across restart");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&alice, &bob_after]));
+	assert_eq!(status, 200, "follower lost access to bob's new post");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&reply]));
+	assert_eq!(status, 403, "followers-only reply leaked anonymously");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&temp]));
+	assert_eq!(status, 403, "deleted post must stay deleted");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&alice, &temp]));
+	assert_eq!(status, 403, "deleted post must stay deleted for its author");
+
+	// Anonymous global timeline: public live posts only, newest first.
+	let (status, body) = server.post("global-timeline", &crlf_body(&["10"]));
+	assert_eq!(status, 200);
+	assert_eq!(
+		parse_timeline(&body),
+		vec![after.clone(), root.clone()],
+		"global timeline state lost across restart"
+	);
+}
+
 /// An invalid database file (garbage bytes) is refused: the server exits
 /// non-zero with an error on stderr, never binds the port, and leaves the
 /// corrupt file byte-for-byte untouched. Mirrors the `open-model` lemmas in

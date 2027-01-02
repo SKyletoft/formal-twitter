@@ -3,6 +3,7 @@
 //! loose (a slow shared CI box must not flake); the printed averages
 //! guide optimisation work.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -12,6 +13,12 @@ use diesel::Connection;
 use diesel::RunQueryDsl;
 use diesel::sql_query;
 use diesel::sqlite::SqliteConnection;
+
+#[derive(diesel::QueryableByName)]
+struct CountRow {
+	#[diesel(sql_type = diesel::sql_types::BigInt)]
+	n: i64,
+}
 
 const BIN: &str = env!("CARGO_BIN_EXE_formal-twitter");
 
@@ -116,6 +123,31 @@ fn crlf(lines: &[&str]) -> String {
 	s
 }
 
+/// Parse a string-valued JSON field from a flat response body.
+fn json_str(body: &str, key: &str) -> String {
+	let needle = format!("\"{key}\":\"");
+	body.split_once(&needle)
+		.unwrap_or_else(|| panic!("field {key} missing from {body}"))
+		.1
+		.split('"')
+		.next()
+		.unwrap()
+		.to_string()
+}
+
+/// Run a scalar `SELECT COUNT(*) AS n ...` against a server database through
+/// a fresh connection, proving the row was committed to disk.
+fn db_count(db_path: &str, sql: &str) -> i64 {
+	let mut conn = SqliteConnection::establish(db_path).expect("open server db for assertion");
+	sql_query("PRAGMA busy_timeout = 5000")
+		.execute(&mut conn)
+		.expect("set busy_timeout");
+	sql_query(sql)
+		.get_result::<CountRow>(&mut conn)
+		.unwrap_or_else(|e| panic!("query failed ({e}): {sql}"))
+		.n
+}
+
 /// One readiness probe: a real HTTP request whose transient IO errors
 /// (reset/refused while the server is coming up) count as "not ready".
 /// Any complete HTTP response proves the server is serving.
@@ -137,7 +169,9 @@ fn probe_ready(port: u16) -> bool {
 }
 
 /// Writes must reach the database before they are served: every timed
-/// post-tweet is immediately followed by a read that must succeed.
+/// post-tweet is immediately followed by an anonymous get-tweet read-back
+/// that must observe the new tweet, and every write is confirmed in the
+/// database through a separate connection before the next request starts.
 #[test]
 fn write_then_read_throughput() {
 	const N: u32 = 200;
@@ -145,17 +179,38 @@ fn write_then_read_throughput() {
 
 	assert_eq!(server.post("signup", &crlf(&["perf", "pw"])).0, 200);
 	let (_, body) = server.post("login", &crlf(&["perf", "pw"]));
-	let token = body
-		.split_once("\"session_token\":\"")
-		.map(|(_, r)| r.split('"').next().unwrap().to_string())
-		.unwrap();
+	let token = json_str(&body, "session_token");
 
-	let start = Instant::now();
+	let mut writes = Duration::ZERO;
+	let mut readbacks = Duration::ZERO;
 	for i in 0..N {
 		let text = format!("perf tweet {i}");
-		assert_eq!(server.post("post-tweet", &crlf(&[&token, &text])).0, 200);
+		let start = Instant::now();
+		let (status, body) = server.post("post-tweet", &crlf(&[&token, &text]));
+		writes += start.elapsed();
+		assert_eq!(status, 200, "post {i}");
+		let pid = json_str(&body, "tweet_id");
+
+		// The response is only allowed after the commit: a separate SQLite
+		// connection must see the row right now.
+		assert_eq!(
+			db_count(
+				&server.db_path,
+				&format!("SELECT COUNT(*) AS n FROM posts WHERE id = '{pid}'"),
+			),
+			1,
+			"post {i} was served before it was committed"
+		);
+
+		let start = Instant::now();
+		let (status, read_body) = server.post("get-tweet", &crlf(&[&pid]));
+		readbacks += start.elapsed();
+		assert_eq!(status, 200, "read back {i}");
+		assert!(
+			read_body.contains(&text),
+			"read back wrong tweet {i}: {read_body}"
+		);
 	}
-	let writes = start.elapsed();
 
 	let start = Instant::now();
 	for _ in 0..N {
@@ -167,8 +222,10 @@ fn write_then_read_throughput() {
 	let reads = start.elapsed();
 
 	let write_ms = writes.as_secs_f64() * 1000.0 / N as f64;
+	let readback_ms = readbacks.as_secs_f64() * 1000.0 / N as f64;
 	let read_ms = reads.as_secs_f64() * 1000.0 / N as f64;
 	eprintln!("perf: {N} writes in {writes:?} ({write_ms:.2} ms/req)");
+	eprintln!("perf: {N} read-backs in {readbacks:?} ({readback_ms:.2} ms/req)");
 	eprintln!("perf: {N} reads in {reads:?} ({read_ms:.2} ms/req)");
 
 	// Loose bounds: generous headroom so shared/slow machines do not
@@ -177,6 +234,10 @@ fn write_then_read_throughput() {
 	assert!(
 		write_ms < 250.0,
 		"write latency regressed: {write_ms:.2} ms/req"
+	);
+	assert!(
+		readback_ms < 250.0,
+		"read-back latency regressed: {readback_ms:.2} ms/req"
 	);
 	assert!(
 		read_ms < 250.0,
@@ -200,9 +261,7 @@ fn concurrent_clients() {
 			let user = format!("burst{c}");
 			assert_eq!(server.post("signup", &crlf(&[&user, "pw"])).0, 200);
 			let (_, body) = server.post("login", &crlf(&[&user, "pw"]));
-			body.split_once("\"session_token\":\"")
-				.map(|(_, r)| r.split('"').next().unwrap().to_string())
-				.unwrap()
+			json_str(&body, "session_token")
 		})
 		.collect();
 
@@ -213,11 +272,12 @@ fn concurrent_clients() {
 		let token = tokens[c as usize].clone();
 		handles.push(std::thread::spawn(move || {
 			let mut ok = 0;
+			let mut ids = Vec::new();
 			for i in 0..PER_CLIENT {
 				let text = format!("burst {c}-{i}");
 				let mut stream = match TcpStream::connect(("127.0.0.1", port)) {
-				 Ok(s) => s,
-				 Err(_) => continue,
+					Ok(s) => s,
+					Err(_) => continue,
 				};
 				stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
 				let body = crlf(&[&token, &text]);
@@ -233,26 +293,44 @@ fn concurrent_clients() {
 				if stream.read_to_end(&mut raw).is_err() {
 					continue;
 				}
-				let text = String::from_utf8_lossy(&raw).into_owned();
-				if text.starts_with("HTTP/1.1 200") {
-					ok += 1;
+				let response = String::from_utf8_lossy(&raw).into_owned();
+				if response.starts_with("HTTP/1.1 200") {
+					let response_body = response
+						.split_once("\r\n\r\n")
+						.map(|(_, b)| b)
+						.unwrap_or("");
+					let id = json_str(response_body, "tweet_id");
+					if !id.is_empty() {
+						ids.push(id);
+						ok += 1;
+					}
 				} else if !SHOWN.fetch_or(true, std::sync::atomic::Ordering::Relaxed) {
-					eprintln!("perf: non-200 response:\n{text}");
+					eprintln!("perf: non-200 response:\n{response}");
 				}
 			}
-			ok
+			(ok, ids)
 		}));
 	}
 	let mut total_ok = 0;
+	let mut ids = HashSet::new();
 	for h in handles {
-		total_ok += h.join().unwrap();
+		let (ok, thread_ids) = h.join().unwrap();
+		total_ok += ok;
+		ids.extend(thread_ids);
 	}
 	let elapsed = start.elapsed();
 	eprintln!(
 		"perf: {total_ok}/{} concurrent posts in {elapsed:?}",
 		CLIENTS * PER_CLIENT
 	);
-	assert_eq!(total_ok, (CLIENTS * PER_CLIENT) as usize);
+	let expected = (CLIENTS * PER_CLIENT) as usize;
+	assert_eq!(total_ok, expected);
+	assert_eq!(ids.len(), expected, "duplicate tweet ids across the burst");
+	assert_eq!(
+		db_count(&server.db_path, "SELECT COUNT(*) AS n FROM posts"),
+		expected as i64,
+		"every burst post must be committed exactly once"
+	);
 }
 
 /// Average milliseconds per request over `iters` requests; every request
@@ -327,9 +405,7 @@ fn timeline_scale_latency() {
 	}
 	let token = |user: &str| -> String {
 		let (_, body) = server.post("login", &crlf(&[user, "pw"]));
-		body.split_once("\"session_token\":\"")
-			.map(|(_, r)| r.split('"').next().unwrap().to_string())
-			.unwrap()
+		json_str(&body, "session_token")
 	};
 	let t1 = token("r1");
 	let t2 = token("r2");
@@ -383,10 +459,7 @@ fn timeline_scale_latency() {
 	// everyone) must sit at the front of the anonymous global timeline
 	// immediately.
 	let (_, body) = server.post("post-tweet", &crlf(&[t1.as_str(), "scale check"]));
-	let pid = body
-		.split_once("\"tweet_id\":\"")
-		.map(|(_, r)| r.split('"').next().unwrap().to_string())
-		.unwrap();
+	let pid = json_str(&body, "tweet_id");
 	let (_, body) = server.post("global-timeline", &crlf(&["20"]));
 	assert!(
 		body.contains(&pid),
