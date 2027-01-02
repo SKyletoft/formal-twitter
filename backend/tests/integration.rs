@@ -88,6 +88,50 @@ impl Server {
 		panic!("server never became ready on any of the attempted ports");
 	}
 
+	/// Start the server with fully custom arguments and working directory.
+	/// The standard constructors always pass `--frontend`, so this exists to
+	/// pin the frontend directory resolution rules: an explicit flag is
+	/// resolved relative to the cwd, and without the flag the directory
+	/// next to the executable (`$out/frontend` under `nix run`) is used.
+	/// `extra_args` carries anything beyond `--db`/`--port` (e.g. the
+	/// `--frontend` flag or nothing at all).
+	fn start_custom(port: u16, extra_args: &[String], cwd: Option<&str>) -> Server {
+		// Same TOCTOU retry as start_with: a taken port kills the child
+		// before it can serve.
+		for attempt in 0..3 {
+			let port = if attempt == 0 { port } else { free_port() };
+			let db_path = format!("/tmp/formal-twitter-it-{}.sqlite", port);
+			let db_wal = format!("{db_path}-wal");
+			let db_shm = format!("{db_path}-shm");
+			for p in [&db_path, &db_wal, &db_shm] {
+				let _ = std::fs::remove_file(p);
+			}
+			let mut cmd = Command::new(BIN);
+			cmd.args(extra_args)
+				.arg("--db")
+				.arg(&db_path)
+				.arg("--port")
+				.arg(port.to_string())
+				.stdout(Stdio::null())
+				.stderr(Stdio::null());
+			if let Some(cwd) = cwd {
+				cmd.current_dir(cwd);
+			}
+			let child = cmd.spawn().expect("spawn server");
+			let mut server = Server {
+				child,
+				port,
+				db_path,
+				frontend: String::new(),
+			};
+			if server.wait_ready().is_ok() {
+				return server;
+			}
+			server.stop();
+		}
+		panic!("server never became ready on any of the attempted ports");
+	}
+
 	fn restart(&mut self) {
 		self.stop();
 		self.child = Command::new(BIN)
@@ -934,6 +978,76 @@ fn embedded_frontend_serves_without_a_directory() {
 	for path in ["secret.txt", "../secret.txt", "modern/../../secret.txt"] {
 		let (status, _headers, _body) = server.get(path);
 		assert_ne!(status, 200, "GET /{path} must not be served");
+	}
+}
+
+#[test]
+fn frontend_flag_is_resolved_relative_to_the_cwd() {
+	// `--frontend frontend` is resolved relative to the cwd: a working
+	// directory holding `frontend/` serves those files (the repo-root case,
+	// pinned with sentinels so the on-disk copies are distinguishable from
+	// the embedded ones).
+	let port = free_port();
+	let cwd = format!("/tmp/formal-twitter-it-cwd-{port}");
+	let _ = std::fs::remove_dir_all(&cwd);
+	for sub in ["", "/frontend/modern", "/frontend/classic"] {
+		std::fs::create_dir_all(format!("{cwd}{sub}")).unwrap();
+	}
+	std::fs::write(
+		format!("{cwd}/frontend/modern/index.html"),
+		"<html>sentinel-modern</html>",
+	)
+	.unwrap();
+	std::fs::write(
+		format!("{cwd}/frontend/modern/app.js"),
+		"// sentinel-modern-js",
+	)
+	.unwrap();
+	std::fs::write(
+		format!("{cwd}/frontend/classic/index.html"),
+		"<html>sentinel-classic</html>",
+	)
+	.unwrap();
+
+	let args: Vec<String> = vec!["--frontend".to_string(), "frontend".to_string()];
+	let server = Server::start_custom(port, &args, Some(&cwd));
+
+	let (status, _headers, body) = server.get("modern");
+	assert_eq!(status, 200);
+	assert_eq!(
+		body, "<html>sentinel-modern</html>",
+		"the cwd-relative directory must be served"
+	);
+	let (status, _headers, body) = server.get("classic");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>sentinel-classic</html>");
+	let (status, _headers, body) = server.get("modern/app.js");
+	assert_eq!(status, 200);
+	assert_eq!(body, "// sentinel-modern-js");
+
+	// The redirect page at / is a static constant: still served.
+	let (status, _headers, body) = server.get("");
+	assert_eq!(status, 200);
+	assert!(body.contains("ft-view"));
+}
+
+#[test]
+fn no_frontend_flag_serves_from_beside_the_executable() {
+	// Without `--frontend` the server resolves the directory next to the
+	// executable (`$out/frontend` under `nix run`); where none exists it
+	// falls back to the embedded copies — either way the frontend serves.
+	let server = Server::start_custom(free_port(), &[], None);
+
+	let (status, _headers, body) = server.get("");
+	assert_eq!(status, 200, "GET / without --frontend");
+	assert!(body.contains("ft-view"));
+	for path in ["modern", "classic"] {
+		let (status, _headers, body) = server.get(path);
+		assert_eq!(status, 200, "GET /{path} without --frontend");
+		assert!(
+			body.contains("Formal Twitter"),
+			"the {path} page must serve: {body}"
+		);
 	}
 }
 

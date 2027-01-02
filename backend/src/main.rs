@@ -29,11 +29,33 @@ const REAP_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 
 fn arg_value(args: &[String], name: &str, default: &str) -> String {
+	arg_value_opt(args, name).unwrap_or_else(|| default.to_string())
+}
+
+fn arg_value_opt(args: &[String], name: &str) -> Option<String> {
 	args.iter()
 		.position(|a| a == name)
 		.and_then(|i| args.get(i + 1))
 		.cloned()
-		.unwrap_or_else(|| default.to_string())
+}
+
+/// Resolve the frontend directory. An explicit `--frontend DIR` is used as
+/// given, relative to the cwd — so `--frontend frontend` works from the
+/// repo root. Without the flag, the frontend is taken from the directory
+/// next to the executable (`$out/frontend` under `nix run`); files missing
+/// there — or no executable location at all — fall back to the copies
+/// embedded in the binary, so the frontend is always served.
+fn resolve_frontend_dir(args: &[String]) -> String {
+	if let Some(dir) = arg_value_opt(args, "--frontend") {
+		return dir;
+	}
+	std::env::current_exe()
+		.ok()
+		.and_then(|exe| {
+			let out = exe.parent()?.parent()?;
+			Some(out.join("frontend").to_string_lossy().into_owned())
+		})
+		.unwrap_or_else(|| "frontend".to_string())
 }
 
 fn parse_port(s: &str) -> u16 {
@@ -45,7 +67,7 @@ async fn main() -> Result<(), Box<rocket::Error>> {
 	let args: Vec<String> = std::env::args().collect();
 	let db_path = arg_value(&args, "--db", DEFAULT_DB);
 	let port = parse_port(&arg_value(&args, "--port", &DEFAULT_PORT.to_string()));
-	let frontend_dir = arg_value(&args, "--frontend", "frontend");
+	let frontend_dir = resolve_frontend_dir(&args);
 	let pool_size: usize = arg_value(&args, "--pool", "4").parse().unwrap_or(4).max(1);
 	let ttl_secs: u64 = arg_value(&args, "--session-ttl", "1800")
 		.parse()
