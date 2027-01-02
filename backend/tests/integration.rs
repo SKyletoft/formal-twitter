@@ -14,6 +14,11 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use diesel::Connection;
+use diesel::RunQueryDsl;
+use diesel::sql_query;
+use diesel::sqlite::SqliteConnection;
+
 const BIN: &str = env!("CARGO_BIN_EXE_formal-twitter");
 
 // ----------------------------------------------------------------------
@@ -96,6 +101,18 @@ impl Server {
 	fn stop(&mut self) {
 		let _ = self.child.kill();
 		let _ = self.child.wait();
+	}
+
+	/// Run one SQL statement against this server's live database, to seed a
+	/// state the public API cannot create (e.g. a followers-only account from
+	/// an existing database).
+	fn exec(&self, sql: &str) {
+		let mut conn =
+			SqliteConnection::establish(&self.db_path).expect("open server db for test SQL");
+		sql_query("PRAGMA busy_timeout = 5000")
+			.execute(&mut conn)
+			.expect("set busy_timeout");
+		sql_query(sql).execute(&mut conn).expect("run test SQL");
 	}
 
 	/// Wait until the server is actually serving. A bare TCP connect only
@@ -285,8 +302,9 @@ fn signup_login_post_read_delete_flow() {
 	let server = Server::start();
 
 	// signup: 200 with empty body
-	let (status, _) = server.post("signup", &crlf_body(&["alice", "hunter2"]));
+	let (status, body) = server.post("signup", &crlf_body(&["alice", "hunter2"]));
 	assert_eq!(status, 200, "signup alice");
+	assert_eq!(body, "", "ok has an empty body");
 
 	// duplicate signup fails with 400
 	let (status, body) = server.post("signup", &crlf_body(&["alice", "hunter2"]));
@@ -411,18 +429,29 @@ fn likes_follows_and_timelines() {
 	let timeline = parse_timeline(&body);
 	assert_eq!(timeline, vec![ben2.clone(), ben1.clone()]); // newest first
 
+	// the requested length caps the timeline
+	let (_, body) = server.post("private-timeline", &crlf_body(&[&ann, "1"]));
+	assert_eq!(parse_timeline(&body), vec![ben2.clone()]);
+
 	// unfollowing empties the personal timeline again
 	let (status, _) = server.post("unfollow-user", &crlf_body(&[&ann, "ben"]));
 	assert_eq!(status, 200);
 	let (_, body) = server.post("private-timeline", &crlf_body(&[&ann, "10"]));
 	assert_eq!(parse_timeline(&body).len(), 0);
 
-	// global timeline (anonymous) contains every public tweet
+	// global timeline (anonymous) contains every public tweet, newest first
 	let (status, body) = server.post("global-timeline", &crlf_body(&["5"]));
 	assert_eq!(status, 200);
-	assert!(
-		ids.iter().all(|id| body.contains(id)),
-		"global timeline missing posts: {body}"
+	assert_eq!(
+		parse_timeline(&body),
+		vec![
+			ben2.clone(),
+			ben1.clone(),
+			ids[2].clone(),
+			ids[1].clone(),
+			ids[0].clone()
+		],
+		"global timeline order/content: {body}"
 	);
 
 	// unfollow is idempotent too
@@ -456,9 +485,20 @@ fn replies_and_read_permissions() {
 	assert_eq!(status, 200);
 	let reply = json_field(&body, "tweet_id");
 
-	// the root tweet now shows the reply
+	// cat replies to their own root as well
+	let (status, body) = server.post("post-reply", &crlf_body(&[&cat, "second", &root]));
+	assert_eq!(status, 200);
+	let reply2 = json_field(&body, "tweet_id");
+
+	// the root tweet shows both replies, newest first
 	let (_, body) = server.post("get-tweet", &crlf_body(&[&root]));
-	assert!(body.contains(&reply), "replies missing: {body}");
+	let newest = body
+		.find(&reply2)
+		.unwrap_or_else(|| panic!("newest reply missing: {body}"));
+	let older = body
+		.find(&reply)
+		.unwrap_or_else(|| panic!("older reply missing: {body}"));
+	assert!(newest < older, "replies not newest-first: {body}");
 	assert!(body.contains("\"replies\":[\""));
 
 	// replying to a nonexistent tweet is denied
@@ -474,6 +514,114 @@ fn replies_and_read_permissions() {
 }
 
 #[test]
+fn followers_only_visibility_over_the_network() {
+	// Followers-only state comes from an existing database (the public API
+	// has no endpoint to change an account's default visibility): flip
+	// carol's default before her first login caches the account, then drive
+	// every visibility rule through the HTTP interface.
+	let server = Server::start();
+
+	for user in ["carol", "bob", "alice"] {
+		let (status, _) = server.post("signup", &crlf_body(&[user, "pw"]));
+		assert_eq!(status, 200, "signup {user}");
+	}
+	server.exec("UPDATE accounts SET default_visibility = 1 WHERE username = 'carol'");
+
+	let login = |user: &str| -> String {
+		let (status, body) = server.post("login", &crlf_body(&[user, "pw"]));
+		assert_eq!(status, 200, "login {user}");
+		json_field(&body, "session_token")
+	};
+	let carol = login("carol");
+	let bob = login("bob");
+	let alice = login("alice");
+
+	// carol's top-level post inherits her followers-only default.
+	let (status, body) = server.post("post-tweet", &crlf_body(&[&carol, "secret"]));
+	assert_eq!(status, 200);
+	let secret = json_field(&body, "tweet_id");
+
+	// Anonymous and unfollowed logged-in readers cannot read it, and it is in
+	// neither the anonymous global timeline nor bob's personal timeline.
+	let (status, body) = server.post("get-tweet", &crlf_body(&[&secret]));
+	assert_eq!(status, 403);
+	assert_eq!(body, "{\"error\":\"access_denied\"}");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&bob, &secret]));
+	assert_eq!(status, 403);
+	let (status, body) = server.post("global-timeline", &crlf_body(&["10"]));
+	assert_eq!(status, 200);
+	assert!(
+		parse_timeline(&body).is_empty(),
+		"private post leaked: {body}"
+	);
+	let (status, body) = server.post("private-timeline", &crlf_body(&[&bob, "10"]));
+	assert_eq!(status, 200);
+	assert!(
+		parse_timeline(&body).is_empty(),
+		"unfollowed post leaked: {body}"
+	);
+
+	// Following the author makes it readable and lands it in both timelines.
+	let (status, _) = server.post("follow-user", &crlf_body(&[&bob, "carol"]));
+	assert_eq!(status, 200);
+	let (status, body) = server.post("get-tweet", &crlf_body(&[&bob, &secret]));
+	assert_eq!(status, 200);
+	assert_eq!(json_field(&body, "username"), "carol");
+	assert_eq!(json_field(&body, "text"), "secret");
+	let (_, body) = server.post("private-timeline", &crlf_body(&[&bob, "10"]));
+	assert_eq!(parse_timeline(&body), vec![secret.clone()]);
+	let (status, body) = server.post("global-timeline", &crlf_body(&[&bob, "10"]));
+	assert_eq!(status, 200);
+	assert_eq!(parse_timeline(&body), vec![secret.clone()]);
+
+	// A reply to a followers-only post is followers-only too (`new-reply`),
+	// even though alice's own default visibility is everyone.
+	let (status, _) = server.post("follow-user", &crlf_body(&[&alice, "carol"]));
+	assert_eq!(status, 200);
+	let (status, body) = server.post(
+		"post-reply",
+		&crlf_body(&[&alice, "private reply", &secret]),
+	);
+	assert_eq!(status, 200);
+	let reply = json_field(&body, "tweet_id");
+
+	// Not even alice can read her own followers-only reply (the spec has no
+	// author exception), and bob cannot until he follows alice.
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&alice, &reply]));
+	assert_eq!(status, 403);
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&bob, &reply]));
+	assert_eq!(status, 403);
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&reply]));
+	assert_eq!(status, 403);
+	let (_, body) = server.post("global-timeline", &crlf_body(&["10"]));
+	assert!(
+		parse_timeline(&body).is_empty(),
+		"private reply leaked anonymously: {body}"
+	);
+
+	let (status, _) = server.post("follow-user", &crlf_body(&[&bob, "alice"]));
+	assert_eq!(status, 200);
+	let (status, body) = server.post("get-tweet", &crlf_body(&[&bob, &reply]));
+	assert_eq!(status, 200);
+	assert_eq!(json_field(&body, "username"), "alice");
+	assert_eq!(json_field(&body, "text"), "private reply");
+	let (_, body) = server.post("private-timeline", &crlf_body(&[&bob, "10"]));
+	assert_eq!(parse_timeline(&body), vec![reply.clone(), secret.clone()]);
+	let (_, body) = server.post("global-timeline", &crlf_body(&[&bob, "10"]));
+	assert_eq!(parse_timeline(&body), vec![reply.clone(), secret.clone()]);
+
+	// A top-level post by alice (everyone default) is public: anonymous
+	// readers see it and only it in the global timeline.
+	let (status, body) = server.post("post-tweet", &crlf_body(&[&alice, "public"]));
+	assert_eq!(status, 200);
+	let public = json_field(&body, "tweet_id");
+	let (status, _) = server.post("get-tweet", &crlf_body(&[&public]));
+	assert_eq!(status, 200);
+	let (_, body) = server.post("global-timeline", &crlf_body(&["10"]));
+	assert_eq!(parse_timeline(&body), vec![public]);
+}
+
+#[test]
 fn malformed_requests_are_rejected() {
 	let server = Server::start();
 
@@ -483,12 +631,14 @@ fn malformed_requests_are_rejected() {
 	assert_eq!(body, "{\"error\":\"bad_request\"}");
 
 	// too few lines
-	let (status, _) = server.post("post-tweet", &crlf_body(&["123"]));
+	let (status, body) = server.post("post-tweet", &crlf_body(&["123"]));
 	assert_eq!(status, 400);
+	assert_eq!(body, "{\"error\":\"bad_request\"}");
 
 	// empty body
-	let (status, _) = server.post("post-tweet", "");
+	let (status, body) = server.post("post-tweet", "");
 	assert_eq!(status, 400);
+	assert_eq!(body, "{\"error\":\"bad_request\"}");
 
 	// a non-numeric tweet id
 	let (_, _) = server.post("signup", &crlf_body(&["mal", "pw"]));
@@ -656,13 +806,18 @@ fn cache_control_headers_follow_the_spec() {
 	assert!(!headers.to_ascii_lowercase().contains("cache-control"));
 	let pid = json_field(&body, "tweet_id");
 
-	// reading a tweet is marked no-store
+	// reading a tweet is marked no-store and carries JSON
 	let (status, headers, _) = server.post_full("get-tweet", &crlf_body(&[&pid]));
 	assert_eq!(status, 200);
 	assert!(
 		headers
 			.to_ascii_lowercase()
 			.contains("cache-control: no-store")
+	);
+	assert!(
+		headers
+			.to_ascii_lowercase()
+			.contains("content-type: application/json")
 	);
 
 	// timelines are marked no-store
@@ -674,10 +829,15 @@ fn cache_control_headers_follow_the_spec() {
 			.contains("cache-control: no-store")
 	);
 
-	// error responses are not
+	// error responses are not cacheable and carry JSON
 	let (status, headers, _) = server.post_full("get-tweet", &crlf_body(&["999999"]));
 	assert_eq!(status, 403);
 	assert!(!headers.to_ascii_lowercase().contains("cache-control"));
+	assert!(
+		headers
+			.to_ascii_lowercase()
+			.contains("content-type: application/json")
+	);
 }
 
 #[test]
