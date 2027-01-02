@@ -242,12 +242,22 @@ impl Server {
 		Ok(parse_response(&String::from_utf8_lossy(&raw)))
 	}
 
-	/// One GET attempt against a non-/api route (the frontend).
-	fn try_get(&self, path: &str) -> std::io::Result<(u16, String, String)> {
+	/// One GET attempt against a non-/api route (the frontend), optionally
+	/// with a Cookie header.
+	fn try_get_cookie(
+		&self,
+		path: &str,
+		cookie: Option<&str>,
+	) -> std::io::Result<(u16, String, String)> {
 		let mut stream = TcpStream::connect(("127.0.0.1", self.port))?;
 		stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-		let request =
-			format!("GET /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+		let cookie_line = match cookie {
+			Some(c) => format!("Cookie: {c}\r\n"),
+			None => String::new(),
+		};
+		let request = format!(
+			"GET /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{cookie_line}Connection: close\r\n\r\n"
+		);
 		stream.write_all(request.as_bytes())?;
 		stream.flush()?;
 		let mut raw = Vec::new();
@@ -280,8 +290,16 @@ impl Server {
 	/// GET `/<path>`; returns (status, headers, body), retrying transient IO
 	/// errors like `post`.
 	fn get(&self, path: &str) -> (u16, String, String) {
+		self.get_with_cookie_opt(path, None)
+	}
+
+	fn get_with_cookie(&self, path: &str, cookie: &str) -> (u16, String, String) {
+		self.get_with_cookie_opt(path, Some(cookie))
+	}
+
+	fn get_with_cookie_opt(&self, path: &str, cookie: Option<&str>) -> (u16, String, String) {
 		for attempt in 0..10 {
-			match self.try_get(path) {
+			match self.try_get_cookie(path, cookie) {
 				Ok((status, headers, body)) if status != 0 => return (status, headers, body),
 				Ok(_) => {}
 				Err(_) => {}
@@ -929,11 +947,27 @@ fn frontend_files_are_served_and_others_are_not() {
 	let (status, headers, body) = server.get("classic");
 	assert_eq!(status, 200);
 	assert_eq!(body, "<html>classic</html>");
-	assert!(headers.to_ascii_lowercase().contains("text/html"));
+	let headers_lower = headers.to_ascii_lowercase();
+	assert!(headers_lower.contains("text/html"));
+	assert!(
+		headers_lower.contains("set-cookie") && headers_lower.contains("ft-view=classic"),
+		"opening /classic records the view preference: {headers}"
+	);
+	let (status, headers, body) = server.get("classic/");
+	assert_eq!(status, 200, "/classic/ serves the classic page too");
+	assert_eq!(body, "<html>classic</html>");
+	assert!(headers.to_ascii_lowercase().contains("set-cookie"));
 	let (status, headers, body) = server.get("modern/style.css");
 	assert_eq!(status, 200);
 	assert_eq!(body, "body{}");
 	assert!(headers.to_ascii_lowercase().contains("text/css"));
+	let (status, headers, _body) = server.get("modern");
+	assert_eq!(status, 200);
+	let headers_lower = headers.to_ascii_lowercase();
+	assert!(
+		headers_lower.contains("set-cookie") && headers_lower.contains("ft-view=modern"),
+		"opening /modern records the view preference: {headers}"
+	);
 
 	// everything outside the whitelist is refused, including traversal
 	// attempts: only the whitelisted names are ever read from disk.
@@ -957,18 +991,32 @@ fn frontend_files_are_served_and_others_are_not() {
 	assert_eq!(status, 200);
 	assert_eq!(body, "<html>modern</html>");
 
-	// `GET /` is the view-preference redirect page, not the root index.html
-	// above: the redirect is a static constant served even with no frontend
-	// directory on disk, and must not be cached.
+	// `GET /` serves the chosen frontend directly: modern by default, the
+	// classic page when the ft-view cookie selects it. The response depends
+	// on the cookie, so it must not be cached.
 	let (status, headers, body) = server.get("");
-	assert_eq!(status, 200, "GET / must serve the redirect page");
+	assert_eq!(status, 200, "GET / must serve the modern page by default");
 	assert!(headers.to_ascii_lowercase().contains("text/html"));
 	assert!(
 		headers.to_ascii_lowercase().contains("cache-control"),
-		"the redirect page must not be cached"
+		"the view-dependent root page must not be cached"
 	);
-	assert!(body.contains("ft-view"));
-	assert!(body.contains("/modern") && body.contains("/classic"));
+	assert_eq!(body, "<html>modern</html>");
+	let (status, _headers, body) = server.get_with_cookie("", "ft-view=classic");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>classic</html>");
+	let (status, _headers, body) = server.get_with_cookie("", "other=1; ft-view=classic");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>classic</html>");
+	let (status, _headers, body) = server.get_with_cookie("", "ft-view=modern");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>modern</html>");
+	let (status, _headers, body) = server.get_with_cookie("", "ft-view=unknown");
+	assert_eq!(status, 200);
+	assert_eq!(
+		body, "<html>modern</html>",
+		"an unknown view falls back to modern"
+	);
 }
 
 /// With no frontend directory on disk, the whole frontend still serves
@@ -978,20 +1026,36 @@ fn frontend_files_are_served_and_others_are_not() {
 fn embedded_frontend_serves_without_a_directory() {
 	let server = Server::start();
 
+	// GET / serves the selected frontend directly (no client-side redirect):
+	// modern by default and classic for a visitor with the ft-view cookie.
 	let (status, headers, body) = server.get("");
-	assert_eq!(status, 200, "GET / must serve the redirect page");
+	assert_eq!(status, 200, "GET / must serve the modern page by default");
 	assert!(
 		headers.to_ascii_lowercase().contains("text/html"),
-		"the redirect page is HTML: {headers}"
+		"GET / is HTML: {headers}"
 	);
 	assert!(
-		body.contains("localStorage") && body.contains("ft-view"),
-		"the redirect page must read the ft-view preference: {body}"
+		headers.to_ascii_lowercase().contains("cache-control"),
+		"GET / varies by cookie and must not be cached"
 	);
-	assert!(body.contains("/modern"), "must redirect to /modern: {body}");
 	assert!(
-		body.contains("/classic"),
-		"must redirect to /classic: {body}"
+		body.contains("site-header") && !body.contains("location.replace"),
+		"GET / must directly serve the modern page, not a redirect: {body}"
+	);
+	assert!(
+		body.contains("/modern/style.css") && body.contains("/modern/app.js"),
+		"the modern page references its assets by absolute path: {body}"
+	);
+
+	let (status, _headers, body) = server.get_with_cookie("", "ft-view=classic");
+	assert_eq!(status, 200, "GET / with ft-view=classic");
+	assert!(
+		body.contains("id=\"masthead\"") && !body.contains("location.replace"),
+		"GET / with ft-view=classic must directly serve the classic page: {body}"
+	);
+	assert!(
+		body.contains("/classic/style.css") && body.contains("/classic/app.js"),
+		"the classic page references its assets by absolute path: {body}"
 	);
 
 	for path in ["modern", "classic"] {
@@ -1004,6 +1068,12 @@ fn embedded_frontend_serves_without_a_directory() {
 		assert!(
 			body.contains("Formal Twitter"),
 			"GET /{path} must be the embedded {path} page: {body}"
+		);
+		assert!(
+			headers
+				.to_ascii_lowercase()
+				.contains(&format!("ft-view={path}")),
+			"GET /{path} must record the view preference: {headers}"
 		);
 	}
 
@@ -1059,10 +1129,14 @@ fn frontend_flag_is_resolved_relative_to_the_cwd() {
 	assert_eq!(status, 200);
 	assert_eq!(body, "// sentinel-modern-js");
 
-	// The redirect page at / is a static constant: still served.
+	// GET / serves the chosen view from the cwd-relative directory too:
+	// modern by default, classic with the cookie.
 	let (status, _headers, body) = server.get("");
 	assert_eq!(status, 200);
-	assert!(body.contains("ft-view"));
+	assert_eq!(body, "<html>sentinel-modern</html>");
+	let (status, _headers, body) = server.get_with_cookie("", "ft-view=classic");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>sentinel-classic</html>");
 }
 
 #[test]
@@ -1074,7 +1148,16 @@ fn no_frontend_flag_serves_from_beside_the_executable() {
 
 	let (status, _headers, body) = server.get("");
 	assert_eq!(status, 200, "GET / without --frontend");
-	assert!(body.contains("ft-view"));
+	assert!(
+		body.contains("site-header"),
+		"GET / defaults to the embedded modern page: {body}"
+	);
+	let (status, _headers, body) = server.get_with_cookie("", "ft-view=classic");
+	assert_eq!(status, 200, "GET / with ft-view=classic without --frontend");
+	assert!(
+		body.contains("id=\"masthead\""),
+		"GET / with ft-view=classic serves the embedded classic page: {body}"
+	);
 	for path in ["modern", "classic"] {
 		let (status, _headers, body) = server.get(path);
 		assert_eq!(status, 200, "GET /{path} without --frontend");

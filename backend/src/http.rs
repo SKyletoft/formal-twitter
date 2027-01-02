@@ -11,7 +11,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use rocket::State;
-use rocket::http::{ContentType, Header, Status};
+use rocket::http::{ContentType, CookieJar, Header, Status};
 use rocket::response::{self, Responder, Response};
 use serde_json::{Map, Value};
 
@@ -27,6 +27,7 @@ pub struct ApiRes {
 	pub body: Vec<u8>,
 	pub content_type: Option<ContentType>,
 	pub no_store: bool,
+	pub set_cookie: Option<String>,
 }
 
 impl<'r> Responder<'r, 'static> for ApiRes {
@@ -39,6 +40,9 @@ impl<'r> Responder<'r, 'static> for ApiRes {
 		if self.no_store {
 			b.header_adjoin(Header::new("Cache-Control", "no-store"));
 		}
+		if let Some(cookie) = self.set_cookie {
+			b.header(Header::new("Set-Cookie", cookie));
+		}
 		b.sized_body(self.body.len(), Cursor::new(self.body)).ok()
 	}
 }
@@ -49,6 +53,7 @@ fn json_res(status: Status, body: Value, no_store: bool) -> ApiRes {
 		body: body.to_string().into_bytes(),
 		content_type: Some(ContentType::JSON),
 		no_store,
+		set_cookie: None,
 	}
 }
 
@@ -70,6 +75,7 @@ pub fn outcome_to_res(outcome: Outcome) -> ApiRes {
 			body: Vec::new(),
 			content_type: None,
 			no_store: false,
+			set_cookie: None,
 		},
 		Outcome::Denied => error_res(Status::Forbidden, "access_denied"),
 		Outcome::Expired => error_res(Status::Unauthorized, "session_expired"),
@@ -338,22 +344,8 @@ fn signup(body: String, state: &State<AppState>) -> ApiRes {
 // frontend
 // ----------------------------------------------------------------------
 
-/// The root page: a redirect that reads the stored view preference and
-/// sends the browser to the modern or classic frontend. It is a static
-/// constant, so it needs no frontend directory on disk; the embedded
-/// fallback (and the tests) rely on that.
-const ROOT_REDIRECT: &str = concat!(
-	"<!DOCTYPE html>\n",
-	"<html>\n",
-	"<head><meta charset=\"utf-8\"><title>Formal Twitter</title></head>\n",
-	"<body>\n",
-	"<script>\n",
-	"  var view = localStorage.getItem('ft-view');\n",
-	"  location.replace(view === 'classic' ? '/classic' : '/modern');\n",
-	"</script>\n",
-	"</body>\n",
-	"</html>\n",
-);
+/// Name of the cookie that remembers which frontend the visitor chose.
+const VIEW_COOKIE: &str = "ft-view";
 
 /// The frontend files are embedded into the binary so serving works no
 /// matter the process cwd (e.g. under `nix run`, where the frontend is
@@ -465,27 +457,44 @@ impl Frontend {
 }
 
 #[rocket::get("/<path..>")]
-fn frontend(path: PathBuf, frontend: &State<Frontend>) -> Option<ApiRes> {
-	let key = path.to_string_lossy().to_string();
-	let key = key.trim_start_matches('/');
-	// The empty key is `GET /`: serve the view-preference redirect page.
-	// It is a static constant, so it is served even with no frontend
-	// directory on disk, and it is marked `no_store` so a stale cached
-	// redirect can never pin the browser to an outdated view.
+fn frontend(path: PathBuf, jar: &CookieJar<'_>, frontend: &State<Frontend>) -> Option<ApiRes> {
+	let key = path.to_string_lossy();
+	let key = key.trim_matches('/');
+	// `GET /` serves the chosen frontend directly: the view cookie picks
+	// classic, and anything else (including no cookie) gets modern. The
+	// page varies per visitor, so it must not be cached.
 	if key.is_empty() {
+		let view = match jar.get(VIEW_COOKIE).map(|c| c.value()) {
+			Some("classic") => "classic",
+			_ => "modern",
+		};
+		let (ct, bytes) = frontend.files.get(view)?;
 		return Some(ApiRes {
 			status: Status::Ok,
-			body: ROOT_REDIRECT.as_bytes().to_vec(),
-			content_type: Some(ContentType::HTML),
+			body: bytes.clone(),
+			content_type: Some(ct.clone()),
 			no_store: true,
+			set_cookie: None,
 		});
 	}
 	let (ct, bytes) = frontend.files.get(key)?;
+	// Opening one of the view pages records that choice, so the next visit
+	// to `/` serves the same frontend directly.
+	let set_cookie = match key {
+		"classic" | "classic/index.html" => {
+			Some("ft-view=classic; Path=/; Max-Age=31536000; SameSite=Lax".to_string())
+		}
+		"modern" | "modern/index.html" => {
+			Some("ft-view=modern; Path=/; Max-Age=31536000; SameSite=Lax".to_string())
+		}
+		_ => None,
+	};
 	Some(ApiRes {
 		status: Status::Ok,
 		body: bytes.clone(),
 		content_type: Some(ct.clone()),
 		no_store: false,
+		set_cookie,
 	})
 }
 

@@ -74,9 +74,9 @@ open import Helpers
 -- embedded_frontend_serves_without_a_directory,
 -- frontend_flag_is_resolved_relative_to_the_cwd,
 -- no_frontend_flag_serves_from_beside_the_executable) carry no lemma: serving
--- is a static whitelist lookup and a directory resolution with no internal
--- logic to mirror, and the root redirect page is a static constant — there is
--- no pure function to property test or prove.
+-- is a static whitelist lookup, a directory resolution, and a cookie-based
+-- choice between two embedded pages, all done inside the HTTP handler — there
+-- is no pure internal function to property test or prove.
 --
 -- The `CreateNew` contract (from Helpers) is: given the list `us` of used
 -- values, produce a new used list `us'` and a value `sid` that is fresh
