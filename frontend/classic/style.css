@@ -49,6 +49,17 @@ body {
 #masthead #logout-btn { margin-left: auto; }
 #masthead .github-link { display: inline-flex; align-items: center; color: var(--muted); }
 #masthead .github-link:hover { color: var(--ink); }
+#masthead .switch-view-link {
+  font-size: 0.75rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--rule);
+  padding: 0.15rem 0.5rem;
+  text-decoration: none;
+}
+#masthead .switch-view-link:hover { color: var(--ink); border-color: var(--rule-heavy); }
+#masthead .switch-view-link:focus-visible { outline: 2px solid var(--rule-heavy); outline-offset: 2px; }
 
 h2 {
   font-family: Georgia, "Times New Roman", serif;

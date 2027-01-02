@@ -33,6 +33,7 @@
 
 const TOKEN_KEY = 'formal-twitter-token';
 const USER_KEY = 'formal-twitter-user';
+const VIEW_KEY = 'ft-view';
 const TIMELINE_LEN = 12;
 const LINE_SEP = '\r\n';
 const CHECK = ' \u2713';
@@ -75,6 +76,16 @@ function clearSession() {
 function signedIn() {
   const t = currentToken();
   return t !== null && t !== '';
+}
+
+/* Record which view we are serving so the landing page (GET /) can send the
+   next visitor back here instead of to the modern view by default. */
+function rememberView() {
+  localStorage.setItem(VIEW_KEY, 'classic');
+}
+
+function switchToModern() {
+  localStorage.setItem(VIEW_KEY, 'modern');
 }
 
 /* Follow + like state: client-side only, see the NOTE above. */
@@ -490,6 +501,9 @@ el('logout-btn').addEventListener('click', async () => {
   liked.clear();
   followed.clear();
   liveRows.clear();
+  rememberView();
+  el('switch-view-link').addEventListener('click', switchToModern);
+
   start();
 });
 
