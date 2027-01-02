@@ -412,10 +412,11 @@ mod tests {
 	use super::*;
 	use quickcheck_macros::quickcheck;
 
-	/// A well-formed body: every field CRLF-terminated.
+	/// A well-formed body: every field CRLF-terminated. An empty field list is
+	/// the empty body; a single empty field is just the CRLF terminator.
 	fn body_of(fields: &[String]) -> String {
 		let mut s = fields.join("\r\n");
-		if !s.is_empty() {
+		if !fields.is_empty() {
 			s.push_str("\r\n");
 		}
 		s
@@ -423,19 +424,33 @@ mod tests {
 
 	/// Property: the parser enforces the exact wire arity — a body of exactly
 	/// `n` fields parses to them (with or without the trailing CRLF
-	/// terminator); one field too few or too many is malformed, and extra
-	/// lines are never silently dropped. The CRLF wire format cannot carry
-	/// `\r`/`\n` inside a field, so fields are drawn from a safe alphabet.
+	/// terminator, except where the last field is empty and therefore
+	/// indistinguishable from the terminator itself); one field too few or
+	/// too many is malformed, and extra lines are never silently dropped.
+	/// Fields include the empty string; the CRLF wire format cannot carry
+	/// `\r`/`\n` inside a field, so non-empty fields use a safe alphabet.
 	/// Mirrored by the `parse-strict` lemmas in ImplProofs.agda.
 	#[quickcheck]
 	fn qc_parse_fields(fields: Vec<u32>, extra: Vec<u32>) -> bool {
-		let fields: Vec<String> = fields.iter().map(|v| format!("f{}", v % 1000)).collect();
+		let field = |v: u32| {
+			if v.is_multiple_of(11) {
+				String::new()
+			} else {
+				format!("f{}", v % 1000)
+			}
+		};
+		let fields: Vec<String> = fields.iter().map(|v| field(*v)).collect();
 		let n = fields.len();
 		let body = body_of(&fields);
 		// A well-formed body parses to exactly its fields, with or without
 		// the trailing terminator.
-		let exact = parse_fields(&body, n) == Some(fields.clone())
-			&& parse_fields(&fields.join("\r\n"), n) == Some(fields.clone());
+		let terminated = parse_fields(&body, n) == Some(fields.clone());
+		let unterminated = if fields.last().is_some_and(|f| !f.is_empty()) {
+			parse_fields(&fields.join("\r\n"), n) == Some(fields.clone())
+		} else {
+			true
+		};
+		let exact = terminated && unterminated;
 		// One field too few (and any arity above the line count) is malformed.
 		let short = (n == 0 || parse_fields(&fields[..n - 1].join("\r\n"), n).is_none())
 			&& parse_fields(&body, n + 1).is_none();
@@ -443,7 +458,7 @@ mod tests {
 		let all = {
 			let mut all = fields.clone();
 			for v in extra.iter().take(3) {
-				all.push(format!("f{}", v % 1000));
+				all.push(field(*v));
 			}
 			all
 		};
@@ -471,11 +486,12 @@ mod tests {
 	}
 
 	/// Property: every outcome maps to the documented response — status,
-	/// body and no-store flag — exactly as Interface.agda's `to-output` /
-	/// `to-response` prescribe: ok, permission-error, outdated-login-token,
-	/// login-error, signup-error, tweet-id, session-token, timeline, tweet.
-	/// Ids travel as decimal strings, so they round-trip through the JSON.
-	/// Mirrored by the `to-output-*` lemmas in ImplProofs.agda.
+	/// content type, body and no-store flag — matching Interface.agda's
+	/// `to-output` / `to-response`: ok, permission-error,
+	/// outdated-login-token, login-error, signup-error, tweet-id,
+	/// session-token, timeline, tweet. Ids travel as decimal strings, so they
+	/// round-trip through the JSON. Mirrored by the `to-output-*` lemmas in
+	/// ImplProofs.agda.
 	#[quickcheck]
 	fn qc_outcome_to_res(
 		sid: u128,
@@ -485,52 +501,54 @@ mod tests {
 		user: String,
 		text: String,
 	) -> bool {
-		let well_formed = |res: &ApiRes, code: Status, no_store: bool| {
-			res.status == code && res.no_store == no_store
+		let well_formed = |res: &ApiRes, code: Status, no_store: bool, json: bool| {
+			res.status == code
+				&& res.no_store == no_store
+				&& res.content_type == if json { Some(ContentType::JSON) } else { None }
 		};
 		let body = |res: &ApiRes| String::from_utf8_lossy(&res.body).into_owned();
 
-		// ok: 200, empty body, cacheable.
+		// ok: 200, empty body, no content type, cacheable.
 		let ok = outcome_to_res(Outcome::Success);
-		well_formed(&ok, Status::Ok, false)
+		well_formed(&ok, Status::Ok, false, false)
 			&& ok.body.is_empty()
 			// permission-error: 403 access_denied.
 			&& {
 				let r = outcome_to_res(Outcome::Denied);
-				well_formed(&r, Status::Forbidden, false)
+				well_formed(&r, Status::Forbidden, false, true)
 					&& body(&r) == "{\"error\":\"access_denied\"}"
 			}
 			// outdated-login-token: 401 session_expired.
 			&& {
 				let r = outcome_to_res(Outcome::Expired);
-				well_formed(&r, Status::Unauthorized, false)
+				well_formed(&r, Status::Unauthorized, false, true)
 					&& body(&r) == "{\"error\":\"session_expired\"}"
 			}
 			// login-error: 401 login_failed.
 			&& {
 				let r = outcome_to_res(Outcome::LoginFailed);
-				well_formed(&r, Status::Unauthorized, false)
+				well_formed(&r, Status::Unauthorized, false, true)
 					&& body(&r) == "{\"error\":\"login_failed\"}"
 			}
 			// signup-error: 400 signup_failed.
 			&& {
 				let r = outcome_to_res(Outcome::SignupFailed);
-				well_formed(&r, Status::BadRequest, false)
+				well_formed(&r, Status::BadRequest, false, true)
 					&& body(&r) == "{\"error\":\"signup_failed\"}"
 			}
-			// tweet-id: 200, the id as a decimal string, cacheable.
+			// tweet-id: 200, the id as a decimal string, JSON, cacheable.
 			&& {
 				let r = outcome_to_res(Outcome::CreatedPost(PostId(pid)));
-				well_formed(&r, Status::Ok, false)
+				well_formed(&r, Status::Ok, false, true)
 					&& body(&r) == format!("{{\"tweet_id\":\"{pid}\"}}")
 			}
-			// session-token: 200, no-store.
+			// session-token: 200, JSON, no-store.
 			&& {
 				let r = outcome_to_res(Outcome::IssuedSession(SessionId(sid)));
-				well_formed(&r, Status::Ok, true)
+				well_formed(&r, Status::Ok, true, true)
 					&& body(&r) == format!("{{\"session_token\":\"{sid}\"}}")
 			}
-			// timeline: 200, ids as decimal strings in order, no-store.
+			// timeline: 200, JSON, ids as decimal strings in order, no-store.
 			&& {
 				let ids: Vec<PostId> = timeline.iter().map(|v| PostId(*v)).collect();
 				let r = outcome_to_res(Outcome::ReturnedTimeline(ids));
@@ -539,12 +557,12 @@ mod tests {
 					.map(|v| format!("\"{v}\""))
 					.collect::<Vec<String>>()
 					.join(",");
-				well_formed(&r, Status::Ok, true)
+				well_formed(&r, Status::Ok, true, true)
 					&& body(&r) == format!("{{\"timeline\":[{expected}]}}")
 			}
-			// tweet: 200 with the fields, likes as a number, replies as ids,
-			// no-store. serde_json sorts the keys, so the expected body is
-			// built the same way.
+			// tweet: 200 JSON with the fields, likes as a number, replies as
+			// ids, no-store. serde_json sorts the keys, so the expected body
+			// is built the same way.
 			&& {
 				let replies: Vec<PostId> = timeline.iter().map(|v| PostId(*v)).collect();
 				let r = outcome_to_res(Outcome::ReturnedPost {
@@ -560,7 +578,7 @@ mod tests {
 					"username": user,
 				});
 				let expected_text = expected.to_string();
-				well_formed(&r, Status::Ok, true) && body(&r) == expected_text
+				well_formed(&r, Status::Ok, true, true) && body(&r) == expected_text
 			}
 	}
 }

@@ -53,39 +53,45 @@ mod tests {
 	use std::collections::HashSet;
 
 	/// Property: ids drawn from the CSPRNG are unique over many draws.
-	/// Mirrors the Agda-side uniqueness expectation for `CreateNew`.
+	/// Mirrors the Agda-side uniqueness expectation for `CreateNew`. The draw
+	/// counts are capped so a run does not make tens of thousands of CSPRNG
+	/// calls while still varying the sample size across runs.
 	#[quickcheck]
 	fn qc_ids_unique(session: u16, posts: u16) -> bool {
+		let session_count = usize::from(session % 64) + 1;
+		let post_count = usize::from(posts % 64) + 1;
 		let mut sids: HashSet<SessionId> = HashSet::new();
 		let mut pids: HashSet<PostId> = HashSet::new();
-		for _ in 0..session.max(1) {
+		for _ in 0..session_count {
 			sids.insert(SessionId::new());
 		}
-		for _ in 0..posts.max(1) {
+		for _ in 0..post_count {
 			pids.insert(PostId::new());
 		}
-		sids.len() == session.max(1) as usize && pids.len() == posts.max(1) as usize
+		sids.len() == session_count && pids.len() == post_count
 	}
 
-	/// Property: ids are not a trivial increment of the last issued id.
-	/// A counter generator would make every consecutive pair satisfy
-	/// `second == first + 1`; a CSPRNG makes that happen for at most a
-	/// negligible fraction of the 63 pairs drawn here.
+	/// Property: ids are not a counter sequence. A counter generator would
+	/// show consecutive +/-1 steps or at least a strictly monotonic run; a
+	/// CSPRNG does neither (and never repeats a draw).
 	#[quickcheck]
 	fn qc_ids_not_sequential(seed: u8) -> bool {
 		// Vary the run length with the seed: a counter generator would show
-		// consecutive increments at any length, and different lengths exercise
+		// consecutive steps at any length, and different lengths exercise
 		// different allocation/draw paths.
 		let n = 64 + usize::from(seed);
 		let mut ids = Vec::with_capacity(n);
 		for _ in 0..n {
 			ids.push(SessionId::new());
 		}
-		let consecutive_increments = ids
+		let consecutive_steps = ids
 			.windows(2)
-			.filter(|w| w[1].0 == w[0].0.wrapping_add(1))
+			.filter(|w| w[1].0 == w[0].0.wrapping_add(1) || w[1].0 == w[0].0.wrapping_sub(1))
 			.count();
-		consecutive_increments == 0
+		let monotonic =
+			ids.windows(2).all(|w| w[1].0 > w[0].0) || ids.windows(2).all(|w| w[1].0 < w[0].0);
+		let distinct = ids.iter().collect::<HashSet<_>>().len() == n;
+		consecutive_steps == 0 && !monotonic && distinct
 	}
 
 	/// Property: parsing and display round-trip every u128. The database

@@ -18,6 +18,7 @@ use quickcheck_macros::quickcheck;
 
 use diesel::prelude::*;
 
+use crate::db::{SESSION_ACTIVE, SESSION_REVOKED};
 use crate::ids::{PostId, SessionId};
 use crate::logic::{AppState, hash_password};
 use crate::model::{Command, Outcome, extract_sid};
@@ -116,7 +117,7 @@ impl Arbitrary for Action {
 		let user = USERS[usize::arbitrary(g) % USERS.len()].to_string();
 		let target = USERS[usize::arbitrary(g) % USERS.len()].to_string();
 		let pass = PASSES[usize::arbitrary(g) % PASSES.len()].to_string();
-		let idx = u32::arbitrary(g) % 6;
+		let idx = u32::arbitrary(g) % 10;
 		let n = u64::arbitrary(g) % 8;
 		match u8::arbitrary(g) % 18 {
 			0 => Action::Register { user, pass },
@@ -663,7 +664,8 @@ fn qc_scenario(actions: Vec<Action>) -> bool {
 	run_scenario(actions)
 }
 
-/// Replace the session id a command carries with one that was never issued.
+/// Replace the session id a command carries with one that was never issued,
+/// covering every command that carries one (`extract_sid` returns `Some`).
 fn with_dead_session(cmd: &Command) -> Command {
 	match cmd {
 		Command::Publish(_, txt, parent) => Command::Publish(NO_TOKEN, txt.clone(), *parent),
@@ -673,6 +675,11 @@ fn with_dead_session(cmd: &Command) -> Command {
 		Command::ReadPersonalTimeline(_, n) => Command::ReadPersonalTimeline(NO_TOKEN, *n),
 		Command::ReadGlobalTimeline(Some(_), n) => Command::ReadGlobalTimeline(Some(NO_TOKEN), *n),
 		Command::ReadGlobalTimeline(None, n) => Command::ReadGlobalTimeline(None, *n),
+		Command::RevokeToken(_) => Command::RevokeToken(NO_TOKEN),
+		Command::Follow(_, user) => Command::Follow(NO_TOKEN, user.clone()),
+		Command::Unfollow(_, user) => Command::Unfollow(NO_TOKEN, user.clone()),
+		Command::Like(_, pid) => Command::Like(NO_TOKEN, *pid),
+		Command::Unlike(_, pid) => Command::Unlike(NO_TOKEN, *pid),
 		other => other.clone(),
 	}
 }
@@ -872,4 +879,73 @@ fn script_reply_to_private_post_is_private() {
 		},
 	];
 	assert!(run_scenario(actions), "the private-reply script must pass");
+}
+
+/// Fixed script pinning `time-passes` as the TTL refinement of
+/// `session-timeout`: an expired session row is revoked and the token stops
+/// working, while a live session is left untouched and keeps working.
+/// Mirrors `time-passes-inversion` in ImplProofs.agda.
+#[test]
+fn script_time_passes_revokes_expired_sessions() {
+	let (state, dir) = fresh_state();
+
+	assert_eq!(
+		state.step(&Command::Register("alice".into(), "p1".into())),
+		Outcome::Success
+	);
+	let Outcome::IssuedSession(expired_sid) =
+		state.step(&Command::Authenticate("alice".into(), "p1".into()))
+	else {
+		panic!("alice login must issue a session");
+	};
+	assert_eq!(
+		state.step(&Command::Register("bob".into(), "p2".into())),
+		Outcome::Success
+	);
+	let Outcome::IssuedSession(live_sid) =
+		state.step(&Command::Authenticate("bob".into(), "p2".into()))
+	else {
+		panic!("bob login must issue a session");
+	};
+
+	// Age alice's session behind the server's back (deadline in the past and
+	// the cached row dropped, as a reaper/another process would).
+	{
+		let mut conn = state.db.conn();
+		diesel::update(sessions::table.filter(sessions::token.eq(expired_sid.to_string())))
+			.set(sessions::expires_at.eq(0))
+			.execute(&mut *conn)
+			.expect("age session row");
+	}
+	state.cache.lock().unwrap().sessions.remove(&expired_sid);
+
+	assert_eq!(state.step(&Command::TimePasses), Outcome::Success);
+
+	let mut conn = state.db.conn();
+	let expired_status: i32 = sessions::table
+		.filter(sessions::token.eq(expired_sid.to_string()))
+		.select(sessions::status)
+		.first(&mut *conn)
+		.expect("expired session row exists");
+	let live_status: i32 = sessions::table
+		.filter(sessions::token.eq(live_sid.to_string()))
+		.select(sessions::status)
+		.first(&mut *conn)
+		.expect("live session row exists");
+	assert_eq!(expired_status, SESSION_REVOKED);
+	assert_eq!(live_status, SESSION_ACTIVE);
+	drop(conn);
+
+	// The revoked token expires; the live token still posts.
+	assert_eq!(
+		state.step(&Command::Publish(expired_sid, "late".into(), None)),
+		Outcome::Expired
+	);
+	assert!(matches!(
+		state.step(&Command::Publish(live_sid, "fine".into(), None)),
+		Outcome::CreatedPost(_)
+	));
+
+	drop(state);
+	let _ = std::fs::remove_dir_all(&dir);
 }

@@ -175,14 +175,15 @@ mod tests {
 	use super::*;
 	use quickcheck_macros::quickcheck;
 
-	/// Property: cached values are returned until the TTL elapses, and the
-	/// map never exceeds its capacity.
+	/// Property: a just-written entry is immediately readable (the write sits
+	/// at the most-recently-used front and cannot be the eviction victim) and
+	/// the map never exceeds its capacity.
 	#[quickcheck]
 	fn qc_ttl_and_capacity(ops: Vec<(u32, u32)>) -> bool {
 		let mut map: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_secs(3600));
 		for (k, v) in ops {
 			map.put(k, v);
-			if map.len() > 4 {
+			if map.len() > 4 || map.get(&k) != Some(&v) {
 				return false;
 			}
 		}
@@ -280,7 +281,8 @@ mod tests {
 		true
 	}
 
-	/// Property: removing a key makes it unreadable and keeps len consistent.
+	/// Property: removing a key makes it unreadable immediately and keeps len
+	/// consistent with the number of live entries.
 	#[quickcheck]
 	fn qc_remove(ops: Vec<(u32, u32)>) -> bool {
 		let mut map: TtlMap<u32, u32> = TtlMap::new(16, Duration::from_secs(3600));
@@ -294,8 +296,12 @@ mod tests {
 				map.remove(k);
 				removed += 1;
 			}
+			if map.get(k).is_some() {
+				return false;
+			}
 		}
-		map.len() + removed == before
+		let all_gone = ops.iter().all(|(k, _)| map.get(k).is_none());
+		map.len() + removed == before && all_gone
 	}
 
 	/// Property: entries expire after the TTL elapses. A zero TTL means the
