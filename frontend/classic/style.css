@@ -47,6 +47,8 @@ body {
 #masthead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1rem; }
 #masthead #session-status { color: var(--muted); font-size: 0.8rem; }
 #masthead #logout-btn { margin-left: auto; }
+#masthead .github-link { display: inline-flex; align-items: center; color: var(--muted); }
+#masthead .github-link:hover { color: var(--ink); }
 
 h2 {
   font-family: Georgia, "Times New Roman", serif;

@@ -242,7 +242,7 @@ function makeRow(id) {
   const author = document.createElement('button');
   author.type = 'button';
   author.className = 'author-btn';
-  author.textContent = '#' + id;
+  author.textContent = '\u2026';
   const dash = document.createElement('span');
   dash.className = 'dash';
   dash.textContent = DASH;
@@ -400,7 +400,7 @@ async function toggleLike(row) {
     liked.add(row.id);
   }
   paintLike(row);
-  note(wasOn ? 'Unliked #' + row.id : 'Liked #' + row.id, '');
+  note(wasOn ? 'Unliked' : 'Liked', '');
   await hydrateRow(row);
 }
 
@@ -478,8 +478,7 @@ el('compose-form').addEventListener('submit', async (ev) => {
     el('compose-error').textContent = result.message;
     return;
   }
-  const posted = result.data && result.data.tweet_id != null ? result.data.tweet_id : null;
-  el('compose-ok').textContent = posted === null ? 'Posted.' : 'Posted as #' + posted;
+  el('compose-ok').textContent = 'Posted.';
   el('compose-text').value = '';
   await loadColumns();
 });

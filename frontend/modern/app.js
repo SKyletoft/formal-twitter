@@ -11,6 +11,8 @@
 	const PAGE_SIZE = '20';
 	const MAX_IN_FLIGHT = 6;
 	const MAX_DETAIL_REPLIES = 20;
+	const MAX_NESTED_REPLIES = 10;
+	const MAX_ANCESTORS = 50;
 	const MAX_LOG_ENTRIES = 50;
 
 	const ERROR_TEXT = {
@@ -51,6 +53,8 @@
 	const detailView = byId('detail-view');
 	const detailBack = byId('detail-back');
 	const detailStatus = byId('detail-status');
+	const ancestorsNote = byId('ancestors-note');
+	const detailAncestors = byId('detail-ancestors');
 	const detailTweet = byId('detail-tweet');
 	const replyForm = byId('reply-composer');
 	const replyText = byId('reply-text');
@@ -355,12 +359,14 @@
 		timelineHeading.textContent = kind === 'following' ? 'Following' : 'Global';
 		markTabs(kind);
 		timelineList.replaceChildren();
+		detailAncestors.replaceChildren();
 		detailTweet.replaceChildren();
 		detailReplies.replaceChildren();
 		detailStatus.textContent = '';
+		ancestorsNote.textContent = '';
 		repliesNote.textContent = '';
 		replyStatus.textContent = '';
-		/* "Posted tweet #n." belongs to the view it was written in. */
+		/* "Posted." belongs to the view it was written in. */
 		postStatus.textContent = '';
 		timelineStatus.textContent = 'Loading timeline…';
 		loadTimeline(kind, seq);
@@ -373,11 +379,13 @@
 		detailBack.href = lastTimeline === 'following' ? '#/following' : '#/';
 		detailBack.textContent = '← Back to ' + (lastTimeline === 'following' ? 'Following' : 'Global');
 		timelineList.replaceChildren();
+		detailAncestors.replaceChildren();
 		detailTweet.replaceChildren();
 		detailReplies.replaceChildren();
+		ancestorsNote.textContent = '';
 		repliesNote.textContent = '';
 		replyStatus.textContent = '';
-		detailStatus.textContent = 'Loading tweet ' + id + '…';
+		detailStatus.textContent = 'Loading tweet…';
 		loadDetail(id, seq);
 	}
 
@@ -435,7 +443,23 @@
 		if (replies === null) {
 			return null;
 		}
-		return { username: json.username, text: json.text, likes: json.likes, replies: replies };
+		/* The parent is optional: an older server does not send it at all.
+		   `null` means the tweet has no parent; an id the browser cannot hold
+		   exactly also ends the chain rather than failing the whole tweet. */
+		let parent = null;
+		if (json.parent !== undefined && json.parent !== null) {
+			parent = idOf(json.parent);
+			if (parent === null && !idOutOfRange(json.parent)) {
+				return null;
+			}
+		}
+		return {
+			username: json.username,
+			text: json.text,
+			likes: json.likes,
+			replies: replies,
+			parent: parent
+		};
 	}
 
 	function timelineIds(json) {
@@ -565,7 +589,7 @@
 		const liked = likedIds.has(id);
 		node.textContent = liked ? 'Unlike' : 'Like';
 		node.setAttribute('aria-pressed', liked ? 'true' : 'false');
-		node.setAttribute('aria-label', (liked ? 'Unlike tweet #' : 'Like tweet #') + id);
+		node.setAttribute('aria-label', liked ? 'Unlike tweet' : 'Like tweet');
 		syncAction(node, 'log in to like tweets');
 		if (isLoggedIn()) {
 			node.title = 'Liked here in this tab; the API does not report your likes back';
@@ -598,12 +622,8 @@
 			toggleFollow(tweet.username, follow, card);
 		});
 		paintFollow(follow, tweet.username);
-		const stamp = document.createElement('span');
-		stamp.className = 'tweet-id';
-		stamp.textContent = '#' + id;
 		head.appendChild(author);
 		head.appendChild(follow);
-		head.appendChild(stamp);
 
 		const text = document.createElement('p');
 		text.className = 'tweet-text';
@@ -630,7 +650,7 @@
 		actions.className = 'tweet-actions';
 		if (username !== null && tweet.username === username) {
 			const remove = button('Delete', 'action danger');
-			remove.setAttribute('aria-label', 'Delete tweet #' + id);
+			remove.setAttribute('aria-label', 'Delete tweet');
 			remove.addEventListener('click', function () {
 				deleteTweet(id, remove, card);
 			});
@@ -676,13 +696,56 @@
 			const item = items[i];
 			if (item === null || item === undefined || item.tweet === null) {
 				missing += 1;
-				listItem.appendChild(unavailable('tweet ' + id + ' unavailable'));
+				listItem.appendChild(unavailable('tweet unavailable'));
 			} else {
 				listItem.appendChild(buildCard(id, item.tweet));
 			}
 			nodes.push(listItem);
 		}
 		return { nodes: nodes, missing: missing, unsupported: unsupported };
+	}
+
+	/* One reply and, recursively, the replies to it, indented as a nested
+	   list. Keeps the same unavailable/unsupported placeholders as timelines. */
+	function replyItem(node, counts) {
+		const listItem = document.createElement('li');
+		listItem.className = 'tweet-item';
+		if (node.id === null) {
+			counts.unsupported += 1;
+			listItem.appendChild(unavailable('unsupported id: this browser cannot hold it exactly'));
+			return listItem;
+		}
+		listItem.dataset.tweetId = node.id;
+		if (node.tweet === null) {
+			counts.missing += 1;
+			listItem.appendChild(unavailable('tweet unavailable'));
+		} else {
+			listItem.appendChild(buildCard(node.id, node.tweet));
+		}
+		if (node.children.length > 0) {
+			const childList = document.createElement('ol');
+			childList.className = 'reply-children';
+			for (let i = 0; i < node.children.length; i += 1) {
+				childList.appendChild(replyItem(node.children[i], counts));
+			}
+			listItem.appendChild(childList);
+		}
+		return listItem;
+	}
+
+	function replyItems(ids, items, nested) {
+		const counts = { missing: 0, unsupported: 0 };
+		const nodes = [];
+		for (let i = 0; i < ids.length; i += 1) {
+			const id = ids[i];
+			const item = items[i];
+			nodes.push(replyItem({
+				id: id,
+				tweet: id === null || item === null || item === undefined ? null : item.tweet,
+				children: nested[i] || []
+			}, counts));
+		}
+		return { nodes: nodes, missing: counts.missing, unsupported: counts.unsupported };
 	}
 
 	/* ---------- timelines ---------- */
@@ -754,6 +817,73 @@
 		return 'Could not load this tweet (HTTP ' + result.status + ').';
 	}
 
+	/* Replies-to-replies, depth first, consuming one unit of the shared budget
+	   per nested tweet fetched. A missing or unreadable reply stays as a
+	   placeholder so its siblings still render; a null result means the route
+	   has moved on. */
+	async function fetchNestedReplies(ids, budget, seq) {
+		const nodes = [];
+		for (let i = 0; i < ids.length; i += 1) {
+			if (budget.left <= 0) {
+				budget.omitted += ids.length - i;
+				break;
+			}
+			const id = ids[i];
+			if (id === null) {
+				nodes.push({ id: null, tweet: null, children: [] });
+				continue;
+			}
+			budget.left -= 1;
+			const item = await fetchTweet(id);
+			if (seq !== routeSeq) {
+				return null;
+			}
+			const node = { id: id, tweet: item.tweet, children: [] };
+			if (item.tweet !== null && item.tweet.replies.length > 0) {
+				const children = await fetchNestedReplies(item.tweet.replies, budget, seq);
+				if (children === null) {
+					return null;
+				}
+				node.children = children;
+			}
+			nodes.push(node);
+		}
+		return nodes;
+	}
+
+	/* Walk the parent chain upwards until a tweet reports no parent. The target
+	   tweet comes from the caller's fetch; each step is one `get-tweet`. A cycle
+	   or an unreadable ancestor ends the walk, and MAX_ANCESTORS bounds a
+	   pathologically long chain. Returns null if the route has moved on. */
+	async function fetchAncestors(id, tweet, seq) {
+		const chain = [];
+		const seen = new Set([id]);
+		let parent = tweet.parent;
+		let truncated = false;
+		while (parent !== null) {
+			if (seen.has(parent)) {
+				break;
+			}
+			if (chain.length >= MAX_ANCESTORS) {
+				truncated = true;
+				break;
+			}
+			seen.add(parent);
+			const step = await fetchTweet(parent);
+			if (seq !== routeSeq) {
+				return null;
+			}
+			if (step.tweet === null) {
+				break;
+			}
+			chain.push({ id: parent, tweet: step.tweet });
+			parent = step.tweet.parent;
+		}
+		/* Oldest first, so the thread reads top to bottom into the target. */
+		chain.reverse();
+		return { chain: chain, truncated: truncated };
+	}
+
 	async function loadDetail(id, seq) {
 		const result = await call('get-tweet', withToken([id]));
 		if (seq !== routeSeq) {
@@ -769,7 +899,23 @@
 			detailStatus.textContent = 'The server sent an unexpected tweet.';
 			return;
 		}
+		const ancestors = await fetchAncestors(id, tweet, seq);
+		if (ancestors === null || seq !== routeSeq) {
+			return;
+		}
 		detailStatus.textContent = '';
+		detailAncestors.replaceChildren.apply(
+			detailAncestors,
+			ancestors.chain.map(function (entry) {
+				const listItem = document.createElement('li');
+				listItem.className = 'tweet-item';
+				listItem.appendChild(buildCard(entry.id, entry.tweet));
+				return listItem;
+			})
+		);
+		ancestorsNote.textContent = ancestors.truncated
+			? 'Older tweets in this thread were omitted.'
+			: '';
 		detailTweet.replaceChildren(buildCard(id, tweet));
 
 		const total = tweet.replies.length;
@@ -783,9 +929,27 @@
 		if (seq !== routeSeq) {
 			return;
 		}
-		const rendered = listItems(shown, items);
+		const budget = { left: MAX_NESTED_REPLIES, omitted: 0 };
+		const nested = [];
+		for (let i = 0; i < items.length; i += 1) {
+			const item = items[i];
+			if (item === null || item === undefined || item.tweet === null || item.tweet.replies.length === 0) {
+				nested.push([]);
+				continue;
+			}
+			const children = await fetchNestedReplies(item.tweet.replies, budget, seq);
+			if (children === null || seq !== routeSeq) {
+				return;
+			}
+			nested.push(children);
+		}
+		const rendered = replyItems(shown, items, nested);
 		detailReplies.replaceChildren.apply(detailReplies, rendered.nodes);
-		repliesNote.textContent = replySummary(total, shown.length, rendered);
+		let note = replySummary(total, shown.length, rendered);
+		if (budget.omitted > 0) {
+			note += ' Replies to replies are capped at ' + MAX_NESTED_REPLIES + '.';
+		}
+		repliesNote.textContent = note;
 	}
 
 	/* ---------- actions ---------- */
@@ -899,7 +1063,7 @@
 		if (!isLoggedIn() || node.dataset.busy === '1') {
 			return;
 		}
-		if (!window.confirm('Delete tweet #' + id + '? This cannot be undone.')) {
+		if (!window.confirm('Delete this tweet? This cannot be undone.')) {
 			return;
 		}
 		setBusy(node, true, 'log in to delete tweets');
@@ -910,7 +1074,7 @@
 				return;
 			}
 			likedIds.delete(id);
-			log('ok', 'deleted tweet #' + id);
+			log('ok', 'deleted a tweet');
 			/* Only the thread's own tweet disappears with the thread; a deleted
 			   reply simply leaves the thread to be fetched again. */
 			if (currentRoute().name === 'tweet' && currentRoute().id === id) {
@@ -966,11 +1130,10 @@
 				postStatus.textContent = failureText(result, 'You may not post.');
 				return;
 			}
-			const created = idOf(textField(result.json, 'tweet_id'));
 			postText.value = '';
-			log('ok', created === null ? 'posted a tweet' : 'posted tweet #' + created);
+			log('ok', 'posted a tweet');
 			renderRoute();
-			postStatus.textContent = created === null ? 'Posted.' : 'Posted tweet #' + created + '.';
+			postStatus.textContent = 'Posted.';
 		} finally {
 			setComposerBusy(composerForm, false);
 		}
@@ -991,9 +1154,8 @@
 				replyStatus.textContent = failureText(result, 'You may not reply to that tweet.');
 				return;
 			}
-			const created = idOf(textField(result.json, 'tweet_id'));
 			replyText.value = '';
-			log('ok', created === null ? 'posted a reply' : 'replied with tweet #' + created);
+			log('ok', 'posted a reply');
 			renderRoute();
 			replyStatus.textContent = 'Reply posted.';
 		} finally {
