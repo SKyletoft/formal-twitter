@@ -737,12 +737,12 @@ read-post-valid {w} {sid} {pid} pp pp≡ (acc , user , vs) with pp
 ... | just (post pa pt pv live pl pr pp₁) with pv
 ... | everyone =
     w , _ , read-post-logged-in (post-is-public vs pp≡ refl refl)
-      pp≡ refl refl refl refl
+      pp≡ refl refl refl refl refl
 ... | followers-only
   with World.follows w user pa in fq
 ... | true =
     w , _ , read-post-logged-in (post-is-private vs pp≡ refl refl fq)
-      pp≡ refl refl refl refl
+      pp≡ refl refl refl refl refl
 ... | false = w , denied , cant-read-post-private vs pp≡ refl refl fq
 
 --------------------------------------------------------------------------------

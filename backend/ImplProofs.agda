@@ -444,18 +444,19 @@ unfollow-inversion :
      World.newest-first before ≡ World.newest-first after)
 unfollow-inversion (unfollow-user vs fa ac se po nf) = _ , _ , vs , fa , ac , se , po , nf
 
--- read-post (logged in): the returned post's author/text/likes/replies match.
+-- read-post (logged in): the returned post's author/text/likes/replies/parent match.
 read-post-inversion :
-  ∀ {before pid sid author txt likes replies} →
-  Step before (read-post (just sid) pid) before (returned-post author txt likes replies) →
+  ∀ {before pid sid author txt likes replies parent} →
+  Step before (read-post (just sid) pid) before (returned-post author txt likes replies parent) →
   ∃[ post ]
     (CanReadPost before sid pid ×
      World.post-at before pid ≡ just post ×
      Post.author post ≡ author ×
      Post.text post ≡ txt ×
      length (Post.likes post) ≡ likes ×
-     Post.replies post ≡ replies)
-read-post-inversion (read-post-logged-in cr pb au te li re) = _ , cr , pb , au , te , li , re
+     Post.replies post ≡ replies ×
+     Post.parent post ≡ parent)
+read-post-inversion (read-post-logged-in cr pb au te li re pa) = _ , cr , pb , au , te , li , re , pa
 
 -- read-post (anonymous): the only non-expiry outcome is the post itself
 -- returned in full (`return-post`); otherwise the command expires

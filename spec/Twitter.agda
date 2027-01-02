@@ -136,6 +136,7 @@ data Result : Set where
     (text : String) →
     (likes : Nat) →
     (replies : List PostId) →
+    (parent : Maybe PostId) →
     Result
 
 --------------------------------------------------------------------------------
@@ -317,8 +318,8 @@ is-post-public w pid with World.post-at w pid in p
 -- is-alive = {!!}
 
 return-post : Post → Result
-return-post (post author txt _ _ likes replies _) =
-  returned-post author txt (length likes) replies
+return-post (post author txt _ _ likes replies parent) =
+  returned-post author txt (length likes) replies parent
 
 follows-post-author : World → String → PostId → Bool
 follows-post-author w user pid with World.post-at w pid
@@ -495,14 +496,15 @@ data Step : World → Command → World → Result → Set₁ where
     Step before (read-post (just sid) pid) before denied
 
   read-post-logged-in :
-    ∀ {before pid sid post author txt likes replies} →
+    ∀ {before pid sid post author txt likes replies parent} →
     CanReadPost before sid pid →
     World.post-at before pid ≡ just post →
     Post.author post         ≡ author →
     Post.text post           ≡ txt →
     length (Post.likes post) ≡ likes →
     Post.replies post        ≡ replies →
-    Step before (read-post (just sid) pid) before (returned-post author txt likes replies)
+    Post.parent post         ≡ parent →
+    Step before (read-post (just sid) pid) before (returned-post author txt likes replies parent)
 
   read-post-anonymously :
     ∀ {before pid p} →

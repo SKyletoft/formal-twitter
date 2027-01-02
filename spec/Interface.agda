@@ -211,16 +211,21 @@ data Response : Set where
   login-error          : Response
   signup-error         : Response
   tweet
-    : String       -- Poster
-    → String       -- Body
-    → Nat          -- Likes
-    → List TweetId -- Replies
+    : String        -- Poster
+    → String        -- Body
+    → Nat           -- Likes
+    → List TweetId  -- Replies
+    → Maybe TweetId -- Parent
     → Response
 
 show-tweets : List TweetId → String
 show-tweets [] = ""
 show-tweets (tweet-id twt ∷ []) = show twt
 show-tweets (tweet-id twt ∷ xs@(_ ∷ _)) = show twt ++ ", " ++ show-tweets xs
+
+show-parent : Maybe TweetId → String
+show-parent nothing = "null"
+show-parent (just (tweet-id twt)) = "\"" ++ show twt ++ "\""
 
 to-response : Response → String
 to-response ok =
@@ -294,12 +299,13 @@ to-response signup-error =
           ∷ ""
           ∷ body
           ∷ []
-to-response (tweet username txt like-count replies) =
+to-response (tweet username txt like-count replies parent) =
   let body = "{\"username\": \"" ++ escape username
              ++ "\", \"text\": \"" ++ escape txt
              ++ "\", \"likes\": " ++ show like-count
              ++ ", \"replies\": [" ++ show-tweets replies
-             ++ "]}" in
+             ++ "], \"parent\": " ++ show-parent parent
+             ++ "}" in
   unlines-crlf $ "HTTP/1.1 200 OK"
           ∷ "Date: " ++ date
           ∷ "Cache-Control: no-store"
@@ -326,15 +332,15 @@ _≟ₗ_ : (l : LoginToken) → (r : LoginToken) → Dec (l ≡ r)
 open import Twitter LoginToken TweetId _≟ₜ_ _≟ₗ_
 
 to-output : Result → Response
-to-output success                                  = ok
-to-output denied                                   = permission-error
-to-output expired                                  = outdated-login-token
-to-output login-failed                             = login-error
-to-output signup-failed                            = signup-error
-to-output (returned-timeline x)                    = timeline x
-to-output (issued-session x)                       = session-token x
-to-output (created-post x)                         = tweet-id x
-to-output (returned-post author txt likes replies) = tweet author txt likes replies
+to-output success                                         = ok
+to-output denied                                          = permission-error
+to-output expired                                         = outdated-login-token
+to-output login-failed                                    = login-error
+to-output signup-failed                                   = signup-error
+to-output (returned-timeline x)                           = timeline x
+to-output (issued-session x)                              = session-token x
+to-output (created-post x)                                = tweet-id x
+to-output (returned-post author txt likes replies parent) = tweet author txt likes replies parent
 
 from-input : Action → Command
 from-input (post-tweet tk txt)           = publish tk txt nothing
