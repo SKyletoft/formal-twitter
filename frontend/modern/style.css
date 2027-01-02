@@ -109,6 +109,24 @@ h1.wordmark a {
 	color: var(--text);
 }
 
+.view-switch-link {
+	display: inline-flex;
+	align-items: center;
+	color: var(--muted);
+	font-size: 0.875rem;
+	white-space: nowrap;
+	text-decoration: none;
+	border: 1px solid var(--border);
+	border-radius: 0.375rem;
+	padding: 0.25rem 0.625rem;
+}
+
+.view-switch-link:hover,
+.view-switch-link:focus-visible {
+	color: var(--text);
+	border-color: var(--muted);
+}
+
 .session {
 	flex: 1 1 18rem;
 	display: flex;

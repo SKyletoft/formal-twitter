@@ -8,6 +8,9 @@
 (function () {
 	const TOKEN_KEY = 'formal-twitter.session-token';
 	const USER_KEY = 'formal-twitter.username';
+	/* Which view this page is, read back by the server's redirect page at /. */
+	const VIEW_KEY = 'ft-view';
+	const VIEW_MODERN = 'modern';
 	const PAGE_SIZE = '20';
 	const MAX_IN_FLIGHT = 6;
 	const MAX_DETAIL_REPLIES = 20;
@@ -64,6 +67,7 @@
 	const repliesNote = byId('replies-note');
 	const logList = byId('log');
 	const logCount = byId('log-count');
+	const viewSwitchLink = byId('view-switch-link');
 
 	/* ---------- session ---------- */
 
@@ -1273,6 +1277,16 @@
 	});
 
 	window.addEventListener('hashchange', renderRoute);
+
+	/* Remember that this tab shows the modern view, so the server's redirect
+	   page at / keeps sending here rather than to the classic view. */
+	writeStorage(VIEW_KEY, VIEW_MODERN);
+
+	viewSwitchLink.addEventListener('click', function () {
+		/* Set the preference explicitly before leaving; /classic records it
+		   too, but the header link says which way this tab is going. */
+		writeStorage(VIEW_KEY, 'classic');
+	});
 
 	loadSession();
 	refreshSessionUi();
