@@ -83,7 +83,11 @@ impl Server {
 	fn wait_ready(&mut self) {
 		let deadline = std::time::Instant::now() + Duration::from_secs(20);
 		loop {
-			if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+			// A raw TCP connect only proves the listener exists; probe with
+			// a real request so the server is actually serving.
+			if let Ok((status, _)) = self.try_post("post-tweet", "")
+				&& status != 0
+			{
 				return;
 			}
 			assert!(
@@ -95,24 +99,37 @@ impl Server {
 		}
 	}
 
-	/// POST `body` to `/api/<path>`; returns (status code, body text).
-	fn post(&self, path: &str, body: &str) -> (u16, String) {
-		let mut stream = TcpStream::connect(("127.0.0.1", self.port))
-			.unwrap_or_else(|e| panic!("connect to {}: {e}", self.port));
-		stream
-			.set_read_timeout(Some(Duration::from_secs(10)))
-			.unwrap();
+	/// One request attempt; IO errors (reset/refused during a restart, or
+	/// sandbox slowness) are reported so callers can retry.
+	fn try_post(&self, path: &str, body: &str) -> std::io::Result<(u16, String)> {
+		let mut stream = TcpStream::connect(("127.0.0.1", self.port))?;
+		stream.set_read_timeout(Some(Duration::from_secs(10)))?;
 		let request = format!(
 			"POST /api/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
 			body.len(),
 			body
 		);
-		stream.write_all(request.as_bytes()).unwrap();
-		let _ = stream.flush();
+		stream.write_all(request.as_bytes())?;
+		stream.flush()?;
 		let mut raw = Vec::new();
-		stream.read_to_end(&mut raw).unwrap();
+		stream.read_to_end(&mut raw)?;
 		let _ = stream.shutdown(Shutdown::Both);
-		parse_response(&String::from_utf8_lossy(&raw))
+		Ok(parse_response(&String::from_utf8_lossy(&raw)))
+	}
+
+	/// POST `body` to `/api/<path>`; returns (status code, body text).
+	/// Retries transient IO errors: a restarted server can reset the first
+	/// connections while it comes back up.
+	fn post(&self, path: &str, body: &str) -> (u16, String) {
+		for attempt in 0..10 {
+			match self.try_post(path, body) {
+				Ok((status, body)) if status != 0 => return (status, body),
+				Ok(_) => {}
+				Err(_) => {}
+			}
+			std::thread::sleep(Duration::from_millis(100 * (attempt + 1)));
+		}
+		panic!("request to /api/{path} never completed");
 	}
 }
 
