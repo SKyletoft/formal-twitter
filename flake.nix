@@ -51,6 +51,9 @@
 				# and the tree to be rustfmt-clean. Building the package above
 				# already runs `cargo test` (crane's doCheck); these derive the
 				# same cargo environment and run the linters instead.
+				# The crate embeds the frontend (include_str!) so serving works
+				# from any cwd; clippy compiles the crate the same way the
+				# package build does, so it needs the same prePatch copy.
 				lintClippy = craneLib.cargoClippy rec {
 					pname = "formal-twitter";
 					version = "0.1.0";
@@ -60,6 +63,9 @@
 					cargoClippyExtraArgs = "--all-targets -- -D warnings";
 					nativeBuildInputs = [ pkgs.pkg-config ];
 					buildInputs = [ pkgs.sqlite ];
+					prePatch = ''
+						cp -r ${./frontend} ../frontend
+					'';
 				};
 
 				lintFmt = craneLib.cargoFmt rec {

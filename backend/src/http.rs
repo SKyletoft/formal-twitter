@@ -338,8 +338,39 @@ fn signup(body: String, state: &State<AppState>) -> ApiRes {
 // frontend
 // ----------------------------------------------------------------------
 
+/// The root page: a redirect that reads the stored view preference and
+/// sends the browser to the modern or classic frontend. It is a static
+/// constant, so it needs no frontend directory on disk; the embedded
+/// fallback (and the tests) rely on that.
+const ROOT_REDIRECT: &str = concat!(
+	"<!DOCTYPE html>\n",
+	"<html>\n",
+	"<head><meta charset=\"utf-8\"><title>Formal Twitter</title></head>\n",
+	"<body>\n",
+	"<script>\n",
+	"  var view = localStorage.getItem('ft-view');\n",
+	"  location.replace(view === 'classic' ? '/classic' : '/modern');\n",
+	"</script>\n",
+	"</body>\n",
+	"</html>\n",
+);
+
+/// The frontend files are embedded into the binary so serving works no
+/// matter the process cwd (e.g. under `nix run`, where the frontend is
+/// installed at `$out/frontend` while the cwd is arbitrary). The relative
+/// path resolves both in the repo checkout and in the nix build: flake.nix
+/// copies `frontend/` next to the unpacked backend crate before compiling.
+const EMBEDDED_MODERN_INDEX: &str = include_str!("../../frontend/modern/index.html");
+const EMBEDDED_MODERN_APP_JS: &str = include_str!("../../frontend/modern/app.js");
+const EMBEDDED_MODERN_STYLE_CSS: &str = include_str!("../../frontend/modern/style.css");
+const EMBEDDED_CLASSIC_INDEX: &str = include_str!("../../frontend/classic/index.html");
+const EMBEDDED_CLASSIC_APP_JS: &str = include_str!("../../frontend/classic/app.js");
+const EMBEDDED_CLASSIC_STYLE_CSS: &str = include_str!("../../frontend/classic/style.css");
+
 /// The frontend is small and static: load it once at startup instead of
-/// hitting the disk per request.
+/// hitting the disk per request. A whitelisted file that is missing on disk
+/// falls back to its embedded copy, so a missing `--frontend` directory
+/// still serves the whole frontend.
 pub struct Frontend {
 	files: HashMap<String, (ContentType, Vec<u8>)>,
 }
@@ -357,11 +388,59 @@ fn content_type_for(path: &str) -> ContentType {
 }
 
 impl Frontend {
-	/// `dir` holds `index.html`, `app.js`, `style.css` plus `classic/` and
-	/// `modern/` subdirectories. Only whitelisted names are ever served, so
-	/// no path can escape the directory.
+	/// Every whitelisted name is resolvable: read it from `dir` when it
+	/// exists there (a sentinel file on disk wins over the embedded copy),
+	/// otherwise serve the embedded bytes. `dir` holds `index.html`,
+	/// `app.js`, `style.css` plus `classic/` and `modern/` subdirectories;
+	/// only these exact names are ever looked up, so no path can escape the
+	/// directory.
 	pub fn load(dir: &str) -> Self {
-		let mut files = HashMap::new();
+		let embedded: &[(&str, &str, &[u8])] = &[
+			(
+				"modern",
+				"modern/index.html",
+				EMBEDDED_MODERN_INDEX.as_bytes(),
+			),
+			(
+				"modern/index.html",
+				"modern/index.html",
+				EMBEDDED_MODERN_INDEX.as_bytes(),
+			),
+			(
+				"modern/app.js",
+				"modern/app.js",
+				EMBEDDED_MODERN_APP_JS.as_bytes(),
+			),
+			(
+				"modern/style.css",
+				"modern/style.css",
+				EMBEDDED_MODERN_STYLE_CSS.as_bytes(),
+			),
+			(
+				"classic",
+				"classic/index.html",
+				EMBEDDED_CLASSIC_INDEX.as_bytes(),
+			),
+			(
+				"classic/index.html",
+				"classic/index.html",
+				EMBEDDED_CLASSIC_INDEX.as_bytes(),
+			),
+			(
+				"classic/app.js",
+				"classic/app.js",
+				EMBEDDED_CLASSIC_APP_JS.as_bytes(),
+			),
+			(
+				"classic/style.css",
+				"classic/style.css",
+				EMBEDDED_CLASSIC_STYLE_CSS.as_bytes(),
+			),
+		];
+		let mut files: HashMap<String, (ContentType, Vec<u8>)> = embedded
+			.iter()
+			.map(|(route, rel, bytes)| (route.to_string(), (content_type_for(rel), bytes.to_vec())))
+			.collect();
 		let candidates: &[(&str, &str)] = &[
 			("index.html", "index.html"),
 			("app.js", "app.js"),
@@ -389,6 +468,18 @@ impl Frontend {
 fn frontend(path: PathBuf, frontend: &State<Frontend>) -> Option<ApiRes> {
 	let key = path.to_string_lossy().to_string();
 	let key = key.trim_start_matches('/');
+	// The empty key is `GET /`: serve the view-preference redirect page.
+	// It is a static constant, so it is served even with no frontend
+	// directory on disk, and it is marked `no_store` so a stale cached
+	// redirect can never pin the browser to an outdated view.
+	if key.is_empty() {
+		return Some(ApiRes {
+			status: Status::Ok,
+			body: ROOT_REDIRECT.as_bytes().to_vec(),
+			content_type: Some(ContentType::HTML),
+			no_store: true,
+		});
+	}
 	let (ct, bytes) = frontend.files.get(key)?;
 	Some(ApiRes {
 		status: Status::Ok,

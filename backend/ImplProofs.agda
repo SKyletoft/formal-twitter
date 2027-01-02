@@ -70,6 +70,12 @@ open import Helpers
 --                 qc_outcome_to_res          → the to-output / show-parent
 --                                             lemmas below
 --
+-- The frontend tests (integration.rs frontend_files_are_served_and_others_are_not,
+-- embedded_frontend_serves_without_a_directory) carry no lemma: serving is a
+-- static whitelist lookup, and the root redirect page is a static constant
+-- with no internal logic to mirror — there is no pure function to property
+-- test or prove.
+--
 -- The `CreateNew` contract (from Helpers) is: given the list `us` of used
 -- values, produce a new used list `us'` and a value `sid` that is fresh
 -- (`sid ∉ us`), present in `us'`, and such that `us` only grows. That is

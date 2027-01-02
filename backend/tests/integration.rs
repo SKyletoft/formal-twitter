@@ -1,9 +1,9 @@
 //! Network integration tests: spawn the real server binary over a TCP
 //! socket and drive the thirteen `/api` endpoints with the CRLF wire
 //! format of `spec/Interface.agda`, asserting status codes, JSON bodies
-//! and cache-control headers. Also covers the whitelisted frontend,
-//! session expiry under a short TTL, and reentrancy: restarting over an
-//! existing database.
+//! and cache-control headers. Also covers the whitelisted frontend
+//! (on-disk first, embedded copy as the fallback), session expiry under a
+//! short TTL, and reentrancy: restarting over an existing database.
 //!
 //! The HTTP client is hand-rolled on `std::net::TcpStream` because the
 //! project has no HTTP client dependency (dev-dependencies are
@@ -63,8 +63,9 @@ impl Server {
 				.arg(&db_path)
 				.arg("--port")
 				.arg(port.to_string())
-				// No frontend directory exists by default; the loader skips
-				// missing files, so the API still serves.
+				// No frontend directory exists by default; the loader falls
+				// back to the embedded frontend, so the API and the whole frontend
+				// still serve.
 				.arg("--frontend")
 				.arg(frontend)
 				.stdout(Stdio::null())
@@ -867,6 +868,72 @@ fn frontend_files_are_served_and_others_are_not() {
 		let (status, _headers, body) = server.get(path);
 		assert_ne!(status, 200, "GET /{path} must not be served");
 		assert_ne!(body, "not served", "GET /{path} leaked the file");
+	}
+
+	// The embedded frontend is the fallback only: a sentinel file on disk
+	// wins over the embedded copy for every whitelisted name.
+	let (status, _headers, body) = server.get("classic/app.js");
+	assert_eq!(status, 200);
+	assert_eq!(body, "console.log(0);");
+	let (status, _headers, body) = server.get("modern");
+	assert_eq!(status, 200);
+	assert_eq!(body, "<html>modern</html>");
+
+	// `GET /` is the view-preference redirect page, not the root index.html
+	// above: the redirect is a static constant served even with no frontend
+	// directory on disk, and must not be cached.
+	let (status, headers, body) = server.get("");
+	assert_eq!(status, 200, "GET / must serve the redirect page");
+	assert!(headers.to_ascii_lowercase().contains("text/html"));
+	assert!(
+		headers.to_ascii_lowercase().contains("cache-control"),
+		"the redirect page must not be cached"
+	);
+	assert!(body.contains("ft-view"));
+	assert!(body.contains("/modern") && body.contains("/classic"));
+}
+
+/// With no frontend directory on disk, the whole frontend still serves
+/// from the bytes embedded in the binary: the root redirect page and both
+/// frontends. This is what makes `nix run` work from any cwd.
+#[test]
+fn embedded_frontend_serves_without_a_directory() {
+	let server = Server::start();
+
+	let (status, headers, body) = server.get("");
+	assert_eq!(status, 200, "GET / must serve the redirect page");
+	assert!(
+		headers.to_ascii_lowercase().contains("text/html"),
+		"the redirect page is HTML: {headers}"
+	);
+	assert!(
+		body.contains("localStorage") && body.contains("ft-view"),
+		"the redirect page must read the ft-view preference: {body}"
+	);
+	assert!(body.contains("/modern"), "must redirect to /modern: {body}");
+	assert!(
+		body.contains("/classic"),
+		"must redirect to /classic: {body}"
+	);
+
+	for path in ["modern", "classic"] {
+		let (status, headers, body) = server.get(path);
+		assert_eq!(status, 200, "GET /{path} from the embedded frontend");
+		assert!(
+			headers.to_ascii_lowercase().contains("text/html"),
+			"GET /{path} is HTML: {headers}"
+		);
+		assert!(
+			body.contains("Formal Twitter"),
+			"GET /{path} must be the embedded {path} page: {body}"
+		);
+	}
+
+	// The embedded fallback is per-route, not blanket: names outside the
+	// whitelist are still refused even with no directory on disk.
+	for path in ["secret.txt", "../secret.txt", "modern/../../secret.txt"] {
+		let (status, _headers, _body) = server.get(path);
+		assert_ne!(status, 200, "GET /{path} must not be served");
 	}
 }
 
