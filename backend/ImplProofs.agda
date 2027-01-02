@@ -9,6 +9,7 @@ open import Data.List                                using (List; []; _∷_; len
                                                              take; filter; filterᵇ)
 open import Data.Nat.Base                            using (_≤_; z≤n; s≤s)
 open import Data.List.Membership.Propositional        using (_∈_; _∉_)
+open import Data.List.Relation.Unary.Any             using (here; there)
 open import Data.Product                             using (∃-syntax; proj₁; proj₂;
                                                              _×_; Σ; _,_)
 open import Data.String                              using (String)
@@ -33,6 +34,10 @@ open import Helpers
 --                 script_reply_to_private_post_is_private
 --                                           → the `Step` inversion theorems
 --                 qc_expired_iff_extract_sid → expired-inversion below
+--                 script_time_passes_revokes_expired_sessions
+--                                           → time-passes-inversion (TTL)
+--                 integration followers_only_visibility_over_the_network
+--                                           → publish-reply-inversion (new-reply)
 --   model.rs       qc_extract_sid            → extract-sid lemmas below
 --   model.rs       qc_enum_roundtrip         → visibility lemmas below
 --   ids.rs         qc_ids_unique /
@@ -40,8 +45,9 @@ open import Helpers
 --                 qc_ids_roundtrip           → the id-encoding lemma below
 --   cache.rs       qc_ttl_and_capacity /
 --                 qc_get_returns_puts /
---                 qc_remove / qc_expiry /
 --                 qc_lru_order               → the bounded-map model below
+--                 qc_remove                  → the drop-key lemmas below
+--                 qc_expiry                  → empirical wall-clock TTL (see note)
 --   db.rs          qc_reentrant_open         → register/signup lemmas + reload
 --                 qc_pool_roundtrip          → pool conservation lemmas
 --                 qc_open_rejects_garbage /
@@ -262,7 +268,8 @@ publish-post-inversion (successful-post vs pin le _) =
 -- The reply is created via `new-reply`: its visibility is followers-only
 -- exactly when the parent is followers-only or the posting account's
 -- default is followers-only (`new-reply`'s two clauses), and it links to
--- the parent. The parent exists before and after.
+-- the parent. The parent exists before and after. The integration test
+-- followers_only_visibility_over_the_network pins the same rule over HTTP.
 publish-reply-inversion :
   ∀ {before after sid txt ppid pid} →
   Step before (publish sid txt (just ppid)) after (created-post pid) →
@@ -440,7 +447,10 @@ read-post-inversion (read-post-logged-in cr pb au te li re) = _ , cr , pb , au ,
 
 -- read-post (anonymous): the only non-expiry outcome is the post itself
 -- returned in full (`return-post`); otherwise the command expires
--- (failed-access can fire for any command).
+-- (failed-access can fire for any command). Note that the spec has no
+-- `denied` constructor for an anonymous read of a missing/private/deleted
+-- post; the Rust implementation and spec_tests model answer `denied` there,
+-- a deliberate refinement outside the spec's Step grammar.
 read-post-anon-inversion :
   ∀ {before pid r} →
   Step before (read-post nothing pid) before r →
@@ -508,8 +518,9 @@ public-global-timeline-result = get-public-global-timeline
 -- before the reaper runs). The spec-level content proven here — that after a
 -- timeout no active session remains valid — is what the implementation's
 -- revocation protects; the TTL ageing itself is verified empirically by the
--- spec_tests `AgeSession`/`ExpireAll` actions and the integration
--- session-expiry test.
+-- spec_tests `AgeSession`/`ExpireAll` actions, the fixed script
+-- script_time_passes_revokes_expired_sessions (expired rows flip to
+-- revoked, live rows stay active) and the integration session-expiry test.
 time-passes-inversion :
   ∀ {before after} →
   Step before time-passes after success →
@@ -542,8 +553,9 @@ expired-inversion (failed-access bad) eq = bad eq
 -- The outcome mapping (mirrors http.rs qc_outcome_to_res): the implementation
 -- transcribes the spec's `to-output` (Interface.agda) — every Result maps to
 -- exactly the documented Response, which `to-response` then renders — and the
--- test checks the Rust transcription (status codes, bodies, no-store flags)
--- against this table. Each clause below is exactly the spec's clause.
+-- test checks the Rust transcription (status codes, content types, bodies,
+-- no-store flags) against this table. Each clause below is exactly the
+-- spec's clause.
 --
 -- Interface instantiates Twitter with its own Nat-based ids; ImplProofs stays
 -- parameterised over the server's u128-backed ids. So Interface's own names
@@ -702,6 +714,30 @@ drop-key k (x ∷ xs) with ≟Nat k (proj₁ x)
 ... | yes _ = drop-key k xs
 ... | no  _ = x ∷ drop-key k xs
 
+-- Dropping a key removes every entry with that key: no entry in the result
+-- carries the dropped key (cache.rs qc_remove: a removed key is unreadable
+-- immediately afterwards).
+drop-key-drops-key : ∀ k xs x → x ∈ drop-key k xs → proj₁ x ≢ k
+drop-key-drops-key k [] x ()
+drop-key-drops-key k (y ∷ ys) x mem with ≟Nat k (proj₁ y)
+... | yes _ = drop-key-drops-key k ys x mem
+... | no ne with mem
+...   | here eq = λ x≡k → ne (trans (sym x≡k) (cong proj₁ eq))
+...   | there rest = drop-key-drops-key k ys x rest
+
+-- Weakening a bound by one step.
+≤-weaken : ∀ {m n} → m ≤ n → m ≤ suc n
+≤-weaken {zero}  {n}     z≤n      = z≤n
+≤-weaken {suc m} {suc n} (s≤s p)  = s≤s (≤-weaken p)
+
+-- Dropping a key never grows the map (cache.rs qc_remove: the length stays
+-- consistent with the entries removed).
+drop-key-length≤ : ∀ k xs → length (drop-key k xs) ≤ length xs
+drop-key-length≤ k [] = z≤n
+drop-key-length≤ k (y ∷ ys) with ≟Nat k (proj₁ y)
+... | yes _ = ≤-weaken (drop-key-length≤ k ys)
+... | no  _ = s≤s (drop-key-length≤ k ys)
+
 -- A read hit moves the entry to the front (most recently used) and drops
 -- its stale position.
 refresh : Nat × Nat → List (Nat × Nat) → List (Nat × Nat)
@@ -792,7 +828,8 @@ open-invalid-opens-nothing b = refl
 -- and distinct passwords must hash distinct (injectivity), or a wrong
 -- password could authenticate and `failed-login-2` would be unsound. The
 -- test checks both on random pairs of passwords; the lemmas state the
--- spec-level content.
+-- spec-level content. The fixed-width lower-hex digest format is checked
+-- empirically by the test, not a property of password equality.
 ----------------------------------------------------------------------------------
 
 -- Any function is deterministic: hashing the same password twice gives the
