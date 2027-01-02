@@ -50,155 +50,55 @@ data Action : Set where
 -- The model has no way to forget an account, so this is not an endpoint yet.
 -- delete-account : LoginToken                 → Action
 
+http-header : String → String
+http-header url =
+  unlines-crlf
+    $ "POST " ++ url ++ " HTTP/1.1"
+    ∷ "Host: " ++ host
+    ∷ "Accept: application/json"
+    ∷ "Content-Type: application/json; charset=utf-8"
+    ∷ []
+
+http-request : String → String → String
+http-request url json =
+  let body = unlines-crlf $ json ∷ []
+      crlf = unlines-crlf $ "" ∷ []
+  in http-header url
+     ++ "Content-Length: " ++ (show ∘ octet-strlen $ body) ++ crlf
+     ++ crlf
+     ++ body
+
 to-request : Action → String
 to-request (post-tweet (token tk) txt) =
-  unlines-crlf $ "POST /api/post-tweet HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ txt ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ txt
-          ∷ []
+  http-request "/api/post-tweet" $ "{ \"token\": \"" ++ show tk ++ "\", \"text\": \"" ++ escape txt ++ "\"}"
 to-request (post-reply (token tk) txt (tweet-id twt)) =
-  unlines-crlf $ "POST /api/post-reply HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ txt ∷ show twt ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ txt
-          ∷ show twt
-          ∷ []
+  http-request "/api/post-reply" $ "{ \"token\": \"" ++ show tk ++ "\", \"text\": \"" ++ escape txt ++ "\", \"parent\": \"" ++ show twt ++ "\"}"
 to-request (delete-tweet (token tk) (tweet-id twt)) =
-  unlines-crlf $ "POST /api/delete-tweet HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ show twt ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ show twt
-          ∷ []
+  http-request "/api/delete-tweet" $ "{ \"token\": \"" ++ show tk ++ "\", \"tweet_id\": \"" ++ show twt ++ "\"}"
 to-request (like (token tk) (tweet-id twt)) =
-  unlines-crlf $ "POST /api/like-tweet HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ show twt ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ show twt
-          ∷ []
+  http-request "/api/like-tweet" $ "{ \"token\": \"" ++ show tk ++ "\", \"tweet_id\": \"" ++ show twt ++ "\"}"
 to-request (unlike (token tk) (tweet-id twt)) =
-  unlines-crlf $ "POST /api/unlike-tweet HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ show twt ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ show twt
-          ∷ []
+  http-request "/api/unlike-tweet" $ "{ \"token\": \"" ++ show tk ++ "\", \"tweet_id\": \"" ++ show twt ++ "\"}"
 to-request (follow (token tk) username) =
-  unlines-crlf $ "POST /api/follow-user HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ username ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ username
-          ∷ []
+  http-request "/api/follow-user" $ "{ \"token\": \"" ++ show tk ++ "\", \"username\": \"" ++ escape username ++ "\"}"
 to-request (unfollow (token tk) username) =
-  unlines-crlf $ "POST /api/unfollow-user HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ username ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ username
-          ∷ []
+  http-request "/api/unfollow-user" $ "{ \"token\": \"" ++ show tk ++ "\", \"username\": \"" ++ escape username ++ "\"}"
 to-request (get-tweet (just (token tk)) (tweet-id twt)) =
-  unlines-crlf $ "POST /api/get-tweet HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ show twt ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ show twt
-          ∷ []
+  http-request "/api/get-tweet" $ "{ \"token\": \"" ++ show tk ++ "\", \"tweet_id\": \"" ++ show twt ++ "\"}"
 to-request (get-tweet nothing (tweet-id twt)) =
-  unlines-crlf $ "POST /api/get-tweet HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show twt ∷ [])
-          ∷ ""
-          ∷ show twt
-          ∷ []
+  http-request "/api/get-tweet" $ "{ \"tweet_id\": \"" ++ show twt ++ "\"}"
 to-request (global-timeline (just (token tk)) len) =
-  unlines-crlf $ "POST /api/global-timeline HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ show len ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ show len
-          ∷ []
+  http-request "/api/global-timeline" $ "{ \"token\": \"" ++ show tk ++ "\", \"limit\": \"" ++ show len ++ "\"}"
 to-request (global-timeline nothing len) =
-  unlines-crlf $ "POST /api/global-timeline HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show len ∷ [])
-          ∷ ""
-          ∷ show len
-          ∷ []
+  http-request "/api/global-timeline" $ "{ \"limit\": \"" ++ show len ++ "\"}"
 to-request (private-timeline (token tk) len) =
-  unlines-crlf $ "POST /api/private-timeline HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ show len ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ show len
-          ∷ []
+  http-request "/api/private-timeline" $ "{ \"token\": \"" ++ show tk ++ "\", \"limit\": \"" ++ show len ++ "\"}"
 to-request (logout (token tk)) =
-  unlines-crlf $ "POST /api/logout HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ show tk ∷ [])
-          ∷ ""
-          ∷ show tk
-          ∷ []
+  http-request "/api/logout" $ "{ \"token\": \"" ++ show tk ++ "\"}"
 to-request (login username passwd) =
-  unlines-crlf $ "POST /api/login HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ username ∷ passwd ∷ [])
-          ∷ ""
-          ∷ username
-          ∷ passwd
-          ∷ []
+  http-request "/api/login" $ "{ \"username\": \"" ++ escape username ++ "\", \"password\": \"" ++ escape passwd ++ "\"}"
 to-request (signup username passwd) =
-  unlines-crlf $ "POST /api/signup HTTP/1.1"
-          ∷ "Host: " ++ host
-          ∷ "Accept: application/json"
-          ∷ "Content-Type: text/plain; charset=utf-8"
-          ∷ "Content-Length: " ++ (show ∘ octet-strlen ∘ unlines-crlf $ username ∷ passwd ∷ [])
-          ∷ ""
-          ∷ username
-          ∷ passwd
-          ∷ []
+  http-request "/api/signup" $ "{ \"username\": \"" ++ escape username ++ "\", \"password\": \"" ++ escape passwd ++ "\"}"
 
 -- Possible responses from the public API
 data Response : Set where
