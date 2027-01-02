@@ -4,3 +4,6 @@ target
 **.agdai
 **/MAlonzo/**
 **.db
+**.sqlite
+**.sqlite-shm
+**.sqlite-wal
