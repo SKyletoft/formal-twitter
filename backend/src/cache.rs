@@ -52,7 +52,9 @@ where
 		self.clock
 	}
 
-	/// Return a cached live value, refreshing its LRU position.
+	/// Return a cached live value, refreshing its LRU position. The entry's
+	/// previous position is dropped, so the eviction search never sees a
+	/// stale sequence belonging to a just-read key.
 	pub fn get(&mut self, key: &K) -> Option<&V> {
 		let expired = matches!(self.entries.get(key), Some(e) if e.deadline <= Instant::now());
 		if expired {
@@ -61,7 +63,9 @@ where
 		}
 		let seq = self.tick();
 		if let Some(entry) = self.entries.get_mut(key) {
+			let previous = entry.last_used;
 			entry.last_used = seq;
+			self.lru.remove(&previous);
 			self.lru.insert(seq, key.clone());
 			return Some(&entry.value);
 		}
@@ -169,11 +173,12 @@ impl Default for WorldCache {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use quickcheck::QuickCheck;
+	use quickcheck_macros::quickcheck;
 
 	/// Property: cached values are returned until the TTL elapses, and the
 	/// map never exceeds its capacity.
-	fn prop_ttl_and_capacity(ops: Vec<(u32, u32)>) -> bool {
+	#[quickcheck]
+	fn qc_ttl_and_capacity(ops: Vec<(u32, u32)>) -> bool {
 		let mut map: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_secs(3600));
 		for (k, v) in ops {
 			map.put(k, v);
@@ -186,7 +191,8 @@ mod tests {
 
 	/// Property: get returns exactly the values that were put (modulo LRU
 	/// eviction of the least recently used keys beyond capacity).
-	fn prop_get_returns_puts(ops: Vec<(u32, u32)>) -> bool {
+	#[quickcheck]
+	fn qc_get_returns_puts(ops: Vec<(u32, u32)>) -> bool {
 		let mut map: TtlMap<u32, u32> = TtlMap::new(8, Duration::from_secs(3600));
 		let mut last: HashMap<u32, u32> = HashMap::new();
 		for (k, v) in ops {
@@ -204,8 +210,79 @@ mod tests {
 		true
 	}
 
+	/// Property: the map behaves exactly like a most-recently-used-first
+	/// list truncated at its capacity. A reference model tracks every key's
+	/// last use and evicts the least recently used key beyond capacity; the
+	/// real map must agree after every single operation — which pins down
+	/// the eviction *order*, not just the size: a key that was read recently
+	/// must survive the eviction that a stale key takes.
+	#[quickcheck]
+	fn qc_lru_order(ops: Vec<(u8, u32, u32)>) -> bool {
+		const CAP: usize = 4;
+		let mut map: TtlMap<u32, u32> = TtlMap::new(CAP, Duration::from_secs(3600));
+		// key -> (value, last-used sequence); evict the smallest sequence.
+		let mut model: HashMap<u32, (u32, u64)> = HashMap::new();
+		let mut clock: u64 = 0;
+		for (kind, k, v) in ops {
+			let k = k % 8;
+			clock += 1;
+			match kind % 3 {
+				0 => {
+					map.put(k, v);
+					model.remove(&k);
+					model.insert(k, (v, clock));
+					while model.len() > CAP {
+						let victim = model
+							.iter()
+							.min_by_key(|(_, (_, seq))| *seq)
+							.map(|(key, _)| *key)
+							.unwrap();
+						model.remove(&victim);
+					}
+				}
+				1 => {
+					// A hit refreshes the key's recency; a miss changes nothing.
+					let hit = map.get(&k).is_some();
+					if hit != model.contains_key(&k) {
+						return false;
+					}
+					if hit {
+						let (val, _) = model[&k];
+						model.remove(&k);
+						model.insert(k, (val, clock));
+					}
+				}
+				_ => {
+					map.remove(&k);
+					model.remove(&k);
+				}
+			}
+		}
+		if map.len() != model.len() {
+			return false;
+		}
+		// Probe every key: reads never evict, so the membership check is
+		// unaffected by the probing itself.
+		for k in 0..8 {
+			match model.get(&k) {
+				Some((val, _)) => {
+					if map.get(&k) != Some(val) {
+						return false;
+					}
+				}
+				None => {
+					if map.get(&k).is_some() {
+						return false;
+					}
+				}
+			}
+		}
+		true
+	}
+
 	/// Property: removing a key makes it unreadable and keeps len consistent.
-	fn prop_remove(ops: Vec<(u32, u32)>) -> bool {
+	#[quickcheck]
+	fn qc_remove(ops: Vec<(u32, u32)>) -> bool {
 		let mut map: TtlMap<u32, u32> = TtlMap::new(16, Duration::from_secs(3600));
 		for (k, v) in &ops {
 			map.put(*k, *v);
@@ -221,44 +298,22 @@ mod tests {
 		map.len() + removed == before
 	}
 
-	/// Property: expired entries are not served.
-	fn prop_expiry(age_secs: u64) -> bool {
-		let mut map: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_secs(0));
+	/// Property: entries expire after the TTL elapses. A zero TTL means the
+	/// entry is already expired on read; with a real TTL the entry is served
+	/// before its deadline and gone after it.
+	#[quickcheck]
+	fn qc_expiry(_seed: u8) -> bool {
+		let mut zero: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_secs(0));
+		zero.put(1, 42);
+		if zero.get(&1).is_some() {
+			return false;
+		}
+		let mut map: TtlMap<u32, u32> = TtlMap::new(4, Duration::from_millis(20));
 		map.put(1, 42);
-		let _ = age_secs;
-		// A zero TTL means everything is already expired on read.
+		if map.get(&1) != Some(&42) {
+			return false;
+		}
+		std::thread::sleep(Duration::from_millis(30));
 		map.get(&1).is_none()
-	}
-
-	#[test]
-	fn qc_ttl_and_capacity() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_ttl_and_capacity as fn(Vec<(u32, u32)>) -> bool)
-			.unwrap();
-	}
-
-	#[test]
-	fn qc_get_returns_puts() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_get_returns_puts as fn(Vec<(u32, u32)>) -> bool)
-			.unwrap();
-	}
-
-	#[test]
-	fn qc_remove() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_remove as fn(Vec<(u32, u32)>) -> bool)
-			.unwrap();
-	}
-
-	#[test]
-	fn qc_expiry() {
-		QuickCheck::new()
-			.tests(200)
-			.quicktest(prop_expiry as fn(u64) -> bool)
-			.unwrap();
 	}
 }
