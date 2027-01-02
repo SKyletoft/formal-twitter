@@ -7,7 +7,8 @@ open import Agda.Builtin.Nat                         using (Nat; zero; suc; _+_)
 open import Data.Empty                               using (⊥; ⊥-elim)
 open import Data.List                                using (List; []; _∷_; length;
                                                              take; filter; filterᵇ)
-open import Data.Nat.Base                            using (_≤_; z≤n; s≤s)
+open import Data.Nat.Base                            using (_≤_; _≥_; _⊓_; _∸_; _^_; z≤n; s≤s)
+open import Data.Nat.Properties                      using (_≤?_; m≤n⇒m⊓n≡m; m≥n⇒m⊓n≡n; ≰⇒≥; ≤-refl)
 open import Data.List.Membership.Propositional        using (_∈_; _∉_)
 open import Data.List.Relation.Unary.Any             using (here; there)
 open import Data.Product                             using (∃-syntax; proj₁; proj₂;
@@ -42,6 +43,8 @@ open import Helpers
 --                                           → publish-reply-inversion (new-reply)
 --                 integration old_session_survives_relogin
 --                                           → login-preserves-other-sessions
+--                 integration timeline_length_is_clamped
+--                                           → the clamp-limit lemmas below
 --                 integration replies_and_read_permissions
 --                                           → read-post-inversion /
 --                                             read-post-anon-inversion (the
@@ -61,6 +64,7 @@ open import Helpers
 --                 qc_open_rejects_garbage /
 --                 open_directory_fails       → the open-model lemmas below
 --   logic.rs       qc_hash_password          → the password-hash lemmas below
+--                 qc_clamp_limit            → the clamp-limit lemmas below
 --   http.rs        qc_parse_fields           → the parse-strict lemmas below
 --                 qc_parse_id_fields         → the id-encoding lemma above
 --                 qc_outcome_to_res          → the to-output / show-parent
@@ -904,3 +908,36 @@ hash-injective-distinct :
   (∀ {p q : String} → hash p ≡ hash q → p ≡ q) →
   ∀ {p q : String} → p ≢ q → hash p ≢ hash q
 hash-injective-distinct hash inj p≢q eq = p≢q (inj eq)
+
+----------------------------------------------------------------------------------
+-- The timeline length clamp (logic.rs clamp_limit; mirrors qc_clamp_limit and
+-- the integration pin timeline_length_is_clamped): the wire carries a
+-- timeline length as an arbitrary decimal Nat, but the database LIMIT is an
+-- i64, so the implementation refines the length by saturating it at
+-- i64::MAX = 2^63 - 1. The lemmas state the two defining cases — a length
+-- that fits is its own limit, a larger length saturates at i64::MAX — and
+-- the bound that the LIMIT is never above i64::MAX, so no query can overflow.
+----------------------------------------------------------------------------------
+
+i64max : Nat
+i64max = 2 ^ 63 ∸ 1
+
+-- `clamp-limit n = n.min(i64::MAX)`, mirrored by Nat's min.
+clamp-limit : Nat → Nat
+clamp-limit n = n ⊓ i64max
+
+-- The LIMIT never exceeds i64::MAX: a length that fits is unchanged, and a
+-- larger length saturates at i64::MAX, which is below itself.
+clamp-limit-bounded : ∀ n → clamp-limit n ≤ i64max
+clamp-limit-bounded n
+  with n ≤? i64max
+... | yes prf  rewrite m≤n⇒m⊓n≡m prf = prf
+... | no  ¬prf rewrite m≥n⇒m⊓n≡n (≰⇒≥ ¬prf) = ≤-refl
+
+-- A length that fits is its own limit.
+clamp-limit-id : ∀ {n} → n ≤ i64max → clamp-limit n ≡ n
+clamp-limit-id {n} prf = m≤n⇒m⊓n≡m prf
+
+-- A length above i64::MAX saturates at exactly i64::MAX.
+clamp-limit-sat : ∀ {n} → i64max ≤ n → clamp-limit n ≡ i64max
+clamp-limit-sat {n} prf = m≥n⇒m⊓n≡n prf

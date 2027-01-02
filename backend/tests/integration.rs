@@ -485,6 +485,45 @@ fn likes_follows_and_timelines() {
 	assert_eq!(body, "{\"error\":\"session_expired\"}");
 }
 
+/// The wire length is any decimal Nat, but the database LIMIT is an i64:
+/// lengths above i64::MAX saturate rather than error or wrap, so a u64::MAX
+/// request still returns the whole timeline (logic.rs clamp_limit, mirrored
+/// by the clamp-limit lemmas in ImplProofs.agda and qc_clamp_limit).
+#[test]
+fn timeline_length_is_clamped() {
+	let server = Server::start();
+
+	let (_, _) = server.post("signup", &crlf_body(&["ann", "pw"]));
+	let (_, body) = server.post("login", &crlf_body(&["ann", "pw"]));
+	let ann = json_field(&body, "session_token");
+
+	let mut ids = Vec::new();
+	for text in ["one", "two", "three"] {
+		let (status, body) = server.post("post-tweet", &crlf_body(&[&ann, text]));
+		assert_eq!(status, 200);
+		ids.push(json_field(&body, "tweet_id"));
+	}
+	// following self puts ann's own posts on her personal timeline
+	let (status, _) = server.post("follow-user", &crlf_body(&[&ann, "ann"]));
+	assert_eq!(status, 200);
+
+	let max = u64::MAX.to_string(); // 18446744073709551615 > i64::MAX
+	let (status, body) = server.post("global-timeline", &crlf_body(&[&max]));
+	assert_eq!(status, 200, "u64::MAX length must not error: {body}");
+	assert_eq!(
+		parse_timeline(&body),
+		vec![ids[2].clone(), ids[1].clone(), ids[0].clone()],
+		"u64::MAX length returns the full timeline, newest first: {body}"
+	);
+	let (status, body) = server.post("private-timeline", &crlf_body(&[&ann, &max]));
+	assert_eq!(status, 200, "u64::MAX length must not error: {body}");
+	assert_eq!(
+		parse_timeline(&body),
+		vec![ids[2].clone(), ids[1].clone(), ids[0].clone()],
+		"authenticated path clamps the same way: {body}"
+	);
+}
+
 #[test]
 fn replies_and_read_permissions() {
 	let server = Server::start();

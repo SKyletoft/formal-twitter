@@ -724,4 +724,17 @@ mod tests {
 			&& hp == hash_password(&p)
 			&& (p == q) == (hp == hq)
 	}
+
+	/// Property: the timeline length saturates at i64::MAX — a length that
+	/// fits passes through unchanged, a larger length clamps to exactly
+	/// i64::MAX, and the result is never negative, so the database LIMIT can
+	/// never overflow. Mirrored by the `clamp-limit-*` lemmas in
+	/// ImplProofs.agda; the wire-level counterpart is the integration test
+	/// `timeline_length_is_clamped`.
+	#[quickcheck]
+	fn qc_clamp_limit(n: u64) -> bool {
+		let c = clamp_limit(n);
+		let fits = n <= i64::MAX as u64;
+		c >= 0 && (if fits { c as u64 == n } else { c == i64::MAX })
+	}
 }
