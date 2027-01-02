@@ -501,8 +501,6 @@ el('logout-btn').addEventListener('click', async () => {
   liked.clear();
   followed.clear();
   liveRows.clear();
-  rememberView();
-  el('switch-view-link').addEventListener('click', switchToModern);
 
   start();
 });
@@ -516,5 +514,10 @@ function start() {
     showAuth('');
   }
 }
+
+/* Record this view and wire the switch control at startup: the preference
+   must be set on every page load, not just after a logout. */
+rememberView();
+el('switch-view-link').addEventListener('click', switchToModern);
 
 start();
