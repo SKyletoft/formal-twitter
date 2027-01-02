@@ -31,6 +31,12 @@ use crate::schema::{accounts, follows, likes, posts, replies, sessions};
 pub struct AppState {
 	pub db: DbPool,
 	pub cache: Arc<Mutex<WorldCache>>,
+	/// Serialises multi-statement write transactions: SQLite allows one
+	/// writer at a time, and a deferred transaction that upgrades a read
+	/// lock to a write lock fails immediately (busy_timeout does not apply)
+	/// when another writer commits meanwhile. One process-wide writer lock
+	/// removes that class of failure entirely.
+	write: Arc<Mutex<()>>,
 	/// How long an issued session stays live. Fixed per issuance: the spec
 	/// has no refresh command, `session-timeout` simply revokes what aged.
 	pub session_ttl: Duration,
@@ -50,6 +56,7 @@ impl AppState {
 		AppState {
 			db,
 			cache: Arc::new(Mutex::new(WorldCache::new())),
+			write: Arc::new(Mutex::new(())),
 			session_ttl,
 		}
 	}
@@ -103,6 +110,18 @@ fn is_unique_violation(err: &diesel::result::Error) -> bool {
 		err,
 		diesel::result::Error::DatabaseError(diesel::result::DatabaseErrorKind::UniqueViolation, _)
 	)
+}
+
+/// Transient contention errors: SQLite reports "database is locked" / busy
+/// without a dedicated `DatabaseErrorKind`, so match on the message. With
+/// `BEGIN IMMEDIATE`-style serialization and `busy_timeout` these should not
+/// surface, but a retry keeps a successful post successful.
+fn is_busy(err: &diesel::result::Error) -> bool {
+	if let diesel::result::Error::DatabaseError(_, info) = err {
+		let m = info.message().to_ascii_lowercase();
+		return m.contains("locked") || m.contains("busy");
+	}
+	false
 }
 
 fn clamp_limit(n: u64) -> i64 {
@@ -290,6 +309,7 @@ impl AppState {
 
 	/// `create-account` / `failed-create-account`
 	fn register(&self, username: &str, passwd: &str) -> Outcome {
+		let _write = self.write.lock().unwrap();
 		let mut conn = self.db.conn();
 		let result: Result<(), diesel::result::Error> = conn.transaction(|conn| {
 			diesel::insert_into(accounts::table)
@@ -317,6 +337,7 @@ impl AppState {
 		if acc.password != hash_password(passwd) {
 			return Outcome::LoginFailed;
 		}
+		let _write = self.write.lock().unwrap();
 		let mut conn = self.db.conn();
 		let expires = now_millis() + self.session_ttl.as_millis() as i64;
 		// `World.session-at before sid ≡ unused`: a fresh CSPRNG token,
@@ -345,7 +366,7 @@ impl AppState {
 					);
 					return Outcome::IssuedSession(sid);
 				}
-				Err(e) if is_unique_violation(&e) => continue,
+				Err(e) if is_unique_violation(&e) || is_busy(&e) => continue,
 				Err(_) => return Outcome::LoginFailed,
 			}
 		}
@@ -394,6 +415,7 @@ impl AppState {
 		}
 		// `new-post` / `new-reply`: the *posting* user's default visibility.
 		let visibility = acc.default_visibility;
+		let _write = self.write.lock().unwrap();
 		let mut conn = self.db.conn();
 		for _ in 0..8 {
 			let pid = PostId::new();
@@ -440,7 +462,7 @@ impl AppState {
 					);
 					return Outcome::CreatedPost(pid);
 				}
-				Err(e) if is_unique_violation(&e) => continue,
+				Err(e) if is_unique_violation(&e) || is_busy(&e) => continue,
 				Err(_) => return Outcome::Denied,
 			}
 		}

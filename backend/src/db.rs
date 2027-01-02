@@ -111,6 +111,10 @@ fn configure(conn: &mut SqliteConnection) -> Result<(), diesel::result::Error> {
 	// Queue instead of failing on contention.
 	sql_query("PRAGMA busy_timeout = 5000").execute(conn)?;
 	sql_query("PRAGMA foreign_keys = ON").execute(conn)?;
+	// WAL + NORMAL: durable across process crashes without an fsync per
+	// commit; write transactions are BEGIN IMMEDIATE so lock upgrades
+	// cannot deadlock against concurrent writers.
+	sql_query("PRAGMA synchronous = NORMAL").execute(conn)?;
 	Ok(())
 }
 
