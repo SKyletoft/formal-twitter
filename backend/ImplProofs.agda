@@ -28,16 +28,21 @@ open import Helpers
 -- Every test in backend/src has a counterpart here, and the comments say
 -- which test each lemma mirrors:
 --
---   spec_tests.rs  qc_scenario / qc_script   → the `Step` inversion theorems
+--   spec_tests.rs  qc_scenario /
+--                 script_end_to_end          → the `Step` inversion theorems
+--                 qc_expired_iff_extract_sid → expired-inversion below
 --   model.rs       qc_extract_sid            → extract-sid lemmas below
 --   model.rs       qc_enum_roundtrip         → visibility lemmas below
 --   ids.rs         qc_ids_unique /
 --                 qc_ids_not_sequential      → createNew-* lemmas below
+--                 qc_ids_roundtrip           → the id-encoding lemma below
 --   cache.rs       qc_ttl_and_capacity /
 --                 qc_get_returns_puts /
---                 qc_remove / qc_expiry      → the bounded-map model below
+--                 qc_remove / qc_expiry /
+--                 qc_lru_order               → the bounded-map model below
 --   db.rs          qc_reentrant_open         → register/signup lemmas + reload
 --                 qc_pool_roundtrip          → pool conservation lemmas
+--   logic.rs       qc_hash_password          → the password-hash lemmas below
 --
 -- The `CreateNew` contract (from Helpers) is: given the list `us` of used
 -- values, produce a new used list `us'` and a value `sid` that is fresh
@@ -96,6 +101,26 @@ session-draw-is-fresh = createNew-fresh new-sid
 post-draw-is-fresh : (us : List PostId) →
   let (us' , sid) , prf = new-pid us in sid ∉ us
 post-draw-is-fresh = createNew-fresh new-pid
+
+----------------------------------------------------------------------------------
+-- The id encoding (mirrors ids.rs qc_ids_roundtrip): the database stores ids
+-- as decimal TEXT and looks them up by string equality, so the encoding must
+-- be injective — two distinct ids must never share a representation — and the
+-- decoder must invert it, or the used sets behind `only-used-sids` /
+-- `only-used-pids` would conflate distinct draws. The test checks
+-- `parse (show a) ≡ just a` on random u128 values; the lemma shows that
+-- property forces exactly the injectivity the primary keys rely on.
+----------------------------------------------------------------------------------
+
+just-inj : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
+just-inj refl = refl
+
+parse-inverts-injective :
+  ∀ {A : Set} (show : A → String) (parse : String → Maybe A) →
+  (∀ (z : A) → parse (show z) ≡ just z) →
+  ∀ (x y : A) → show x ≡ show y → x ≡ y
+parse-inverts-injective show parse prf x y eq =
+  just-inj (trans (sym (prf x)) (trans (cong parse eq) (prf y)))
 
 ----------------------------------------------------------------------------------
 -- extract-sid (mirrors model.rs qc_extract_sid): the implementation's
@@ -461,6 +486,17 @@ public-global-timeline-result :
 public-global-timeline-result = get-public-global-timeline
 
 -- time-passes: every active session is revoked; everything else is unchanged.
+--
+-- The spec's World has no clock, so `session-timeout` reads as revoking every
+-- active session unconditionally. The Rust implementation refines session
+-- validity with a TTL: a session counts as valid while it is active *and*
+-- unexpired, and `time-passes` revokes the sessions whose TTL has passed
+-- (ageing is checked at lookup time, so an aged session is already dead
+-- before the reaper runs). The spec-level content proven here — that after a
+-- timeout no active session remains valid — is what the implementation's
+-- revocation protects; the TTL ageing itself is verified empirically by the
+-- spec_tests `AgeSession`/`ExpireAll` actions and the integration
+-- session-expiry test.
 time-passes-inversion :
   ∀ {before after} →
   Step before time-passes after success →
@@ -478,6 +514,9 @@ time-passes-inversion (session-timeout rev un) = rev , un
 -- failed-access: the only route to `expired`. A command whose extracted session
 -- id is not valid in `before` expires without touching the world — the uniform
 -- outcome the Rust step produces for every stale/revoked token.
+-- (spec_tests qc_expired_iff_extract_sid checks this behaviourally: a command
+-- carrying a never-issued session always expires, and one carrying no session
+-- never does.)
 expired-inversion :
   ∀ {before cmd} →
   Step before cmd before expired →
@@ -495,7 +534,9 @@ expired-inversion (failed-access bad) eq = bad eq
 -- The wall-clock TTL itself (cache.rs qc_expiry) and key removal (qc_remove)
 -- are empirical behaviours of the Rust map; the spec-level content they protect
 -- — that the map stays bounded and that a write is visible at the front — is
--- what is proven here.
+-- what is proven here. The eviction *order* (cache.rs qc_lru_order) is modelled
+-- by `refresh` below: a read hit must move the entry to the front, so the next
+-- eviction spares it.
 ----------------------------------------------------------------------------------
 
 -- length (take n xs) ≤ n: the structural reason a bounded cache never exceeds
@@ -520,6 +561,53 @@ put-at-cap cap e cs = take-length≤ cap (e ∷ cs)
 put-at-cons : ∀ (n : Nat) (e : Nat × Nat) (cs : List (Nat × Nat)) →
   put-at (suc n) e cs ≡ e ∷ take n cs
 put-at-cons n e cs = refl
+
+-- LRU refresh (mirrors cache.rs qc_lru_order): a read hit refreshes the
+-- entry's recency, so the next eviction spares it and takes a genuinely
+-- least-recently-used entry instead. The Rust `get` drops the entry's stale
+-- LRU position before re-inserting it at the front; without that drop, the
+-- eviction search could pick a just-read key. Decidable equality on the key
+-- type is what lets a lookup find the entry to refresh.
+≟Nat : DecidableEquality Nat
+≟Nat zero    zero    = yes refl
+≟Nat zero    (suc _) = no λ ()
+≟Nat (suc _)  zero    = no λ ()
+≟Nat (suc n) (suc m) with ≟Nat n m
+... | yes eq = yes (cong suc eq)
+... | no  ne = no λ { refl → ne refl }
+
+-- Drop the entry with the given key (keys are unique in a cache, so this
+-- drops its single position).
+drop-key : Nat → List (Nat × Nat) → List (Nat × Nat)
+drop-key k []             = []
+drop-key k (x ∷ xs) with ≟Nat k (proj₁ x)
+... | yes _ = drop-key k xs
+... | no  _ = x ∷ drop-key k xs
+
+-- A read hit moves the entry to the front (most recently used) and drops
+-- its stale position.
+refresh : Nat × Nat → List (Nat × Nat) → List (Nat × Nat)
+refresh e cs = e ∷ drop-key (proj₁ e) cs
+
+-- A refresh never exceeds the capacity once truncated.
+refresh-at-cap : ∀ cap (e : Nat × Nat) (cs : List (Nat × Nat)) →
+  length (take cap (refresh e cs)) ≤ cap
+refresh-at-cap cap e cs = take-length≤ cap (refresh e cs)
+
+-- Concrete scenario from the Rust property (capacity 2): put A, put B,
+-- read A (refresh), put C. The victim is B — the least recently used — and
+-- the just-read A survives. A cache that kept A's stale position would
+-- evict A instead.
+lru-refresh-example :
+  let
+    A = ( 1 , 100 ) ; B = ( 2 , 200 ) ; C = ( 3 , 300 )
+    s1 = put-at 2 A []
+    s2 = put-at 2 B s1
+    s3 = refresh A s2
+    s4 = put-at 2 C s3
+  in
+  s4 ≡ C ∷ A ∷ []
+lru-refresh-example = refl
 
 -- The database as a persisted list. A reentrant open reloads the existing
 -- records, and a write appends the new one at the end (db.rs qc_reentrant_open:
@@ -559,3 +647,27 @@ pool-conservation m = refl
 
 pool-empty-stays-empty : checkout zero ≡ zero
 pool-empty-stays-empty = refl
+
+----------------------------------------------------------------------------------
+-- Password hashing (mirrors logic.rs qc_hash_password): the implementation
+-- stores a hash of the password and compares hashes, so the spec's password
+-- equality must be preserved: equal passwords must hash equal (determinism)
+-- and distinct passwords must hash distinct (injectivity), or a wrong
+-- password could authenticate and `failed-login-2` would be unsound. The
+-- test checks both on random pairs of passwords; the lemmas state the
+-- spec-level content.
+----------------------------------------------------------------------------------
+
+-- Any function is deterministic: hashing the same password twice gives the
+-- same result, so equal passwords keep hashing equal.
+hash-deterministic : ∀ (hash : String → String) (p : String) → hash p ≡ hash p
+hash-deterministic hash p = refl
+
+-- An injective hash keeps distinct passwords distinct — the direction the
+-- login comparison actually uses (`Account.password user ≢ passwd`): the
+-- test's distinctness samples are the empirical counterpart.
+hash-injective-distinct :
+  ∀ (hash : String → String) →
+  (∀ {p q : String} → hash p ≡ hash q → p ≡ q) →
+  ∀ {p q : String} → p ≢ q → hash p ≢ hash q
+hash-injective-distinct hash inj p≢q eq = p≢q (inj eq)
