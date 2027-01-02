@@ -42,6 +42,8 @@ open import Helpers
 --                 qc_lru_order               → the bounded-map model below
 --   db.rs          qc_reentrant_open         → register/signup lemmas + reload
 --                 qc_pool_roundtrip          → pool conservation lemmas
+--                 qc_open_rejects_garbage /
+--                 open_directory_fails       → the open-model lemmas below
 --   logic.rs       qc_hash_password          → the password-hash lemmas below
 --
 -- The `CreateNew` contract (from Helpers) is: given the list `us` of used
@@ -647,6 +649,25 @@ pool-conservation m = refl
 
 pool-empty-stays-empty : checkout zero ≡ zero
 pool-empty-stays-empty = refl
+
+-- Opening a database file (db.rs qc_open_rejects_garbage /
+-- open_directory_fails): a file is either valid — it persists a list of
+-- records, or it is absent and will be created — or invalid (its bytes are
+-- not a database: garbage, or a directory). `open-model` maps a valid file
+-- to its records and an invalid file to nothing: with no database there is
+-- no world to serve, so the server exits before binding a port instead of
+-- starting on (or overwriting) a corrupt file.
+open-model : Bool → List (Nat × Nat) → Maybe (List (Nat × Nat))
+open-model true  db = just db
+open-model false _  = nothing
+
+-- A valid file opens to exactly its persisted records (reentrant open).
+open-valid-keeps-records : ∀ db → open-model true db ≡ just db
+open-valid-keeps-records db = refl
+
+-- An invalid file opens to nothing: the server refuses to start.
+open-invalid-opens-nothing : ∀ b → open-model false b ≡ nothing
+open-invalid-opens-nothing b = refl
 
 ----------------------------------------------------------------------------------
 -- Password hashing (mirrors logic.rs qc_hash_password): the implementation

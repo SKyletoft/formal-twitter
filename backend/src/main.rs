@@ -51,7 +51,16 @@ async fn main() -> Result<(), Box<rocket::Error>> {
 		.parse()
 		.unwrap_or(DEFAULT_SESSION_TTL.as_secs());
 
-	let state = AppState::new(&db_path, pool_size, Duration::from_secs(ttl_secs));
+	// An invalid database file (corrupt bytes, a directory, an unreadable
+	// path) is refused cleanly: name the problem on stderr and exit non-zero
+	// before binding any port — never serve on, or overwrite, a corrupt file.
+	let state = match AppState::try_new(&db_path, pool_size, Duration::from_secs(ttl_secs)) {
+		Ok(state) => state,
+		Err(e) => {
+			eprintln!("error: cannot open database '{db_path}': {e}");
+			std::process::exit(1);
+		}
+	};
 
 	// `time-passes` in the background: revoke sessions whose TTL has passed.
 	// The clone shares the same pool and caches as the server state.

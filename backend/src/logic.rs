@@ -43,13 +43,16 @@ pub struct AppState {
 }
 
 impl AppState {
-	pub fn new(
+	/// Build the state over the database at `db_path`, reporting an unusable
+	/// database (a corrupt file, a directory, an unreadable path) as an error
+	/// instead of panicking — the caller decides how to fail.
+	pub fn try_new(
 		db_path: impl AsRef<std::path::Path>,
 		pool_size: usize,
 		session_ttl: Duration,
-	) -> Self {
-		let db = DbPool::open(db_path, pool_size).expect("cannot open database");
-		AppState::with_pool(db, session_ttl)
+	) -> Result<Self, Box<dyn std::error::Error>> {
+		let db = DbPool::open(db_path, pool_size)?;
+		Ok(AppState::with_pool(db, session_ttl))
 	}
 
 	pub fn with_pool(db: DbPool, session_ttl: Duration) -> Self {

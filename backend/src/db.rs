@@ -272,4 +272,39 @@ mod tests {
 		let _ = std::fs::remove_dir_all(path.parent().expect("temp db has a parent"));
 		result
 	}
+
+	/// Property: a file whose bytes are not a SQLite database is refused:
+	/// `open` fails, so the server never starts on (and never overwrites) a
+	/// corrupt file. The garbage prefix guarantees an invalid header — no
+	/// random tail can repair it, because SQLite checks the magic bytes
+	/// first — and the file is left byte-for-byte untouched.
+	#[quickcheck]
+	fn qc_open_rejects_garbage(tail: Vec<u8>) -> bool {
+		let path = temp_db("garbage");
+		let dir = path.parent().expect("temp db has a parent");
+		if std::fs::create_dir_all(dir).is_err() {
+			return false;
+		}
+		let mut bytes = b"definitely not a sqlite database".to_vec();
+		bytes.extend_from_slice(&tail);
+		if std::fs::write(&path, &bytes).is_err() {
+			return false;
+		}
+		let refused = DbPool::open(&path, 1).is_err();
+		let untouched = std::fs::read(&path).map(|b| b == bytes).unwrap_or(false);
+		let _ = std::fs::remove_dir_all(dir);
+		refused && untouched
+	}
+
+	/// A directory is not a database either: opening it fails cleanly.
+	#[test]
+	fn open_directory_fails() {
+		let path = temp_db("directory");
+		assert!(
+			std::fs::create_dir_all(&path).is_ok(),
+			"create the directory-as-db path"
+		);
+		assert!(DbPool::open(&path, 1).is_err(), "a directory must not open");
+		let _ = std::fs::remove_dir_all(&path);
+	}
 }

@@ -275,7 +275,8 @@ fn fresh_state() -> (AppState, PathBuf) {
 		std::env::temp_dir().join(format!("formal-twitter-spec-{}-{}", std::process::id(), n));
 	let _ = std::fs::remove_dir_all(&dir);
 	let path = dir.join("spec.sqlite");
-	let state = AppState::new(&path, 2, Duration::from_secs(3600));
+	let state =
+		AppState::try_new(&path, 2, Duration::from_secs(3600)).expect("cannot open test db");
 	(state, dir)
 }
 

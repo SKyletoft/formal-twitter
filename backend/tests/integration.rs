@@ -641,3 +641,65 @@ fn sessions_expire_after_their_ttl() {
 	let (status, _) = server.post("post-tweet", &crlf_body(&[&token2, "again"]));
 	assert_eq!(status, 200);
 }
+/// An invalid database file (garbage bytes) is refused: the server exits
+/// non-zero with an error on stderr, never binds the port, and leaves the
+/// corrupt file byte-for-byte untouched. Mirrors the `open-model` lemmas in
+/// backend/ImplProofs.agda.
+#[test]
+fn invalid_database_file_refuses_to_start() {
+	let port = free_port();
+	let db_path = format!("/tmp/formal-twitter-it-bad-{}.sqlite", port);
+	let garbage = b"this is not a sqlite database".to_vec();
+	std::fs::write(&db_path, &garbage).expect("write garbage db file");
+
+	let mut child = Command::new(BIN)
+		.arg("--db")
+		.arg(&db_path)
+		.arg("--port")
+		.arg(port.to_string())
+		.arg("--frontend")
+		.arg("/tmp/formal-twitter-it-no-frontend")
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped())
+		.spawn()
+		.expect("spawn server");
+
+	// The server must exit on its own — never serve, never hang.
+	let deadline = std::time::Instant::now() + Duration::from_secs(20);
+	let status = loop {
+		if let Some(status) = child.try_wait().expect("wait on child") {
+			break status;
+		}
+		assert!(
+			std::time::Instant::now() < deadline,
+			"server did not exit on an invalid database file"
+		);
+		std::thread::sleep(Duration::from_millis(50));
+	};
+	assert!(
+		!status.success(),
+		"an invalid database must not start successfully"
+	);
+
+	// The error names the problem on stderr.
+	let mut err = String::new();
+	child
+		.stderr
+		.take()
+		.expect("captured stderr")
+		.read_to_string(&mut err)
+		.expect("read stderr");
+	assert!(
+		err.contains("cannot open database"),
+		"stderr should report the open failure, got: {err}"
+	);
+
+	// The corrupt file is left untouched: it is refused, not repaired or
+	// overwritten.
+	let after = std::fs::read(&db_path).expect("read db file");
+	assert_eq!(
+		after, garbage,
+		"the invalid database file must not be modified"
+	);
+	let _ = std::fs::remove_file(&db_path);
+}
