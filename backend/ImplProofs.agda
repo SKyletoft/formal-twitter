@@ -29,7 +29,9 @@ open import Helpers
 -- which test each lemma mirrors:
 --
 --   spec_tests.rs  qc_scenario /
---                 script_end_to_end          → the `Step` inversion theorems
+--                 script_end_to_end /
+--                 script_reply_to_private_post_is_private
+--                                           → the `Step` inversion theorems
 --                 qc_expired_iff_extract_sid → expired-inversion below
 --   model.rs       qc_extract_sid            → extract-sid lemmas below
 --   model.rs       qc_enum_roundtrip         → visibility lemmas below
@@ -253,20 +255,24 @@ publish-post-inversion :
 publish-post-inversion (successful-post vs pin le _) =
   _ , _ , _ , vs , PostIsNew.was-absent pin , PostIsNew.is-present pin , le
 -- publish: replying to an existing post (spec_tests Action::Publish with a
--- parent). The reply is created via `new-reply` (so it inherits the parent's
--- visibility and links to the parent) and the parent exists before and after.
+-- parent, and the fixed script script_reply_to_private_post_is_private).
+-- The reply is created via `new-reply`: its visibility is followers-only
+-- exactly when the parent is followers-only or the posting account's
+-- default is followers-only (`new-reply`'s two clauses), and it links to
+-- the parent. The parent exists before and after.
 publish-reply-inversion :
   ∀ {before after sid txt ppid pid} →
   Step before (publish sid txt (just ppid)) after (created-post pid) →
-  ∃[ acc ] ∃[ username ] ∃[ post ] ∃[ ppost ] ∃[ ppost' ]
+  ∃[ acc ] ∃[ username ] ∃[ acct ] ∃[ post ] ∃[ ppost ] ∃[ ppost' ]
     (ValidSession before sid acc username ×
      World.post-at before pid  ≡ nothing ×
      World.post-at after pid   ≡ just post ×
+     post ≡ new-reply username txt acct ppid ppost ×
      World.post-at before ppid ≡ just ppost ×
      World.post-at after ppid  ≡ just ppost')
 publish-reply-inversion (successful-reply vs pin le _ _ _ pb pa _ _) =
-  _ , _ , _ , _ , _ , vs , PostIsNew.was-absent pin ,
-  PostIsNew.is-present pin , pb , pa
+  _ , _ , _ , _ , _ , _ , vs , PostIsNew.was-absent pin ,
+  PostIsNew.is-present pin , refl , pb , pa
 
 -- publish: a reply whose parent cannot be read is denied (spec_tests reply-denied).
 publish-reply-denied-inversion :
@@ -429,16 +435,18 @@ read-post-inversion :
      Post.replies post ≡ replies)
 read-post-inversion (read-post-logged-in cr pb au te li re) = _ , cr , pb , au , te , li , re
 
--- read-post (anonymous): the only non-expiry outcome returns an everyone+live
--- post; otherwise the command expires (failed-access can fire for any command).
+-- read-post (anonymous): the only non-expiry outcome is the post itself
+-- returned in full (`return-post`); otherwise the command expires
+-- (failed-access can fire for any command).
 read-post-anon-inversion :
   ∀ {before pid r} →
   Step before (read-post nothing pid) before r →
   (r ≡ expired) ⊎
   (∃[ post ] World.post-at before pid ≡ just post ×
              Post.visibility post ≡ everyone ×
-             Post.status post ≡ live)
-read-post-anon-inversion (read-post-anonymously pb vi st) = inj₂ (_ , pb , vi , st)
+             Post.status post ≡ live ×
+             r ≡ return-post post)
+read-post-anon-inversion (read-post-anonymously pb vi st) = inj₂ (_ , pb , vi , st , refl)
 read-post-anon-inversion (failed-access _) = inj₁ refl
 
 -- read-post (logged in) denied: the session was still valid; the denial is

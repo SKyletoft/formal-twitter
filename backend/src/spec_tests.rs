@@ -395,7 +395,14 @@ fn apply(state: &AppState, m: &mut Model, action: &Action) -> Result<(), String>
 			}
 			match out {
 				Outcome::CreatedPost(pid) => {
-					let followers_only = m.users.get(user).unwrap().followers_only_default;
+					// `new-reply` (spec/Twitter.agda): a reply to a
+					// followers-only parent is followers-only; otherwise it
+					// carries the posting user's default visibility.
+					let default_followers_only = m.users.get(user).unwrap().followers_only_default;
+					let followers_only = match parent {
+						Some(pi) => m.posts[*pi as usize].followers_only || default_followers_only,
+						None => default_followers_only,
+					};
 					let idx = m.posts.len();
 					m.posts.push(ModelPost {
 						author: user.to_string(),
@@ -769,4 +776,100 @@ fn script_end_to_end() {
 		Action::TimePasses,
 	];
 	assert!(run_scenario(actions), "the fixed script must pass");
+}
+
+/// Fixed script pinning the `new-reply` visibility rule
+/// (spec/Twitter.agda): a reply to a followers-only post is itself
+/// followers-only, even when the replier's default visibility is
+/// everyone. carol is seeded with a followers-only default; alice
+/// (everyone default) follows her and replies; dave (everyone default,
+/// following nobody) must not see carol's post or alice's reply —
+/// anonymously or logged in — until he follows alice. The random scenario
+/// property can generate this world, but the model and the implementation
+/// would have to share the same wrong rule for it to slip through, so this
+/// fixed script pins the rule explicitly.
+#[test]
+fn script_reply_to_private_post_is_private() {
+	let actions = vec![
+		Action::SeedFollowersOnly {
+			user: "carol".into(),
+			pass: "p1".into(),
+		},
+		Action::Login {
+			user: "carol".into(),
+			pass: "p1".into(),
+		},
+		Action::Register {
+			user: "alice".into(),
+			pass: "p1".into(),
+		},
+		Action::Login {
+			user: "alice".into(),
+			pass: "p1".into(),
+		},
+		Action::Register {
+			user: "dave".into(),
+			pass: "p2".into(),
+		},
+		Action::Login {
+			user: "dave".into(),
+			pass: "p2".into(),
+		},
+		// carol's post: followers-only (her default visibility).
+		Action::Publish {
+			user: "carol".into(),
+			text: "secret".into(),
+			parent: None,
+		},
+		// alice follows carol and replies to her post.
+		Action::Follow {
+			user: "alice".into(),
+			target: "carol".into(),
+		},
+		Action::Publish {
+			user: "alice".into(),
+			text: "private reply".into(),
+			parent: Some(0),
+		},
+		// followers of the author can read carol's post...
+		Action::Read {
+			user: Some("alice".into()),
+			idx: 0,
+		},
+		// ...but dave and anonymous readers cannot.
+		Action::Read {
+			user: Some("dave".into()),
+			idx: 0,
+		},
+		Action::Read { user: None, idx: 0 },
+		// alice's reply is followers-only too (new-reply): not even alice
+		// can read it (the spec has no author exception), and dave and
+		// anonymous readers cannot either.
+		Action::Read {
+			user: Some("alice".into()),
+			idx: 1,
+		},
+		Action::Read {
+			user: Some("dave".into()),
+			idx: 1,
+		},
+		Action::Read { user: None, idx: 1 },
+		// the anonymous global timeline hides both posts.
+		Action::GlobalTimeline { user: None, n: 10 },
+		// once dave follows alice, the reply becomes readable to him and
+		// shows up in his personal timeline.
+		Action::Follow {
+			user: "dave".into(),
+			target: "alice".into(),
+		},
+		Action::Read {
+			user: Some("dave".into()),
+			idx: 1,
+		},
+		Action::PersonalTimeline {
+			user: "dave".into(),
+			n: 10,
+		},
+	];
+	assert!(run_scenario(actions), "the private-reply script must pass");
 }

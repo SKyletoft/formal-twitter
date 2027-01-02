@@ -407,6 +407,10 @@ impl AppState {
 			None => return Outcome::Expired,
 		};
 		// A reply requires the parent to be readable by this session.
+		// `new-reply` (spec/Twitter.agda): a reply to a followers-only post
+		// is itself followers-only; otherwise it carries the posting user's
+		// default visibility (`new-post` always does).
+		let mut visibility = acc.default_visibility;
 		if let Some(ppid) = parent {
 			let ppost = match self.post_core(ppid) {
 				Some(p) => p,
@@ -415,9 +419,10 @@ impl AppState {
 			if !self.can_read(&user, &ppost) {
 				return Outcome::Denied;
 			}
+			if ppost.visibility == Visibility::FollowersOnly {
+				visibility = Visibility::FollowersOnly;
+			}
 		}
-		// `new-post` / `new-reply`: the *posting* user's default visibility.
-		let visibility = acc.default_visibility;
 		let _write = self.write.lock().unwrap();
 		let mut conn = self.db.conn();
 		for _ in 0..8 {
